@@ -579,13 +579,16 @@ expect_error(lib.odp_odometer_privacy_loss, 6, great_grandchild, v)
 outside = pack_nat(2)
 expect_error(lib.odp_odometer_privacy_loss, 5, great_grandchild, outside)
 free_v(outside)
-# A valid report on the live descendant still measures its own charge.
-leaf_loss = result(lib.odp_odometer_privacy_loss, great_grandchild, radius)
+# Retain after the rejected reports and release the original token. A
+# valid report through the surviving alias still measures the same charge.
+retained_leaf = lib.odp_value_retain(great_grandchild)
+free_v(great_grandchild)
+leaf_loss = result(lib.odp_odometer_privacy_loss, retained_leaf, radius)
 assert lib.odp_realized_loss_fits(leaf_loss, 2, bits(4), bits(0.25), bits(0), c.byref(out)) == 0 and out.value == 0
 assert lib.odp_realized_loss_fits(leaf_loss, 2, bits(4), bits(0.5), bits(0), c.byref(out)) == 0 and out.value == 1
 free_v(leaf_loss)
-expect_error(lib.odp_queryable_eval, 12, great_grandchild, cheap)
-free_v(great_grandchild)
+expect_error(lib.odp_queryable_eval, 12, retained_leaf, cheap)
+free_v(retained_leaf)
 spent = result(lib.odp_odometer_privacy_loss, retained, radius)
 assert lib.odp_realized_loss_fits(spent, 2, bits(4), bits(0.5), bits(0), c.byref(out)) == 0 and out.value == 1
 assert lib.odp_guarantee_allows_renyi(spent, bits(4), bits(0.5), bits(0), c.byref(out)) != 0

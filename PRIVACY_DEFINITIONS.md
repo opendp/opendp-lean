@@ -412,14 +412,18 @@ the [scalar](OpenDP/Dynamic/PackedBudgetLeaves.lean) and
 theorems cover raw ABI report arguments, including public rejection and
 accepted-map errors, with the unchanged constructor privacy map. The
 routed raw-turn theorem requires an access plan and frame at each
-represented boundary; it is not a native scheduler or a combined
-ownership-and-raw-report refinement.
+represented boundary; it is not a native scheduler.
 [`OwnershipTranscript`](OpenDP/Dynamic/OwnershipTranscript.lean) covers
 retain and release of descendant client tokens under the serial ABI
 ownership and frame contracts. [`OwnershipReports`](OpenDP/Dynamic/OwnershipReports.lean)
-adds covered standalone reports to the same adaptive view, including
-client-side refusal of vacant paths. These results do not certify object
-reclamation or observable scheduler behavior. See the
+adds standalone raw reports to the same adaptive view. Public token
+replay refuses vacant paths before examining the argument; addressed live
+paths use the actual ABI report and preserve the ownership frame. Public
+argument errors leave the full world unchanged. The combined view retains
+ordinary privacy and the same strong approximate-DP, zCDP, and Rényi-table
+witnesses under the ownership, admission replay, access, and frame
+premises. These results do not certify object reclamation, arbitrary
+native scheduling, or a joint deployment witness. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 
 This is the mathematical review surface, not an exhaustive executable

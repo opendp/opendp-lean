@@ -645,10 +645,13 @@ changing the world. A covered argument reads the accepted-map ledger,
 including public map errors, and preserves the slot and supplied frame.
 These are a map certificate and a local ABI
 refinement, not a whole native schedule or a deployment witness.
-Configured finite recursive routing and
-covered report/retain/release turns have separate checked refinements; they do
-not imply unrestricted concurrent ABI security. An odometer's realized charge
-is not an ordinary fixed transcript-wide DP guarantee.
+`RecursiveOwnershipRuntime.reportTurns` combines checked submissions,
+retain/release, and raw reports on configured recursive paths at represented
+serial boundaries. A vacant path is refused by the client replay, with no
+ABI report. On a live path, the report refinement uses the selected handle
+and preserves the supplied ownership frame; malformed arguments preserve the
+whole world. This does not imply unrestricted concurrent ABI security. An
+odometer's realized charge is not a fixed transcript-wide DP guarantee.
 
 Invalid-input rejection is not private on a larger domain. Ideal almost-sure
 completion is not conditioning real runs on success. Timing, read counts,

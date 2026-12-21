@@ -1,4 +1,4 @@
-import OpenDP.Dynamic.OwnershipTranscript
+import OpenDP.Dynamic.OwnershipReports
 
 open OpenDP OpenDP.Dynamic
 
@@ -28,3 +28,19 @@ example : choose oneLeft [0] = [0] ∧ replay retired [0] = some 0 ∧ replay co
 -- a sibling still are. The reported raw history keeps only the actual
 -- effective submissions, not the retain/free events.
 example : ownershipCalls choose completed = [([1],true),([0,0],true),([2],false),([0],true)] := rfl
+
+/-- info: 'OpenDP.Dynamic.RecursiveOwnershipRuntime.report_after_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms RecursiveOwnershipRuntime.report_after_prefix
+
+/-- info: 'OpenDP.Dynamic.RecursiveOwnershipRuntime.ownership_after_report_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms RecursiveOwnershipRuntime.ownership_after_report_prefix
+
+/-- info: 'OpenDP.Dynamic.RecursiveOwnershipRuntime.report_denied_after_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms RecursiveOwnershipRuntime.report_denied_after_prefix
+
+/-- info: 'OpenDP.Dynamic.RecursiveOwnershipRuntime.reportTurns_strongRenyiTable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms RecursiveOwnershipRuntime.reportTurns_strongRenyiTable

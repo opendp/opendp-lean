@@ -90,25 +90,25 @@ theorem prefix_report_consistent (reports : RecursiveReports o node) (stable : o
     | clientDenied => exact consistent
     | physical plan => exact stable plan prior.1 _ consistent
 
-/-- The public report reply uses the covered ledger, gated by the same
-    client liveness rule as the native report plan. A vacant path is
-    refused without a report call. -/
+/-- Gate the raw report by client liveness before checking its argument.
+    A vacant path is refused without an ABI report call, regardless of
+    the raw value. A live and configured path returns the ABI reply. -/
 def ownedReportReply (decoder : run.AdmissionReplay) (reports : RecursiveReports o node)
-    (h : OwnershipHistory Q A) (request : ReportRequest o) : ReportReply :=
-  if AdmissionReplay.addressable run decoder h request.1 then reports.turnReply (ownershipCalls route h) request else none
+    (h : OwnershipHistory Q A) (request : List Nat × Value) : ReportReply :=
+  if AdmissionReplay.addressable run decoder h request.1 then reports.rawTurnReply (ownershipCalls route h) request else none
 
-abbrev OwnedReportQuery (o : PackedOdometer) (Q : Type) := OwnershipQuery Q ⊕ ReportRequest o
+abbrev OwnedReportQuery (Q : Type) := OwnershipQuery Q ⊕ (List Nat × Value)
 abbrev OwnedReportAnswer (A : Type) := OwnershipAnswer A ⊕ ReportReply
 
 /-- The same adaptive transcript can contain ownership turns, checked
-    stateful requests, and covered standalone reports. -/
+    stateful requests, and standalone reports with raw ABI arguments. -/
 noncomputable def reportTurns (decoder : run.AdmissionReplay) (reports : RecursiveReports o node) (fallback : A) :=
   (run.execution.protocol (.inl fallback)).withPublicTurns (run.ownedReportReply decoder reports)
 
 /-- Equality to the verified mixed view, not just a bound on each
     individual reply. -/
 theorem reportTurns_view_eq (decoder : run.AdmissionReplay) (reports : RecursiveReports o node) (fallback : A)
-    (x : ValidInput o.input.domain) (analyst : Analyst (OwnedReportQuery o Q) (OwnedReportAnswer A)) (n : Nat) :
+    (x : ValidInput o.input.domain) (analyst : Analyst (OwnedReportQuery Q) (OwnedReportAnswer A)) (n : Nat) :
     (run.reportTurns decoder reports fallback).view x analyst n =
       ((ownershipClient node.spec route).withPublicTurns (run.ownedReportReply decoder reports)).view x analyst n := by
   rw [reportTurns,Protocol.withPublicTurns_view,Protocol.withPublicTurns_view,run.view_eq]
@@ -119,7 +119,7 @@ theorem reportTurns_view_eq (decoder : run.AdmissionReplay) (reports : Recursive
     updates only the underlying ownership state. -/
 theorem ownership_after_report_prefix (decoder : run.AdmissionReplay) (reports : RecursiveReports o node)
     (fallback : A) (x : ValidInput o.input.domain)
-    (log : History (OwnedReportQuery o Q) (OwnedReportAnswer A)) (h stored recorded : OwnershipHistory Q A)
+    (log : History (OwnedReportQuery Q) (OwnedReportAnswer A)) (h stored recorded : OwnershipHistory Q A)
     (s : node.Slot × node.Below)
     (weight : (run.reportTurns decoder reports fallback).prefixState x log (h,stored,recorded,s) ≠ 0)
     (request : OwnershipRequest) {name : H} {n : Nat} (selected : owner.handles s.2 request.1 = some (name,n+1)) :
@@ -146,30 +146,29 @@ theorem ownership_after_report_prefix (decoder : run.AdmissionReplay) (reports :
   erw [Law.dirac_push]
   rfl
 
-/-- Connect a covered report in the combined transcript to the actual
-    framed snapshot. The public roster agrees with the masked raw tree
-    at this positive-weight prefix; the handle's queryability is still
-    supplied by the checked access plan for its final target. -/
+/-- Connect a raw report in the combined transcript to the selected
+    handle. The restored frame includes client ownership if supplied
+    by the caller. Rejected arguments preserve the entire entry world. -/
 theorem report_after_prefix (decoder : run.AdmissionReplay) (reports : RecursiveReports o node)
     (stable : owner.ReportStable reports) (fallback : A) (x : ValidInput o.input.domain)
-    (log : History (OwnedReportQuery o Q) (OwnedReportAnswer A)) (h stored recorded : OwnershipHistory Q A)
+    (log : History (OwnedReportQuery Q) (OwnedReportAnswer A)) (h stored recorded : OwnershipHistory Q A)
     (s : node.Slot × node.Below)
     (weight : (run.reportTurns decoder reports fallback).prefixState x log (h,stored,recorded,s) ≠ 0)
     (path : List Nat) (live : path = [] ∨ ((owner.handles s.2 path).map Prod.snd).getD 0 ≠ 0)
     (ambient : Void IO.RealWorld → Prop)
     (access : reports.Access x (run.root x) (run.bound x) True s ambient path)
-    (distance : Value) (raw : o.input.kind.distance.denote) (hd : distance.readDistance o.input.kind = .ok raw)
-    (covered : o.input.covers (cast o.input.kind.distance_eq.symm raw) (reports.port access).descriptor.1 = true)
-    (w : Void IO.RealWorld) (entry : (run.root x).mutex.atState s.1 w ∧ node.belowAt s.2 w ∧ ambient w) :
-    let request : ReportRequest o := (path,cast o.input.kind.distance_eq.symm raw)
+    (distance : Value) (w : Void IO.RealWorld)
+    (entry : (run.root x).mutex.atState s.1 w ∧ node.belowAt s.2 w ∧ ambient w) :
     let port := reports.port access
-    ∃ reply u, run.ownedReportReply decoder reports h request = some reply ∧
-      (run.reportTurns decoder reports fallback).step x (h,stored,recorded,s) (.inr request) =
-        Law.dirac ((h,stored,recorded,s),.inr (some reply)) ∧
-      ffiOdometerPrivacyLoss (.queryable port.handle) distance w =
-        EIO.ofExcept ((reply.map Value.realizedLoss).mapError Error.code) u ∧
-      (run.root x).mutex.atState s.1 u ∧ node.belowAt s.2 u ∧ ambient u := by
-  obtain ⟨_,base⟩ := (run.execution.protocol (.inl fallback)).withPublicTurns_prefix
+    let reply := ReportDescriptor.reply (o := o) port.descriptor distance
+    run.ownedReportReply decoder reports (publicTurnCalls log) (path,distance) = some reply ∧
+    (run.reportTurns decoder reports fallback).step x (h,stored,recorded,s) (.inr (path,distance)) =
+      Law.dirac ((h,stored,recorded,s),.inr (some reply)) ∧
+    ∃ u, ffiOdometerPrivacyLoss (.queryable port.handle) distance w =
+      EIO.ofExcept ((reply.map Value.realizedLoss).mapError Error.code) u ∧
+      ((run.root x).mutex.atState s.1 u ∧ node.belowAt s.2 u ∧ ambient u) ∧
+      ((o.filterReportDistance port.descriptor.1 distance).isOk = false → u = w) := by
+  obtain ⟨seen,base⟩ := (run.execution.protocol (.inl fallback)).withPublicTurns_prefix
     (run.ownedReportReply decoder reports) x log h (stored,recorded,s) weight
   have consistent := run.prefix_report_consistent reports stable fallback x h stored recorded s base
   have located : reports.replay (ownershipCalls route h) path = some (reports.port access).descriptor :=
@@ -180,24 +179,23 @@ theorem report_after_prefix (decoder : run.AdmissionReplay) (reports : Recursive
     unfold AdmissionReplay.addressable
     rw [← count]
     exact live
-  obtain ⟨u,call,root,descendants,around⟩ := (reports.port access).snapshot distance raw hd covered w
+  obtain ⟨u,call,⟨root,descendants,around⟩,unchanged⟩ := (reports.port access).report distance w
     ⟨fun _ => entry.1,entry.2.1,entry.2.2⟩
-  let reply := reportBudgetLedger (reports.port access).descriptor.2 (· (cast o.input.kind.distance_eq.symm raw))
-  have replyEq : run.ownedReportReply decoder reports h (path,cast o.input.kind.distance_eq.symm raw) = some reply := by
-    simp only [ownedReportReply,allowed,ite_true,RecursiveReports.turnReply,RecursiveReports.annotation,
-      located,Option.bind_some,covered,reply]
-  refine ⟨reply,u,replyEq,?_,call,root trivial,descendants,around⟩
-  change Law.dirac ((h,stored,recorded,s),Sum.inr (run.ownedReportReply decoder reports h (path,cast o.input.kind.distance_eq.symm raw))) = _
+  let reply := ReportDescriptor.reply (o := o) (reports.port access).descriptor distance
+  have replyEq : run.ownedReportReply decoder reports h (path,distance) = some reply := by
+    simp only [ownedReportReply,allowed,ite_true,RecursiveReports.rawTurnReply,located,Option.map_some,reply]
+  refine ⟨seen ▸ replyEq,?_,u,call,⟨root trivial,descendants,around⟩,unchanged⟩
+  change Law.dirac ((h,stored,recorded,s),Sum.inr (run.ownedReportReply decoder reports h (path,distance))) = _
   rw [replyEq]
 
 /-- A vacant descendant receives a public refusal, with no snapshot
     and no changes to either the stateful history or the masked tree. -/
 theorem report_denied_after_prefix (decoder : run.AdmissionReplay) (reports : RecursiveReports o node)
     (fallback : A) (x : ValidInput o.input.domain)
-    (log : History (OwnedReportQuery o Q) (OwnedReportAnswer A)) (h stored recorded : OwnershipHistory Q A)
+    (log : History (OwnedReportQuery Q) (OwnedReportAnswer A)) (h stored recorded : OwnershipHistory Q A)
     (s : node.Slot × node.Below)
     (weight : (run.reportTurns decoder reports fallback).prefixState x log (h,stored,recorded,s) ≠ 0)
-    (request : ReportRequest o) (descendant : request.1 ≠ [])
+    (request : List Nat × Value) (descendant : request.1 ≠ [])
     (dead : ((owner.handles s.2 request.1).map Prod.snd).getD 0 = 0) :
     (run.reportTurns decoder reports fallback).step x (h,stored,recorded,s) (.inr request) =
       Law.dirac ((h,stored,recorded,s),.inr none) := by
@@ -224,13 +222,13 @@ theorem reportTurns_private (decoder : run.AdmissionReplay) (reports : Recursive
 theorem reportTurns_strongMixture (decoder : run.AdmissionReplay) (reports : RecursiveReports o node) (fallback : A)
     (x y : ValidInput o.input.domain) (h : node.spec.StrongMixture x y delta core)
     {mixedCore : Law (OwnershipHistory Q A) → Law (OwnershipHistory Q A) → Prop}
-    {finalCore : Law (History (OwnedReportQuery o Q) (OwnedReportAnswer A)) →
-      Law (History (OwnedReportQuery o Q) (OwnedReportAnswer A)) → Prop}
+    {finalCore : Law (History (OwnedReportQuery Q) (OwnedReportAnswer A)) →
+      Law (History (OwnedReportQuery Q) (OwnedReportAnswer A)) → Prop}
     (ownershipClosed : ∀ a b (f : History Q A → OwnershipHistory Q A), a.IsProbability → b.IsProbability →
       core a b → mixedCore (a.push f) (b.push f))
     (routeClosed : ∀ a b (f : OwnershipHistory Q A → OwnershipHistory Q A), a.IsProbability → b.IsProbability →
       mixedCore a b → mixedCore (a.push f) (b.push f))
-    (reportClosed : ∀ a b (f : OwnershipHistory Q A → History (OwnedReportQuery o Q) (OwnedReportAnswer A)),
+    (reportClosed : ∀ a b (f : OwnershipHistory Q A → History (OwnedReportQuery Q) (OwnedReportAnswer A)),
       a.IsProbability → b.IsProbability → mixedCore a b → finalCore (a.push f) (b.push f)) :
     (run.reportTurns decoder reports fallback).StrongMixture x y delta finalCore :=
   (run.execution.protocol (.inl fallback)).withPublicTurns_strongMixture _ x y
