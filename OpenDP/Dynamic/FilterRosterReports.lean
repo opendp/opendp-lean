@@ -97,11 +97,10 @@ theorem FilterRosterRuntime.ffiReport_after_prefix {I : Type} [DecidableEq I] {o
     by_contra bad
     exact reachable (run.prefix_badLedger initial x j h s bad)
   let member := (run.runs s.1 s.2) j
-  obtain ⟨u,snap,hu⟩ := (member.mutex x).snapshot (fun slot => slot.budget.2) (serialSlot (s.2 j)) w entry
-  refine ⟨u,?_,hu,frame _ entryFrame snap⟩
-  rw [o.ffiFilterReport_snapshot d x.val x.property charge (member.cell x) distance raw hd covered w,snap]
-  change EIO.ofExcept (((reportBudgetLedger (s.2 j).2.2 _).map Value.realizedLoss).mapError Error.code) u = _
-  rw [ledger]
+  obtain ⟨u,result,snap,hu⟩ := o.ffiFilterReport_at d x.val x.property charge (member.cell x)
+    ((member.mutex x).restrictWrites (fun _ _ => False)) (serialSlot (s.2 j)) distance raw hd covered w entry
+  change _ = EIO.ofExcept (((reportBudgetLedger (s.2 j).2.2 _).map Value.realizedLoss).mapError Error.code) u at result
+  exact ⟨u,ledger ▸ result,hu,frame _ entryFrame snap⟩
 
 /-- Attach deterministic public reports to a transcript. The next
     analyst request can depend on every annotation already received. -/

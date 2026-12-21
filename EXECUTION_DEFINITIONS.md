@@ -599,7 +599,17 @@ extra trusted privacy specifications.
 For an interaction, additionally select a covered request catalogue, admission
 policy, call schedule, report/ownership observations and runtime coupling. The
 serial theorems do not cover overlapping submissions through aliases, busy/stale
-responses or scheduler observations. Configured finite recursive routing and
+responses or scheduler observations. For the scalar approximate-DP filter,
+`ffiMakeScalarPrivacyFilter_approxDP_reportMap` proves that its exact partial
+map also bounds the protocol with separate covered report turns, including
+reports before the first submission and adaptive requests after a report.
+`SerialChildRequest.ffiFilterReport_after_prefix` connects that public replay
+to the exported report on the initializer's installed closure at a represented
+idle boundary, given the initializer's exact binding. It reads the accepted-map ledger at
+the requested covered distance, including public map errors, and preserves
+the slot and the supplied frame. These are a map certificate and a local ABI
+refinement, not a whole native schedule or a deployment witness.
+Configured finite recursive routing and
 covered report/retain/release turns have separate checked refinements; they do
 not imply unrestricted concurrent ABI security. An odometer's realized charge
 is not an ordinary fixed transcript-wide DP guarantee.

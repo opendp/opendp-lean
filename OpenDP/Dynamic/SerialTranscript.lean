@@ -3,6 +3,7 @@ module
 public import OpenDP.Dynamic.InteractiveRefinement
 public import OpenDP.Dynamic.SerialDefinitions
 public import OpenDP.AdaptiveRenyi
+public import OpenDP.Protocols.PublicTurns
 
 @[expose] public section
 
@@ -146,25 +147,42 @@ theorem SerialOdometerRuntime.step_eq {o : PackedOdometer}
 /-- Iterating the actual joint call kernel, with the usual dependent
     analyst. This is an interpretation of IO observations, not a second
     executable sampler or scheduler. -/
-noncomputable def SerialOdometerRuntime.protocol {o : PackedOdometer}
-    {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R}
-    (run : SerialOdometerRuntime o prepare charge) (initial : R) :
-    Protocol (ValidInput o.input.domain) (SerialRequest o prepare) (Option Value) where
+noncomputable def SerialOdometerRuntime.protocolFor {o : PackedOdometer}
+    {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R} {Q : Type u}
+    (run : SerialOdometerRuntime o prepare charge) (initial : R) (catalogue : Q → SerialRequest o prepare) :
+    Protocol (ValidInput o.input.domain) Q (Option Value) where
   State := SerialBudgetState o R
   init _ := Law.dirac (0,initial,[])
-  step := run.step
+  step x s q := run.step x s (catalogue q)
   init_probability _ := Law.dirac_probability _
   step_probability x s q := by
     rw [run.step_eq]
     split
     · exact Law.dirac_probability _
-    · exact Law.push_probability _ (q.normalized x) _
+    · exact Law.push_probability _ ((catalogue q).normalized x) _
+
+noncomputable def SerialOdometerRuntime.protocol {o : PackedOdometer}
+    {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R}
+    (run : SerialOdometerRuntime o prepare charge) (initial : R) :
+    Protocol (ValidInput o.input.domain) (SerialRequest o prepare) (Option Value) :=
+  run.protocolFor initial id
 
 /-- Replay only the admitted public maps, newest first, matching the
     actual ledger. No released private values are recorded by the replay. -/
 def serialLedger {o : PackedOdometer} {prepare : o.ChildMap → Except Error C}
     (h : History (SerialRequest o prepare) (Option Value)) : List o.ChildMap :=
   h.filterMap fun (q,a) => a.map fun _ => q.publicMap
+
+/-- A report request names a distance covered by the filter's configured
+    radius. It replays only completed submissions in the visible prefix. -/
+abbrev SerialReportDistance (o : PackedOdometer) (radius : Metric.Distance o.input.kind.M) :=
+  {raw : o.input.kind.distance.denote // o.input.covers (cast o.input.kind.distance_eq.symm raw) radius = true}
+
+def serialReportReply {o : PackedOdometer} {radius : Metric.Distance o.input.kind.M} {Q : Type u}
+    (catalogue : Q → SerialRequest o (· radius)) (h : History Q (Option Value)) (d : SerialReportDistance o radius) :
+    Except Error RealizedPrivacyLoss :=
+  reportBudgetLedger (h.filterMap fun (q,a) => a.map fun _ => (catalogue q).publicMap)
+    (· (cast o.input.kind.distance_eq.symm d.val))
 
 theorem serialLedger_step_zero {o : PackedOdometer} {R : Type}
     (publicMap : o.ChildMap) (reply : Law Value) (grant : Option R)
@@ -218,17 +236,25 @@ theorem serialPrefix_badLedger {o : PackedOdometer}
       rw [step_bad t s q a hbad,mul_zero]
     · rw [ih _ ht,zero_mul]
 
+theorem SerialOdometerRuntime.prefix_badLedgerFor {o : PackedOdometer}
+    {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R} {Q : Type u}
+    (run : SerialOdometerRuntime o prepare charge) (initial : R) (catalogue : Q → SerialRequest o prepare)
+    (x : ValidInput o.input.domain) (h : History Q (Option Value)) (s : SerialBudgetState o R)
+    (bad : s.2.2 ≠ h.filterMap (fun (q,a) => a.map fun _ => (catalogue q).publicMap)) :
+    (run.protocolFor initial catalogue).prefixState x h s = 0 := by
+  refine serialPrefix_badLedger (run.protocolFor initial catalogue) (fun t => t.2.2)
+    (fun q => (catalogue q).publicMap) x (0,initial,[]) rfl rfl (fun t u q a hm => ?_) h s bad
+  change SerialBudgetState o R at t u
+  change run.step x t (catalogue q) (u,a) = 0
+  rw [run.step_eq]
+  exact serialLedger_step_zero (catalogue q).publicMap ((catalogue q).sampler x).law _ t u a hm
+
 theorem SerialOdometerRuntime.prefix_badLedger {o : PackedOdometer}
     {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R}
     (run : SerialOdometerRuntime o prepare charge) (initial : R) (x : ValidInput o.input.domain)
     (h : History (SerialRequest o prepare) (Option Value)) (s : SerialBudgetState o R)
-    (bad : s.2.2 ≠ serialLedger h) : (run.protocol initial).prefixState x h s = 0 := by
-  refine serialPrefix_badLedger (run.protocol initial) (fun t => t.2.2)
-    SerialRequest.publicMap x (0,initial,[]) rfl rfl (fun t u q a hm => ?_) h s bad
-  change SerialBudgetState o R at t u
-  change run.step x t q (u,a) = 0
-  rw [run.step_eq]
-  exact serialLedger_step_zero q.publicMap (q.sampler x).law _ t u a hm
+    (bad : s.2.2 ≠ serialLedger h) : (run.protocol initial).prefixState x h s = 0 :=
+  run.prefix_badLedgerFor initial id x h s bad
 
 /-- At a reachable serialized boundary, a real report returns exactly
     the public replay of the accepted maps at the requested distance.
@@ -252,6 +278,31 @@ theorem SerialOdometerRuntime.report_after_prefix {o : PackedOdometer}
   change o.report (run.cell x) d w = EIO.ofExcept (reportBudgetLedger s.2.2 (· d)) u at he
   rw [ledger] at he
   exact ⟨u,he,hu,hambient⟩
+
+/-- A covered exported filter report is the public replay of the accepted
+    maps at this serialized prefix. This concerns the exact bound filter
+    closure, including public map errors and the unchanged return slot. -/
+theorem SerialOdometerRuntime.ffiFilterReport_after_prefix {o : PackedOdometer}
+    {radius : Metric.Distance o.input.kind.M} {charge : R → PrivacyGuarantee → Option R} {Q : Type u}
+    (run : SerialOdometerRuntime o (· radius) charge) (initial : R) (catalogue : Q → SerialRequest o (· radius))
+    (x : ValidInput o.input.domain) (h : History Q (Option Value)) (s : SerialBudgetState o R)
+    (reachable : (run.protocolFor initial catalogue).prefixState x h s ≠ 0)
+    (distance : Value) (raw : o.input.kind.distance.denote) (hd : distance.readDistance o.input.kind = .ok raw)
+    (covered : o.input.covers (cast o.input.kind.distance_eq.symm raw) radius = true)
+    (w : Void IO.RealWorld) (entry : (run.mutex x).atState (serialSlot s) w)
+    (ambient : Void IO.RealWorld → Prop) (frame : snapshotFrame (run.cell x) ambient) (preserved : ambient w) :
+    ∃ u, ffiOdometerPrivacyLoss (.queryable (o.bindFilterState radius x.val x.property charge (run.cell x)))
+        distance w = EIO.ofExcept (((serialReportReply catalogue h ⟨raw,covered⟩).map
+          Value.realizedLoss).mapError Error.code) u ∧
+      (run.mutex x).atState (serialSlot s) u ∧ ambient u := by
+  have ledger : s.2.2 = h.filterMap (fun (q,a) => a.map fun _ => (catalogue q).publicMap) := by
+    by_contra bad
+    exact reachable (run.prefix_badLedgerFor initial catalogue x h s bad)
+  obtain ⟨u,result,snap,after⟩ := o.ffiFilterReport_at radius x.val x.property charge (run.cell x)
+    ((run.mutex x).restrictWrites (fun _ _ => False)) (serialSlot s) distance raw hd covered w entry
+  change _ = EIO.ofExcept (((reportBudgetLedger s.2.2 _).map Value.realizedLoss).mapError Error.code) u at result
+  rw [ledger] at result
+  exact ⟨u,result,after,frame _ preserved snap⟩
 
 /-- Erasing the native generation and ledger preserves the joint
     transition, not just the distribution of the reply. -/

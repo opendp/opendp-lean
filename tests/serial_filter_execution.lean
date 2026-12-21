@@ -1,4 +1,4 @@
-import OpenDP.Dynamic.PackedNested
+import OpenDP.Dynamic.PackedInteraction
 import OpenDP.Measurements.Laplace
 import OpenDP.Protocols.PublicTurns
 
@@ -206,6 +206,14 @@ example : (report failedHistory ()).map RealizedPrivacyLoss.pureDP = .ok (some 1
   congr 1
   decide +kernel
 
+-- A rejected submission adds nothing to the replay; a completed declared
+-- failure still charges its map, evaluated here at the smaller distance.
+example : (serialReportReply request ((.answer,none)::failedHistory) ⟨(1 : Nat),rfl⟩).map
+    RealizedPrivacyLoss.pureDP = .ok (some 1) := by
+  change Except.ok ((realizedCosts [laplace.map reportRadius]).pureDP) = _
+  congr 1
+  decide +kernel
+
 -- The prefix has full mass because the first request is admitted and its
 -- public renderer returns the same tag on every completed Laplace draw.
 example : reference.prefixState zeroInput failedHistory failedState = 1 := by
@@ -234,9 +242,24 @@ example (run : SerialOdometerRuntime odometer (· radius) charge) (w : Void IO.R
     ∃ u, ffiOdometerPrivacyLoss (.queryable bound) (.mk .nat 1) w =
       EIO.ofExcept (((report failedHistory ()).map Value.realizedLoss).mapError Error.code) u ∧
       (run.mutex zeroInput).atState (serialSlot failedState) u := by
-  obtain ⟨u,snap,hu⟩ := (run.mutex zeroInput).snapshot (fun s => s.budget.2)
-    (serialSlot failedState) w entry
-  refine ⟨u,?_,hu⟩
-  rw [odometer.ffiFilterReport_snapshot radius zeroInput.val zeroInput.property charge
-    (run.cell zeroInput) (.mk .nat 1) (1 : Nat) rfl rfl w,snap]
-  rfl
+  obtain ⟨u,result,_,hu⟩ := odometer.ffiFilterReport_at radius zeroInput.val zeroInput.property charge
+    (run.cell zeroInput) ((run.mutex zeroInput).restrictWrites (fun _ _ => False))
+    (serialSlot failedState) (.mk .nat 1) (1 : Nat) rfl rfl w entry
+  exact ⟨u,result,hu⟩
+
+-- Reports need no prior submission. The checked filter's own installed
+-- binding reads the empty ledger at the supported startup prefix.
+example (run : SerialOdometerRuntime odometer (· radius) charge) (w : Void IO.RealWorld)
+    (entry : (run.mutex zeroInput).atState (serialSlot start) w) :
+    ∃ u, ffiOdometerPrivacyLoss (.queryable (odometer.bindFilterState radius zeroInput.val zeroInput.property
+        charge (run.cell zeroInput))) (.mk .nat 1) w =
+      EIO.ofExcept (((report [] ()).map Value.realizedLoss).mapError Error.code) u ∧
+      (run.mutex zeroInput).atState (serialSlot start) u := by
+  let init := scalarDPFilterStart odometer radius cap rfl
+  let d : SerialReportDistance odometer radius := ⟨(1 : Nat),rfl⟩
+  have nz : ((run.protocolFor (cap.1,1) request).withPublicTurns (serialReportReply request)).prefixState
+      zeroInput [] ([],start) ≠ 0 := by
+    simp [Protocol.prefixState,Protocol.withPublicTurns,SerialOdometerRuntime.protocolFor,Law.dirac_push,Law.dirac,start]
+  obtain ⟨u,result,after,_⟩ := init.ffiFilterReport_after_prefix (cap.1,1) rfl run request zeroInput
+    [] [] start nz (.mk .nat 1) d rfl w entry (fun _ => True) (by intro A f w u a h read; trivial) trivial
+  exact ⟨u,result,after⟩

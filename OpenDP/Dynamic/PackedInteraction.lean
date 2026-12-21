@@ -73,6 +73,88 @@ theorem SerialChildRequest.ObservationSound.protocolMap {o : PackedOdometer} {m 
     (fun z q => (q.sampler z).law) (fun z q => q.normalized z) SerialRequest.cost
     (fun a b related q => q.map_holds d a b related)
 
+/-- The filter initializer's installed closure reports the accepted-map
+    replay for this serialized execution. The runtime still supplies the
+    actual reached slot and any frame for other cells. -/
+theorem SerialChildRequest.ffiFilterReport_after_prefix {o : PackedOdometer}
+    {R : Type} (initial : R) {charge : R → PrivacyGuarantee → Option R}
+    {radius : Metric.Distance o.input.kind.M}
+    (start : SerialChildRequest o (BudgetSlot (R × List o.ChildMap)))
+    (binding : start.bind = fun z => o.bindFilterState radius z.val z.property charge)
+    (run : SerialOdometerRuntime o (· radius) charge) {Q : Type} (catalogue : Q → SerialRequest o (· radius))
+    (x : ValidInput o.input.domain) (log : History (Q ⊕ SerialReportDistance o radius)
+      (Option Value ⊕ Except Error RealizedPrivacyLoss))
+    (seen : History Q (Option Value)) (s : SerialBudgetState o R)
+    (reachable : ((run.protocolFor initial catalogue).withPublicTurns (serialReportReply catalogue)).prefixState
+      x log (seen,s) ≠ 0)
+    (distance : Value) (d : SerialReportDistance o radius) (hd : distance.readDistance o.input.kind = .ok d.val)
+    (w : Void IO.RealWorld) (entry : (run.mutex x).atState (serialSlot s) w)
+    (ambient : Void IO.RealWorld → Prop) (frame : snapshotFrame (run.cell x) ambient) (preserved : ambient w) :
+    ∃ u, ffiOdometerPrivacyLoss (.queryable (start.bind x (run.cell x))) distance w =
+        EIO.ofExcept (((serialReportReply catalogue (publicTurnCalls log) d).map Value.realizedLoss).mapError Error.code) u ∧
+      (run.mutex x).atState (serialSlot s) u ∧ ambient u := by
+  have same := congrFun (congrFun binding x) (run.cell x)
+  obtain ⟨calls,nz⟩ := (run.protocolFor initial catalogue).withPublicTurns_prefix (serialReportReply catalogue)
+    x log seen s reachable
+  obtain ⟨u,result,after,framed⟩ := run.ffiFilterReport_after_prefix initial catalogue x seen s nz distance d.val hd
+    d.property w entry ambient frame preserved
+  subst seen
+  exact ⟨u,(congrArg (fun q => ffiOdometerPrivacyLoss (.queryable q) distance w) same).trans result,after,framed⟩
+
+-- The policy is proved at the universe of checked requests. A small
+-- catalogue stores only request names in the public replay state.
+private noncomputable def lowerCatalogue {X A Q : Type} (p : Protocol X (ULift.{1} Q) A) : Protocol X Q A where
+  State := p.State
+  init := p.init
+  step x s q := p.step x s (ULift.up q)
+  init_probability := p.init_probability
+  step_probability x s q := p.step_probability x s (ULift.up q)
+
+private theorem lowerCatalogue_private {X A Q : Type} (p : Protocol X (ULift.{1} Q) A)
+    (x y : X) (g : PrivacyGuarantee) (safe : p.TranscriptPrivate x y g) :
+    (lowerCatalogue p).TranscriptPrivate x y g := by
+  intro analyst n
+  let erase : History (ULift.{1} Q) A → History Q A := List.map fun (q,a) => (q.down,a)
+  let drive := fun h => (analyst (erase h)).map ULift.up
+  have eq (z : X) : (lowerCatalogue p).view z analyst n = (p.view z drive n).push erase := by
+    have run (k : Nat) (s : p.State) (h : History (ULift.{1} Q) A) :
+        (lowerCatalogue p).run z analyst k s (erase h) = (p.run z drive k s h).push erase := by
+      induction k generalizing s h with
+      | zero => simp only [Protocol.run,Law.dirac_push]
+      | succ k ih =>
+        simp only [Protocol.run,drive]
+        cases pick : analyst (erase h) with
+        | none => simp only [Option.map_none,Law.dirac_push]
+        | some q =>
+          simp only [Option.map_some,Law.push_bind_right,lowerCatalogue]
+          congr 1
+          funext result
+          exact ih result.1 ((ULift.up q,result.2)::h)
+    rw [Protocol.view,Protocol.view,Law.push_bind_right]
+    congr 1
+    funext s
+    exact run n s []
+  rw [eq x,eq y]
+  exact g.push_sound _ _ _ (safe drive n) (p.view_probability x drive n) (p.view_probability y drive n)
+
+/-- Report turns at covered distances preserve the privacy map checked for
+    this initializer. They can precede the first submission or occur between
+    submissions, and the next request can depend on the report. -/
+theorem SerialChildRequest.ObservationSound.protocolMap_reports {o : PackedOdometer}
+    {R : Type} {initial : R} {charge : R → PrivacyGuarantee → Option R}
+    {radius : Metric.Distance o.input.kind.M}
+    {start : SerialChildRequest o (BudgetChildMode.filter o initial charge).Slot}
+    (sound : start.ObservationSound (BudgetChildMode.filter o initial charge) radius)
+    (space : start.packed.inputSpace = o.input) {Q : Type} (catalogue : Q → SerialRequest o (· radius)) :
+    start.packed.ProtocolMapSound o.input space
+      (((BudgetChildMode.filter o initial charge).protocol catalogue).withPublicTurns (serialReportReply catalogue)) := by
+  intro e g x y mapped close
+  change start.publicMap e = .ok g at mapped
+  exact Protocol.withPublicTurns_private _ _ x y g (lowerCatalogue_private _ x y g
+    (sound.policy e g x y mapped close (ULift.{1} Q) (fun z q => ((catalogue q.down).sampler z).law)
+      (fun z q => (catalogue q.down).normalized z) (fun q => (catalogue q.down).cost)
+      (fun a b related q => (catalogue q.down).map_holds radius a b related)))
+
 /-- Proof-only bridge for a selected observation of a packed measurement.
     `observe` is constructed from the native entry point and call plans,
     not stored on the packed value. The specification protocol remains an

@@ -227,6 +227,31 @@ theorem ffiMakeScalarPrivacyFilter_approxDP_view (o : PackedOdometer) (distance 
   exact start.invoke_allocated x v (readMember_rekey _ _ space start.key v x.val read)
     (before x) s u h opened (run.cell x) allocated
 
+/-- The actual scalar approximate-DP constructor map also certifies the
+    protocol with separate covered public report turns. The report's native
+    snapshot is linked by `SerialChildRequest.ffiFilterReport_after_prefix`;
+    this statement does not supply a deployment schedule. -/
+theorem ffiMakeScalarPrivacyFilter_approxDP_reportMap (o : PackedOdometer) (distance : Value)
+    (d : Metric.Distance o.input.kind.M) (decoded : o.filterDistance distance = .ok d)
+    (bits deltaBits : UInt64) (budget : Rat × Rat)
+    (cost : decodeFloat (Float.ofBits bits) = some budget.1)
+    (slack : decodeFloat (Float.ofBits deltaBits) = some budget.2)
+    (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (builtin : o.input.kind.Builtin) (checked :
+      o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
+    (p : PackedMeasurement) (built : ffiMakeScalarPrivacyFilter (.odometer o) distance bits deltaBits 0 = .ok p)
+    {Q : Type} (catalogue : Q → SerialRequest o (· d)) :
+    ∃ space : p.inputSpace = o.input,
+      p.ProtocolMapSound o.input space
+        (((BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)).protocol catalogue)
+          |>.withPublicTurns (serialReportReply catalogue)) := by
+  have eq := Except.ok.inj (built.symm.trans
+    (scalarFilterStart_builder o distance d decoded bits deltaBits budget cost slack valid checked 0))
+  change p = (scalarDPFilterStart o d budget checked).packed at eq
+  subst p
+  exact ⟨scalarDPFilterStart_inputSpace o d budget checked,
+    (scalarDPFilterStart_observationSound budget valid builtin checked).protocolMap_reports _ catalogue⟩
+
 /-- Nonzero modes carry checked approximate-zCDP accounting for the
     exact serialized allocation returned by the ABI. -/
 theorem ffiMakeScalarPrivacyFilter_approxZCDP_view (o : PackedOdometer) (distance : Value)

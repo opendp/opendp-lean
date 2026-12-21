@@ -1556,22 +1556,17 @@ private theorem nativeReport (cells : NativeCells) (heap : NativeHeapStepsWithin
   | second => exact ⟨w,rfl,entry⟩
   | filter =>
     let rt := cells.mutex heap s .filter
-    obtain ⟨u,snap,done⟩ := rt.snapshot (fun slot => slot.budget.2) (s.owners.get .filter) w
-      (cells.entry heap s .filter w live entry)
-    refine ⟨u,?_,?_⟩
-    · change ffiOdometerPrivacyLoss (.queryable (odometer.bindFilterState radius x.val x.property
-        (scalarDPFilterCharge (1/4)) (cells.cell .filter))) (.mk .nat 1) w = _
-      rw [odometer.ffiFilterReport_snapshot radius x.val x.property (scalarDPFilterCharge (1/4))
-        (cells.cell .filter) (.mk .nat 1) (1 : Nat) rfl rfl w]
-      erw [snap]
-      rfl
-    · intro j hj
-      change view.atMutex (cells.cell .filter) false (s.owners.get .filter) u ∧
-        (∀ j, j ≠ .filter ∧ some j ∈ s.tokens → view.atMutex (cells.cell j) false (s.owners.get j) u) at done
-      by_cases same : j = .filter
-      · subst j
-        exact done.1
-      · exact done.2 j ⟨same,hj⟩
+    obtain ⟨u,result,_,done⟩ := odometer.ffiFilterReport_at radius x.val x.property
+      (scalarDPFilterCharge (1/4)) (cells.cell .filter) rt (s.owners.get .filter) (.mk .nat 1)
+      (1 : Nat) rfl rfl w (cells.entry heap s .filter w live entry)
+    refine ⟨u,result,?_⟩
+    intro j hj
+    change view.atMutex (cells.cell .filter) false (s.owners.get .filter) u ∧
+      (∀ j, j ≠ .filter ∧ some j ∈ s.tokens → view.atMutex (cells.cell j) false (s.owners.get j) u) at done
+    by_cases same : j = .filter
+    · subst j
+      exact done.1
+    · exact done.2 j ⟨same,hj⟩
 
 private def State.count (s : State) (i : Owner) : Nat :=
   s.tokens.countP fun o => decide (o = some i)

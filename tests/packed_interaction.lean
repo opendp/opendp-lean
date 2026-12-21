@@ -25,6 +25,14 @@ set_option warningAsError true
 #guard_msgs (whitespace := lax) in
 #print axioms ffiMakeScalarPrivacyFilter_approxDP_view
 
+/-- info: 'OpenDP.Dynamic.ffiMakeScalarPrivacyFilter_approxDP_reportMap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMakeScalarPrivacyFilter_approxDP_reportMap
+
+/-- info: 'OpenDP.Dynamic.SerialChildRequest.ffiFilterReport_after_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms SerialChildRequest.ffiFilterReport_after_prefix
+
 /-- info: 'OpenDP.Dynamic.ffiMakeScalarPrivacyFilter_approxZCDP_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms ffiMakeScalarPrivacyFilter_approxZCDP_view

@@ -144,8 +144,27 @@ theorem PackedOdometer.serial_deny (o : PackedOdometer)
   o.serial_denyWithWrites x hx prepare charge state (rt.restrictWrites (fun _ _ => False))
     p hk compatible slot idle c prepared denied w entry
 
-/-- A supported report observes one ledger snapshot, even during a
-    charged action, and preserves the ambient registry observation. -/
+/-- A covered exported report observes one ledger snapshot and preserves
+    the scoped state. Return the exact primitive snapshot for callers that
+    track a separate ambient frame. -/
+theorem PackedOdometer.ffiFilterReport_at (o : PackedOdometer)
+    (radius : Metric.Distance o.input.kind.M) (x : Domain.Carrier o.input.kind.D)
+    (hx : Domain.member o.input.domain x) (charge : R → PrivacyGuarantee → Option R)
+    (cell : Std.Mutex (BudgetSlot (R × List o.ChildMap)))
+    {writes : BudgetSlot (R × List o.ChildMap) → BudgetSlot (R × List o.ChildMap) → Prop}
+    (rt : SerialMutexWithWrites cell writes) (slot : BudgetSlot (R × List o.ChildMap))
+    (distance : Value) (raw : o.input.kind.distance.denote) (hd : distance.readDistance o.input.kind = .ok raw)
+    (covered : o.input.covers (cast o.input.kind.distance_eq.symm raw) radius = true)
+    (w : Void IO.RealWorld) (entry : rt.atState slot w) :
+    ∃ u, ffiOdometerPrivacyLoss (.queryable (o.bindFilterState radius x hx charge cell)) distance w =
+        EIO.ofExcept (((reportBudgetLedger slot.budget.2 (· (cast o.input.kind.distance_eq.symm raw))).map
+          Value.realizedLoss).mapError Error.code) u ∧
+      mutexSnapshot cell (fun s => s.budget.2) w = .mk slot.budget.2 u ∧ rt.atState slot u := by
+  obtain ⟨u,snap,after⟩ := rt.snapshot (fun s => s.budget.2) slot w entry
+  exact ⟨u,by rw [o.ffiFilterReport_snapshot radius x hx charge cell distance raw hd covered w,snap],snap,after⟩
+
+/-- The internal report returns the covered ledger snapshot and preserves
+    the supplied observation of other cells. -/
 theorem PackedOdometer.serial_report_frame (o : PackedOdometer)
     (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (rt : SerialMutex state)
     (d : Metric.Distance o.input.kind.M) (hd : o.covers d = true)
