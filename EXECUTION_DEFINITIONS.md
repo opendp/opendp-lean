@@ -469,8 +469,16 @@ rule out even an almost-surely fixed startup or reservation world, without
 assuming the existence of a short trace. The trace cylinder has mass `256⁻⁴`,
 but a fixed full world can realize at most one first 4096-byte refill, of mass
 `256⁻⁴⁰⁹⁶`. This accounts for the deterministic first allocation and the
-actual admission reservation. It constrains a candidate deployment coupling;
-it does not construct one or establish anything about OS entropy.
+actual admission reservation. More strongly, `ExperimentBackend.startup_refillWorlds`
+and `TurnBackend.reservation_refillWorlds` give an injective family of linked
+full worlds indexed by all `256^4092` possible unused tails of that first
+refill, separately at startup and at each reached admission. Every tail has
+positive ideal cylinder mass, and deterministic open/read paths cannot
+supply two different refills from a single full world. Thus a coupling that
+only varies the world with the four consumed bytes cannot work, even though
+the logical result is already determined by those bytes. This constrains a
+candidate deployment coupling; it does not construct one or establish
+anything about OS entropy.
 `NativeHeapStepsWithin` supplies the primitive effects of
 `Std.Mutex.new`, lock/unlock and reference get/set. `fixedAliasCalls` checks
 two successive exported submissions through aliases under those premises;

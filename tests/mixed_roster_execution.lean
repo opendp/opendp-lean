@@ -2133,6 +2133,30 @@ private structure TurnBackend (cells : NativeCells) (view : NativeHeapView) (x :
     ∀ᵐ ω ∂Entropy.iid, (∃ entry, link w ω entry) ∧ ∀ entry, link w ω entry →
       cells.Live view s entry ∧ cells.Owns x refs s entry ∧ TurnSource cells x s call entry ω
 
+/-- Each possible unused tail of the first refill requires a distinct
+    reservation world, even for one fixed admitted request and short trace. -/
+private theorem TurnBackend.reservation_refillWorlds (cells : NativeCells) (view : NativeHeapView) (x : Input)
+    (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink)
+    (initial : State) (start : World) (backend : TurnBackend cells view x refs analyst link initial start)
+    (s : State) (h : Log) (w : World) (token : Nat) (q : Request) (i : Owner) (next : Budget i)
+    (reached : NativeReached cells x refs analyst link initial start s h w)
+    (decision : analyst h = some (.submit token q)) (route : s.resolve token = some i)
+    (grant : charge i (s.owners.get i).budget q = some next)
+    (live : cells.Live view s w) (owns : cells.Owns x refs s w) :
+    ∃ worlds : {tail : List Sampling.Byte // tail.length = 4092} → World,
+      Function.Injective worlds ∧ ∀ tail, ∃ ω ∈ Entropy.cylinder (shortTape ++ tail.val),
+        (∃ entry, link w ω entry ∧ admitWorld cells i q entry = worlds tail) ∧
+        Entropy.RefillFrom id 4096 (worlds tail) ω := by
+  refine Entropy.exists_injective_refillWorlds shortTape 4096 (by decide)
+    (fun ω reserved => ∃ entry, link w ω entry ∧ admitWorld cells i q entry = reserved) ?_
+  have planned : plan s (.submit token q) = .draw i q (s.spend i next) := by
+    simp [plan,route,grant]
+  filter_upwards [backend.source s h w (.submit token q) i q (s.spend i next) reached decision planned live owns]
+    with ω ⟨⟨entry,linked⟩,valid⟩ onTrace
+  let trace := requestTrace q x x.val (shortLaplaceTrace x)
+  have source := (valid entry linked).2.2 i route next grant (render q x.val) trace onTrace
+  exact ⟨admitWorld cells i q entry,⟨entry,linked,rfl⟩,source.some.refillFrom (by change 0 < 4; decide)⟩
+
 /-- At a reached admitted turn, linked entries cannot all lead to the
     same full reservation world. In particular the link cannot be identity.
     The same short trace works for both possible request renderers. -/
@@ -2461,6 +2485,20 @@ private theorem SeededDeployment.backend {r view x v root refs analyst seed}
     | drop token => exact (notDraw (.drop token) (by simpa only [plan] using planned)).elim
     | report token => exact (notDraw (.report token) (by simpa only [plan] using planned)).elim
 
+/-- Every completion of the four-byte startup trace to a full first
+    refill needs a distinct startup world. The path includes allocation of
+    the first slot between open and read. -/
+private theorem ExperimentBackend.startup_refillWorlds (r : PackedMeasurement) (view : NativeHeapView)
+    (x : Input) (v : Value) (before : Entropy.Stream → World) (refs : NativeReferences (Owner × Value))
+    (analyst : AnalystWithStartup) (link : TurnLink) (backend : ExperimentBackend r view x v before refs analyst link) :
+    ∃ worlds : {tail : List Sampling.Byte // tail.length = 4092} → World,
+      Function.Injective worlds ∧ ∀ tail, ∃ ω ∈ Entropy.cylinder (shortTape ++ tail.val),
+        before ω = worlds tail ∧ Entropy.RefillFrom
+          (fun z => (Std.Mutex.new fixedStart.initial z).state) 4096 (worlds tail) ω := by
+  apply Entropy.exists_injective_refillWorlds shortTape 4096 (by decide)
+  filter_upwards [backend.source] with ω source ht
+  exact ⟨before ω,rfl,(source x.val (shortLaplaceTrace x) ht).some.refillFrom (by change 0 < 4; decide)⟩
+
 /-- Even the startup coupling cannot reuse a fixed full world. The
     deterministic allocation before the first read does not change the
     prefix bound. -/
@@ -2682,5 +2720,13 @@ private theorem fixedAliasCalls (x : Input)
 /-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.TurnBackend.not_constant_reservation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms TurnBackend.not_constant_reservation
+
+/-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.ExperimentBackend.startup_refillWorlds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ExperimentBackend.startup_refillWorlds
+
+/-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.TurnBackend.reservation_refillWorlds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TurnBackend.reservation_refillWorlds
 
 end MixedRosterExecution

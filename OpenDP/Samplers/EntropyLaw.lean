@@ -104,13 +104,61 @@ def RefillFrom (beforeRead : Void IO.RealWorld → Void IO.RealWorld) (n : Nat)
     (w : Void IO.RealWorld) (ω : Stream) : Prop :=
   ∃ h z u, openSource w = .ok h z ∧ RefillPath h n (beforeRead z) (slice ω 0 n) u
 
-theorem iid_refillFrom_le (beforeRead : Void IO.RealWorld → Void IO.RealWorld) (n : Nat)
-    (w : Void IO.RealWorld) : iid {ω | RefillFrom beforeRead n w ω} ≤ (1 / 256) ^ n := by
-  apply iid_le_of_agreesOnPrefix n
-  rintro ω ⟨h,z,u,openω,pathω⟩ τ ⟨h',z',v,openτ,pathτ⟩
+theorem RefillFrom.prefix_eq {beforeRead : Void IO.RealWorld → Void IO.RealWorld} {n : Nat}
+    {w : Void IO.RealWorld} {ω τ : Stream} (left : RefillFrom beforeRead n w ω)
+    (right : RefillFrom beforeRead n w τ) : slice ω 0 n = slice τ 0 n := by
+  obtain ⟨h,z,u,openω,pathω⟩ := left
+  obtain ⟨h',z',v,openτ,pathτ⟩ := right
   rw [openω] at openτ
   obtain ⟨rfl,rfl⟩ := EST.Out.ok.inj openτ
   exact (pathω.unique pathτ).1
+
+theorem iid_refillFrom_le (beforeRead : Void IO.RealWorld → Void IO.RealWorld) (n : Nat)
+    (w : Void IO.RealWorld) : iid {ω | RefillFrom beforeRead n w ω} ≤ (1 / 256) ^ n :=
+  iid_le_of_agreesOnPrefix n (fun _ h _ k => RefillFrom.prefix_eq h k)
+
+/-- A finite successful trace does not fix the rest of its physical refill.
+    If the coupling works almost surely on that trace, every completion to
+    the first refill has a linked world, and distinct completions require
+    distinct full worlds. No measurable structure on worlds is needed. -/
+theorem exists_injective_refillWorlds {beforeRead : Void IO.RealWorld → Void IO.RealWorld}
+    (trace : List Sampling.Byte) (n : Nat) (fits : trace.length ≤ n)
+    (entry : Stream → Void IO.RealWorld → Prop)
+    (ready : ∀ᵐ ω ∂iid, ω ∈ cylinder trace → ∃ w, entry ω w ∧ RefillFrom beforeRead n w ω) :
+    ∃ worlds : {tail : List Sampling.Byte // tail.length = n - trace.length} → Void IO.RealWorld,
+      Function.Injective worlds ∧ ∀ tail, ∃ ω ∈ cylinder (trace ++ tail.val),
+        entry ω (worlds tail) ∧ RefillFrom beforeRead n (worlds tail) ω := by
+  classical
+  have all (tail : {tail : List Sampling.Byte // tail.length = n - trace.length}) :
+      ∃ w, ∃ ω ∈ cylinder (trace ++ tail.val), entry ω w ∧ RefillFrom beforeRead n w ω := by
+    by_contra! absent
+    have empty : ∀ᵐ ω ∂iid, ω ∉ cylinder (trace ++ tail.val) := by
+      filter_upwards [ready] with ω h mem
+      have pref : ω ∈ cylinder trace := by
+        change slice ω 0 (trace ++ tail.val).length = trace ++ tail.val at mem
+        rw [List.length_append, ← slice_append] at mem
+        exact List.append_inj mem (slice_length ..)
+          |>.1
+      obtain ⟨w,linked,refill⟩ := h pref
+      exact absent w ω mem linked refill
+    rw [ae_iff] at empty
+    have zero : iid (cylinder (trace ++ tail.val)) = 0 := by simpa using empty
+    rw [iid_prefix,Sampling.weight] at zero
+    exact (pow_ne_zero _ (by norm_num)) zero
+  choose worlds witness using all
+  refine ⟨worlds,?_,witness⟩
+  intro left right same
+  obtain ⟨ω,hω,_,fω⟩ := witness left
+  obtain ⟨τ,hτ,_,fτ⟩ := witness right
+  have size (tail : {tail : List Sampling.Byte // tail.length = n - trace.length}) :
+      (trace ++ tail.val).length = n := by
+    rw [List.length_append,tail.property,Nat.add_sub_of_le fits]
+  change slice ω 0 (trace ++ left.val).length = trace ++ left.val at hω
+  change slice τ 0 (trace ++ right.val).length = trace ++ right.val at hτ
+  rw [size] at hω hτ
+  have eq := (fω.prefix_eq (same.symm ▸ fτ))
+  rw [hω,hτ] at eq
+  exact Subtype.ext (List.append_cancel_left eq)
 
 /-- A session can supply just the path for an exact request from its
     open world; no other request to that world is assumed successful. -/
