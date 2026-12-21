@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Dynamic.LiveRegistry
+import all OpenDP.Dynamic.Definitions
 import all Init.System.IO
 
 @[expose] public section
@@ -294,6 +295,28 @@ def SerialChildRequest.fixed (o : PackedOdometer) (d : Metric.Distance o.input.k
   eval_allocated x h c w := by
     obtain ⟨_,hr⟩ := packBudgetComposition_eval_allocated o.input d initial charge privacy x.val x.property h c w
     exact hr
+
+/-- The observation changes neither the typed start nor its installed handle. -/
+abbrev SerialChildRequest.withFixedObservation {o : PackedOdometer} {S : Type}
+    (q : SerialChildRequest o S) (sound : FixedSerialObservation q.packed.input q.packed.value) :
+    SerialChildRequest o S :=
+  { q with
+    packed := q.packed.withFixedObservation sound
+    key := by unfold PackedMeasurement.withFixedObservation; exact q.key
+    compatible := by unfold PackedMeasurement.withFixedObservation; exact q.compatible
+    eval_allocated := by unfold PackedMeasurement.withFixedObservation; exact q.eval_allocated }
+
+@[simp] theorem SerialChildRequest.withFixedObservation_map {o : PackedOdometer} {S : Type}
+    (q : SerialChildRequest o S) (sound : FixedSerialObservation q.packed.input q.packed.value) :
+    (q.withFixedObservation sound).publicMap = q.publicMap := by
+  unfold SerialChildRequest.publicMap SerialChildRequest.withFixedObservation PackedMeasurement.withFixedObservation
+  rfl
+
+@[simp] theorem SerialChildRequest.withFixedObservation_inputSpace {o : PackedOdometer} {S : Type}
+    (q : SerialChildRequest o S) (sound : FixedSerialObservation q.packed.input q.packed.value) :
+    (q.withFixedObservation sound).packed.inputSpace = q.packed.inputSpace := by
+  unfold SerialChildRequest.withFixedObservation PackedMeasurement.inputSpace PackedMeasurement.withFixedObservation
+  rfl
 
 /-- Frame the old registry through each actual primitive of an admitted
     start. The allocation contract separately frames the new cell through

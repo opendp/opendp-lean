@@ -198,6 +198,11 @@ structure PackedMeasurement where
   value : input.Meas Value
   observation : PackedObservation input value
 
+/-- Attach a fixed serial policy without changing the indexed executable. -/
+@[no_expose] def PackedMeasurement.withFixedObservation (p : PackedMeasurement)
+    (sound : FixedSerialObservation p.input p.value) : PackedMeasurement :=
+  ⟨p.input,p.value,.fixedSerial sound⟩
+
 abbrev PackedMeasurement.interactive (p : PackedMeasurement) : Bool :=
   match p.observation with
   | .oneShot .. => false

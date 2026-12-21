@@ -255,28 +255,52 @@ theorem fixedRDP_strong {o : PackedOdometer} {d : Metric.Distance o.input.kind.M
 
 /-- Proof-side request for the existing fixed single-order builder. -/
 def fixedRDPStart (o : PackedOdometer) (d : Metric.Distance o.input.kind.M) (order : Numerics.Binary64)
-    (slots : List (Rat × Rat))
+    (slots : List (Rat × Rat)) {alpha : Rat} (ha : Model.toRat? order = some alpha) (above : 1 < alpha)
+    (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
     (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
     SerialChildRequest o (BudgetSlot (List (Rat × Rat))) :=
   let charge := fixedSlotCharge (fixedApproxRenyiAllows order)
   let cap := fixedApproxRenyiMap order (fun e => o.input.covers e d) slots
   let h := packBudgetComposition_inputSpace o.input d slots charge cap
-  .fixed o d slots charge cap (congrArg PackedSpace.kind h) (checked_rekey _ _ h _ checked)
+  let start := SerialChildRequest.fixed o d slots charge cap (congrArg PackedSpace.kind h) (checked_rekey _ _ h _ checked)
+  start.withFixedObservation (packBudgetComposition_observation o.input d slots charge cap
+    (o.input.fixedRenyiPolicy d order slots alpha ha above valid))
+
+theorem fixedRDPStart_packed (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (order : Numerics.Binary64) (slots : List (Rat × Rat)) {alpha : Rat}
+    (ha : Model.toRat? order = some alpha) (above) (valid) (checked) :
+    (fixedRDPStart o d order slots ha above valid checked).packed = packFixedRenyi o.input d order slots ha above valid :=
+  (packFixedRenyi_eq o.input d order slots ha above valid).symm
 
 theorem fixedRDPStart_inputSpace (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
-    (order : Numerics.Binary64) (slots : List (Rat × Rat)) (checked) :
-    (fixedRDPStart o d order slots checked).packed.inputSpace = o.input :=
-  packBudgetComposition_inputSpace _ _ _ _ _
+    (order : Numerics.Binary64) (slots : List (Rat × Rat)) {alpha : Rat}
+    (ha : Model.toRat? order = some alpha) (above) (valid) (checked) :
+    (fixedRDPStart o d order slots ha above valid checked).packed.inputSpace = o.input := by
+  unfold fixedRDPStart
+  refine (SerialChildRequest.withFixedObservation_inputSpace _ _).trans ?_
+  exact packBudgetComposition_inputSpace _ _ _ _ _
+
+private theorem fixedRDPStart_map_eq (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (order : Numerics.Binary64) (slots : List (Rat × Rat)) {alpha : Rat}
+    (ha : Model.toRat? order = some alpha) (above) (valid) (checked) (e : Metric.Distance o.input.kind.M) :
+    (fixedRDPStart o d order slots ha above valid checked).publicMap e =
+      match fixedApproxRenyiMap order (fun a => o.input.covers a d) slots e with
+      | some g => .ok g | none => .error .invalidDistance := by
+  let cap := fixedApproxRenyiMap order (fun a => o.input.covers a d) slots
+  let charge := fixedSlotCharge (fixedApproxRenyiAllows order)
+  unfold fixedRDPStart
+  refine (congrFun (SerialChildRequest.withFixedObservation_map _ _) e).trans ?_
+  exact packBudgetComposition_map o.input d slots charge cap
+    (congrArg PackedSpace.kind (packBudgetComposition_inputSpace o.input d slots charge cap)) e
 
 theorem fixedRDPStart_observationSound {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
     (order : Numerics.Binary64) (alpha : Rat) (ha : Model.toRat? order = some alpha) (above : 1 < alpha)
     (slots : List (Rat × Rat)) (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
     (builtin : o.input.kind.Builtin) (checked :
       o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
-    (fixedRDPStart o d order slots checked).ObservationSound
+    (fixedRDPStart o d order slots ha above valid checked).ObservationSound
       (BudgetChildMode.fixed slots (fixedSlotCharge (fixedApproxRenyiAllows order))) d :=
-  .ofPolicy rfl (.fixed _ _) (packBudgetComposition_map o.input d slots (fixedSlotCharge (fixedApproxRenyiAllows order))
-    (fixedApproxRenyiMap order (fun e => o.input.covers e d) slots) (fixedRDPStart o d order slots checked).key)
+  .ofPolicy rfl (.fixed _ _) (fixedRDPStart_map_eq o d order slots ha above valid checked)
     (o.input.fixedRenyiPolicy d order slots alpha ha above valid builtin)
 
 /-- Identification with the actual single-order ABI constructor, after
@@ -291,10 +315,20 @@ theorem fixedRDPStart_builder (o : PackedOdometer) (distance : Value)
     (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
     let d := cast o.input.kind.distance_eq.symm raw
     ffiMakeAdaptiveRenyi o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) orderBits =
-      .ok (fixedRDPStart o d (Numerics.ofFloat (Float.ofBits orderBits)) (costs.zip slacks) checked).packed := by
-  simp [ffiMakeAdaptiveRenyi,decoded,Value.read,Value.as,cost,slack,len,ha,above,fixedRDPStart,
-    SerialChildRequest.fixed,Bind.bind,Except.bind,Except.mapError,Except.pure,Pure.pure]
-  rw [ite_eq_left (And.intro above valid)]
+      .ok (fixedRDPStart o d (Numerics.ofFloat (Float.ofBits orderBits)) (costs.zip slacks) ha above valid checked).packed := by
+  simp [ffiMakeAdaptiveRenyi,decoded,Value.read,Value.as,cost,slack,len,fixedRDPStart_packed,
+    Bind.bind,Except.bind,Except.pure,Pure.pure]
+  change _ = Except.mapError Error.code (.ok (packFixedRenyi o.input (cast o.input.kind.distance_eq.symm raw)
+    (Numerics.ofFloat (Float.ofBits orderBits)) (costs.zip slacks) ha above valid))
+  apply congrArg (Except.mapError Error.code)
+  split
+  · rename_i hn
+    have impossible : some alpha = none := ha.symm.trans hn
+    cases impossible
+  · rename_i a hs
+    have same := Option.some.inj (ha.symm.trans hs)
+    subst a
+    rw [dite_eq_left (And.intro above valid)]
 
 /-- The fixed single-order ABI result refines the certified serial
     protocol of its exact order and slots, on the cell it initialized. -/
@@ -328,13 +362,13 @@ theorem ffiMakeAdaptiveRenyi_view (o : PackedOdometer) (distance : Value)
   let d := cast o.input.kind.distance_eq.symm raw
   let slots := costs.zip slacks
   let order := Numerics.ofFloat (Float.ofBits orderBits)
-  let start := fixedRDPStart o d order slots checked
+  let start := fixedRDPStart o d order slots ha above valid checked
   have builtStart : ffiMakeAdaptiveRenyi o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) orderBits =
       .ok start.packed :=
     fixedRDPStart_builder o distance raw decoded xs ys costs slacks cost slack len orderBits alpha ha above valid checked
   have eq := Except.ok.inj (built.symm.trans builtStart)
   subst p
-  have space : start.packed.inputSpace = o.input := fixedRDPStart_inputSpace o d order slots checked
+  have space : start.packed.inputSpace = o.input := fixedRDPStart_inputSpace o d order slots ha above valid checked
   refine ⟨⟨space,builtin,(fixedRDPStart_observationSound order alpha ha above slots valid builtin checked).protocolMap space,
     run.view_eq slots⟩,?_⟩
   intro x v read
@@ -344,28 +378,25 @@ theorem ffiMakeAdaptiveRenyi_view (o : PackedOdometer) (distance : Value)
     (before x) s u h opened (run.cell x) allocated
 
 private theorem fixedRDPStart_map (o : PackedOdometer) (d e : Metric.Distance o.input.kind.M)
-    (order : Numerics.Binary64) (slots : List (Rat × Rat)) (checked) :
+    (order : Numerics.Binary64) (slots : List (Rat × Rat)) {alpha : Rat}
+    (ha : Model.toRat? order = some alpha) (above) (valid) (checked) :
     let total := scalarMixtureTotal slots
-    (fixedRDPStart o d order slots checked).publicMap e =
+    (fixedRDPStart o d order slots ha above valid checked).publicMap e =
       if o.input.covers e d then .ok (.symmetric
         {renyi := some (RecursiveBranch.rdpCap #[order] ⟨#[total.1],rfl⟩ total.2).representation})
       else .error .invalidDistance := by
-  let privacy := fixedApproxRenyiMap order (fun e => o.input.covers e d) slots
-  let charge := fixedSlotCharge (fixedApproxRenyiAllows order)
-  calc
-    _ = (match privacy e with | some g => .ok g | none => .error .invalidDistance) :=
-      packBudgetComposition_map o.input d slots charge privacy
-        (fixedRDPStart o d order slots checked).key e
-    _ = _ := by cases h : o.input.covers e d <;> simp [privacy,fixedApproxRenyiMap,RecursiveBranch.rdpCap,h]
+  rw [fixedRDPStart_map_eq]
+  cases h : o.input.covers e d <;> simp [fixedApproxRenyiMap,RecursiveBranch.rdpCap,h]
 
 /-- The emitted single-order table has its full leaf contract. It is
     not extrapolated to other Rényi orders. -/
 theorem fixedRDPStart_rosterLeaf {o : PackedOdometer} {d e : Metric.Distance o.input.kind.M}
     {Q : Type u} (catalogue : Q → SerialRequest o (· d)) (order : Numerics.Binary64) (slots : List (Rat × Rat))
+    {alpha : Rat} (ha : Model.toRat? order = some alpha) (above : 1 < alpha)
     (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
     (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
     (builtin : o.input.kind.Builtin) (g : PrivacyGuarantee)
-    (mapped : (fixedRDPStart o d order slots checked).publicMap e = .ok g)
+    (mapped : (fixedRDPStart o d order slots ha above valid checked).publicMap e = .ok g)
     (x y : ValidInput o.input.domain) (close : MetricSpace.close o.input.domain o.input.metric x.val y.val e) :
     RosterLeafPrivacy ((BudgetChildMode.fixed slots (fixedSlotCharge (fixedApproxRenyiAllows order))).protocol
       (d := d) catalogue) x y g := by
@@ -384,10 +415,11 @@ theorem fixedRDPStart_rosterLeaf {o : PackedOdometer} {d e : Metric.Distance o.i
     rule or inventing a certificate at unsupported orders. -/
 theorem fixedRDPStart_asChild {o : PackedOdometer} {d e : Metric.Distance o.input.kind.M}
     {Q : Type u} (catalogue : Q → SerialRequest o (· d)) (order : Numerics.Binary64) (slots : List (Rat × Rat))
+    {alpha : Rat} (ha : Model.toRat? order = some alpha) (above : 1 < alpha)
     (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
     (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
     (builtin : o.input.kind.Builtin) (g : PrivacyGuarantee)
-    (mapped : (fixedRDPStart o d order slots checked).publicMap e = .ok g)
+    (mapped : (fixedRDPStart o d order slots ha above valid checked).publicMap e = .ok g)
     (x y : ValidInput o.input.domain) (close : MetricSpace.close o.input.domain o.input.metric x.val y.val e)
     {parentOrders : Array Numerics.Binary64} (rev : Bool) (t : RenyiTable parentOrders)
     (selected : (RecursiveBranch.rdpDirection g rev).mixtureTable parentOrders = some t)
@@ -408,10 +440,11 @@ theorem fixedRDPStart_asChild {o : PackedOdometer} {d e : Metric.Distance o.inpu
 theorem fixedRDPStart_contextualAsChild {o : PackedOdometer} {d e : Metric.Distance o.input.kind.M}
     {Q H : Type} {g : NativeSession.Guard} (catalogue : Q → ContextualSerialRequest o.input g (· d))
     (order : Numerics.Binary64) (slots : List (Rat × Rat))
+    {alpha : Rat} (ha : Model.toRat? order = some alpha) (above : 1 < alpha)
     (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
     (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
     (builtin : o.input.kind.Builtin) {cost : PrivacyGuarantee}
-    (mapped : (fixedRDPStart o d order slots checked).publicMap e = .ok cost)
+    (mapped : (fixedRDPStart o d order slots ha above valid checked).publicMap e = .ok cost)
     (x y : ValidInput o.input.domain) (close : MetricSpace.close o.input.domain o.input.metric x.val y.val e)
     {parentOrders : Array Numerics.Binary64} (rev : Bool) {t : RenyiTable parentOrders}
     (selected : (RecursiveBranch.rdpDirection cost rev).mixtureTable parentOrders = some t)

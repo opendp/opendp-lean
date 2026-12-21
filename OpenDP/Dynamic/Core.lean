@@ -1861,13 +1861,22 @@ theorem PackedSpace.fixedDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind.
     exact fixedScalarBudget_approxDP reply normalized cost slots valid x y (private' x y close') analyst n
   · simp [fixedApproxDPMap,approxDPBudgetMap,cov] at mapped
 
+theorem packBudgetComposition_observation (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
+    (policy : s.kind.Builtin → s.SerialPolicySound
+      (fun e => match privacy e with | some g => .ok g | none => .error .invalidDistance) d initial charge) :
+    let p := packBudgetComposition s d initial charge privacy
+    FixedSerialObservation p.input p.value :=
+  ⟨s,rfl,R,d,initial,charge,privacy,rfl,policy⟩
+
 private abbrev packCheckedFixed (s : PackedSpace) (d : Metric.Distance s.kind.M)
     (initial : R) (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
     (policy : s.kind.Builtin → s.SerialPolicySound
-      (s.queryableProgram privacy (spawnBudgetQueryable s d initial charge)).map d initial charge) : PackedMeasurement :=
-  ⟨s.kind,s.queryableProgram privacy (spawnBudgetQueryable s d initial charge),
-    .fixedSerial ⟨s,rfl,R,d,initial,charge,privacy,rfl,policy⟩⟩
+      (fun e => match privacy e with | some g => .ok g | none => .error .invalidDistance) d initial charge) : PackedMeasurement :=
+  (packBudgetComposition s d initial charge privacy).withFixedObservation
+    (packBudgetComposition_observation s d initial charge privacy policy)
 
 @[no_expose] def packFixedDP (s : PackedSpace) (d : Metric.Distance s.kind.M)
     (slots : List (Rat × Rat)) (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) : PackedMeasurement :=
@@ -1885,7 +1894,8 @@ private abbrev packCheckedFixed (s : PackedSpace) (d : Metric.Distance s.kind.M)
 theorem packFixedDPStart_eq (s : PackedSpace) (d : Metric.Distance s.kind.M) (slots : List (Rat × Rat))
     (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) :
     packFixedDPStart s d slots = packFixedDP s d slots valid := by
-  unfold packFixedDPStart packFixedDP packBudgetComposition packQueryable
+  unfold packFixedDPStart packFixedDP packCheckedFixed PackedMeasurement.withFixedObservation
+    packBudgetComposition packQueryable
   dsimp only
   rw [dite_eq_left valid]
 
@@ -1913,9 +1923,18 @@ theorem PackedSpace.fixedZCDPPolicy (s : PackedSpace) (d : Metric.Distance s.kin
     exact fixedScalarBudget_approxZCDP reply normalized cost slots valid x y (private' x y close') analyst n
   · simp [fixedApproxZCDPMap,approxZCDPBudgetMap,cov] at mapped
 
-abbrev packFixedZCDP (s : PackedSpace) (d : Metric.Distance s.kind.M)
-    (slots : List (Rat × Rat)) : PackedMeasurement :=
-  packBudgetComposition s d slots fixedZCDPCharge (fixedApproxZCDPMap (fun e => s.covers e d) slots)
+@[no_expose] def packFixedZCDP (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (slots : List (Rat × Rat)) (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) : PackedMeasurement :=
+  packCheckedFixed s d slots fixedZCDPCharge (fixedApproxZCDPMap (fun e => s.covers e d) slots)
+    (s.fixedZCDPPolicy d slots valid)
+
+theorem packFixedZCDP_eq (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (slots : List (Rat × Rat)) (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) :
+    let privacy := fixedApproxZCDPMap (fun e => s.covers e d) slots
+    packFixedZCDP s d slots valid = (packBudgetComposition s d slots fixedZCDPCharge privacy).withFixedObservation
+      (packBudgetComposition_observation s d slots fixedZCDPCharge privacy (s.fixedZCDPPolicy d slots valid)) := by
+  unfold packFixedZCDP
+  rfl
 
 /-- Fixed approximate DP or zCDP allocations. -/
 @[no_expose, export odp_lean_make_adaptive_composition]
@@ -1930,7 +1949,7 @@ def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets deltas : Value) (con
   let dIn := cast s.kind.distance_eq.symm raw
   let slots := List.zip costs slacks
   if valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1 then
-    if concentrated != 0 then return packFixedZCDP s dIn slots
+    if concentrated != 0 then return packFixedZCDP s dIn slots valid
     else return packFixedDP s dIn slots valid
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
@@ -1960,10 +1979,26 @@ theorem PackedSpace.fixedRenyiPolicy (s : PackedSpace) (d : Metric.Distance s.ki
       x y (private' x y close') analyst n
   · simp [fixedApproxRenyiMap,cov] at mapped
 
-abbrev packFixedRenyi (s : PackedSpace) (d : Metric.Distance s.kind.M)
-    (order : Numerics.Binary64) (slots : List (Rat × Rat)) : PackedMeasurement :=
-  packBudgetComposition s d slots (fixedSlotCharge (fixedApproxRenyiAllows order))
+@[no_expose] def packFixedRenyi (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (order : Numerics.Binary64) (slots : List (Rat × Rat)) {alpha : Rat}
+    (decoded : Model.toRat? order = some alpha) (above : 1 < alpha)
+    (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) : PackedMeasurement :=
+  packCheckedFixed s d slots (fixedSlotCharge (fixedApproxRenyiAllows order))
     (fixedApproxRenyiMap order (fun e => s.covers e d) slots)
+    (s.fixedRenyiPolicy d order slots alpha decoded above valid)
+
+theorem packFixedRenyi_eq (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (order : Numerics.Binary64) (slots : List (Rat × Rat)) {alpha : Rat}
+    (decoded : Model.toRat? order = some alpha) (above : 1 < alpha)
+    (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) :
+    let charge := fixedSlotCharge (fixedApproxRenyiAllows order)
+    let privacy := fixedApproxRenyiMap order (fun e => s.covers e d) slots
+    packFixedRenyi s d order slots decoded above valid =
+      (packBudgetComposition s d slots charge privacy).withFixedObservation
+        (packBudgetComposition_observation s d slots charge privacy
+          (s.fixedRenyiPolicy d order slots alpha decoded above valid)) := by
+  unfold packFixedRenyi
+  rfl
 
 /-- Fixed allocations at one public Rényi order. -/
 @[no_expose, export odp_lean_make_adaptive_renyi]
@@ -1977,11 +2012,13 @@ def ffiMakeAdaptiveRenyi (s : PackedSpace) (d budgets deltas : Value) (orderBits
   if costs.length != slacks.length then throw .invalidDistance
   let slots := costs.zip slacks
   let order := Numerics.ofFloat (Float.ofBits orderBits)
-  let some alpha := Model.toRat? order | throw .invalidDistance
-  if 1 < alpha ∧ (∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) then
-    let dIn := cast s.kind.distance_eq.symm raw
-    return packFixedRenyi s dIn order slots
-  else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
+  match hOrder : Model.toRat? order with
+  | none => throw .invalidDistance
+  | some alpha =>
+    if valid : 1 < alpha ∧ (∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) then
+      let dIn := cast s.kind.distance_eq.symm raw
+      return packFixedRenyi s dIn order slots hOrder valid.1 valid.2
+    else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 @[no_expose] def PackedQueryable.submit (q : PackedQueryable) (p : PackedMeasurement) :
     EIO Error Value := do

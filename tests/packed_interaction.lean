@@ -116,8 +116,13 @@ private def emptyFixed := packFixedDP s (1 : Nat) [] (by simp)
 -- The fixed DP builder attaches the policy to the exact executable.
 example : (match emptyFixed.observation with | .fixedSerial _ => true | _ => false) = true := rfl
 
--- Pairing retains the interactive execution classification.
-example : ((p.pair emptyFixed).toOption.map (·.interactive)) = some true := rfl
+-- A constructor with missing policy inputs cannot return a packed measurement.
+#check_failure (packFixedZCDP s (1 : Nat) [] : PackedMeasurement)
+#check_failure (packFixedRenyi s (1 : Nat) (Numerics.ofFloat 2) [] : PackedMeasurement)
+
+-- Pairing retains the interaction but does not transport the fixed-slot witness.
+example : ((p.pair emptyFixed).toOption.map fun m => match m.observation with
+    | .uncheckedInteractive => true | _ => false) = some true := rfl
 
 -- A noninjective terminal render uses the actual ABI callback and map.
 -- It yields another certified observation, without asserting that an
@@ -232,13 +237,14 @@ example (distance : Value) (raw : o.input.kind.distance.denote)
     (mode : UInt8) (nonzero : (mode != 0) = true) (r : PackedMeasurement)
     (made : ffiMakeAdaptiveComposition o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) mode = .ok r) :
     r.SerialObservationSound o (BudgetChildMode.fixed (costs.zip slacks) fixedZCDPCharge)
-      (cast o.input.kind.distance_eq.symm raw) := by
-  have built : ffiMakeAdaptiveComposition o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) mode =
-      .ok (packFixedZCDP o.input (cast o.input.kind.distance_eq.symm raw) (costs.zip slacks)) := by
-    have start := fixedScalarStart_builder o distance raw decoded xs ys costs slacks cost slack len valid (by rfl) mode
-    simp only [nonzero,ite_true] at start
-    exact start
-  exact ⟨_,Except.ok.inj (built.symm.trans made),fixedZCDPStart_observationSound _ valid serialBuiltin (by rfl)⟩
+      (cast o.input.kind.distance_eq.symm raw) ∧
+      (match r.observation with | .fixedSerial _ => true | _ => false) = true := by
+  have built := fixedScalarStart_builder o distance raw decoded xs ys costs slacks cost slack len valid (by rfl) mode
+  simp only [nonzero,ite_true] at built
+  have same := Except.ok.inj (built.symm.trans made)
+  refine ⟨⟨_,same,fixedZCDPStart_observationSound _ valid serialBuiltin (by rfl)⟩,?_⟩
+  exact (congrArg (fun m : PackedMeasurement => match m.observation with
+    | .fixedSerial _ => true | _ => false) same.symm).trans rfl
 
 -- The checked fixed Rényi policy is indexed by the order passed to the ABI.
 example (distance : Value) (raw : o.input.kind.distance.denote)
@@ -251,12 +257,13 @@ example (distance : Value) (raw : o.input.kind.distance.denote)
     (made : ffiMakeAdaptiveRenyi o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits = .ok r) :
     r.SerialObservationSound o
       (BudgetChildMode.fixed (costs.zip slacks) (fixedSlotCharge (fixedApproxRenyiAllows (Numerics.ofFloat (Float.ofBits bits)))))
-      (cast o.input.kind.distance_eq.symm raw) := by
-  have built : ffiMakeAdaptiveRenyi o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits =
-      .ok (packFixedRenyi o.input (cast o.input.kind.distance_eq.symm raw) (Numerics.ofFloat (Float.ofBits bits))
-        (costs.zip slacks)) :=
-    fixedRDPStart_builder o distance raw decoded xs ys costs slacks cost slack len bits alpha ha above valid (by rfl)
-  exact ⟨_,Except.ok.inj (built.symm.trans made),fixedRDPStart_observationSound _ alpha ha above _ valid serialBuiltin (by rfl)⟩
+      (cast o.input.kind.distance_eq.symm raw) ∧
+      (match r.observation with | .fixedSerial _ => true | _ => false) = true := by
+  have built := fixedRDPStart_builder o distance raw decoded xs ys costs slacks cost slack len bits alpha ha above valid (by rfl)
+  have same := Except.ok.inj (built.symm.trans made)
+  refine ⟨⟨_,same,fixedRDPStart_observationSound _ alpha ha above _ valid serialBuiltin (by rfl)⟩,?_⟩
+  exact (congrArg (fun m : PackedMeasurement => match m.observation with
+    | .fixedSerial _ => true | _ => false) same.symm).trans rfl
 
 -- The actual grid-filter return carries the policy for the entire decoded table.
 example (xs ys : Array Float) (rs : List Rat) (bounds : ys.toList.mapM decodeFloat = some rs)
@@ -456,7 +463,7 @@ example {H : Type} (cfg : RecursiveBranch o Bool Unit (Option Value) H (Rat × R
     (fixed : (cfg.child false).spec = ((RecursiveNode.contextualFixedLeaf o.input d [(1,1/8)]
       fixedZCDPCharge live : RecursiveNode _ _ _ H).spec))
     (mappedFilter : (scalarZCDPFilterStart o d (3/2,1/4) checked).publicMap cfg.radius = .ok (cfg.cost true))
-    (mappedFixed : (fixedZCDPStart o d [(1,1/8)] checked).publicMap cfg.radius = .ok (cfg.cost false))
+    (mappedFixed : (fixedZCDPStart o d [(1,1/8)] (by simp; decide +kernel) checked).publicMap cfg.radius = .ok (cfg.cost false))
     (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val cfg.radius) :
     let m := cfg.mixedSpec (fun _ : Unit => SerialRequest.toMixed (hd ▸ query))
     m.StrongMixture x y (1/2) (ZCDP.Holds 4) ∧ m.StrongMixture y x (1/2) (ZCDP.Holds 4) := by
@@ -486,18 +493,22 @@ example {H : Type} (cfg : RecursiveBranch o Bool Unit (Option Value) H (Rat × R
 #guard_msgs in
 #print axioms RecursiveBranch.mixed_strongZCDP
 
+private def orderTwo : Numerics.Binary64 := Model.ofNatBits 0x4000000000000000
+private theorem orderTwo_decoded : Model.toRat? orderTwo = some 2 := by decide +kernel
+
 -- A fixed single-order child and a fixed concentrated child share
 -- the same router and startup prefix, with different slot layouts.
 -- The general compositor must use the checked RDP table of one and
 -- the zCDP-to-Rényi curve of the other, rather than two scalar caps.
 example (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
     (gR gZ : PrivacyGuarantee)
-    (mappedR : (fixedRDPStart o d (Numerics.ofFloat 2) [(1,1/4)] checked).publicMap d = .ok gR)
-    (mappedZ : (fixedZCDPStart o d [(1,0),(2,1/8)] checked).publicMap d = .ok gZ)
+    (mappedR : (fixedRDPStart o d orderTwo [(1,1/4)] orderTwo_decoded
+      (by decide) (by simp; decide +kernel) checked).publicMap d = .ok gR)
+    (mappedZ : (fixedZCDPStart o d [(1,0),(2,1/8)] (by simp; decide +kernel) checked).publicMap d = .ok gZ)
     (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val d)
     (later : List (Option (Option Value)) → Analyst (ConcurrentQuery Bool Unit) (ConcurrentAnswer (Option Value))) (n : Nat) :
     let child : Bool → Protocol (ValidInput s.domain) Unit (Option Value) := fun r =>
-      (if r then BudgetChildMode.fixed [(1,1/4)] (fixedSlotCharge (fixedApproxRenyiAllows (Numerics.ofFloat 2)))
+      (if r then BudgetChildMode.fixed [(1,1/4)] (fixedSlotCharge (fixedApproxRenyiAllows orderTwo))
         else BudgetChildMode.fixed [(1,0),(2,1/8)] fixedZCDPCharge).protocol (fun _ : Unit => query)
     let ids := [true,false,true]
     let p := concurrentProtocol child fixedRosterCharge ids
@@ -510,8 +521,8 @@ example (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o
   cases r
   · exact fixedZCDPStart_rosterLeaf (fun _ : Unit => query) [(1,0),(2,1/8)]
       (by simp; decide +kernel) checked ⟨by decide,by decide⟩ gZ mappedZ x y close
-  · exact fixedRDPStart_rosterLeaf (fun _ : Unit => query) (Numerics.ofFloat 2) [(1,1/4)]
-      (by simp; decide +kernel) checked ⟨by decide,by decide⟩ gR mappedR x y close
+  · exact fixedRDPStart_rosterLeaf (fun _ : Unit => query) orderTwo [(1,1/4)]
+      orderTwo_decoded (by decide) (by simp; decide +kernel) checked ⟨by decide,by decide⟩ gR mappedR x y close
 
 /-- info: 'OpenDP.Dynamic.fixedZCDPStart_rosterLeaf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -566,7 +577,7 @@ example (initial : RDPFilterState mixedGrid)
 #guard_msgs in
 #print axioms exactRDPFilterStart_rosterLeaf
 
-private def singleGrid := #[Numerics.ofFloat 2]
+private def singleGrid := #[orderTwo]
 
 -- A live filter and a live fixed child can share an exact-grid parent
 -- on the same order. Both use the table selected by the actual charge.
@@ -582,9 +593,10 @@ example {H : Type}
     (filter : (cfg.child true).spec = ((RecursiveNode.contextualFilterLeaf o d childInitial
       (fun s g => s.addRDPWithin g childCaps (1/4)) live : RecursiveNode _ _ _ H).spec))
     (fixed : (cfg.child false).spec = ((RecursiveNode.contextualFixedLeaf o.input d [(1,1/8)]
-      (fixedSlotCharge (fixedApproxRenyiAllows (Numerics.ofFloat 2))) live : RecursiveNode _ _ _ H).spec))
+      (fixedSlotCharge (fixedApproxRenyiAllows orderTwo)) live : RecursiveNode _ _ _ H).spec))
     (mappedFilter : (exactRDPFilterStart o d childCaps (1/4) childInitial checked).publicMap cfg.radius = .ok (cfg.cost true))
-    (mappedFixed : (fixedRDPStart o d (Numerics.ofFloat 2) [(1,1/8)] checked).publicMap cfg.radius = .ok (cfg.cost false))
+    (mappedFixed : (fixedRDPStart o d orderTwo [(1,1/8)] orderTwo_decoded
+      (by decide) (by simp; decide +kernel) checked).publicMap cfg.radius = .ok (cfg.cost false))
     (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val cfg.radius) :
     let m := cfg.mixedSpec (fun q => (root q).toMixed)
     let core := RenyiCoreHolds (tableCurve singleGrid (renyiCapTable singleGrid caps).values)
@@ -594,7 +606,8 @@ example {H : Type}
   rw [charge] at admitted
   cases i
   · rw [fixed]
-    exact fixedRDPStart_contextualAsChild live (Numerics.ofFloat 2) [(1,1/8)] (by simp; decide +kernel)
+    exact fixedRDPStart_contextualAsChild live orderTwo [(1,1/8)]
+      orderTwo_decoded (by decide) (by simp; decide +kernel)
       checked ⟨by decide,by decide⟩ mappedFixed x y close rev selected caps (1/2) (by decide +kernel) admitted
   · rw [filter]
     exact exactRDPFilterStart_contextualAsChild live childCaps (1/4) childInitial validated checked
@@ -624,10 +637,11 @@ example {H : Type}
     (inner : RDPFilterState singleGrid) (validated : exactRDPInitial singleGrid childCaps (1/4) = some inner)
     (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
     (fixed : (cfg.child true).spec = (BudgetChildMode.fixed [(1,1/8)]
-      (fixedSlotCharge (fixedApproxRenyiAllows (Numerics.ofFloat 2)))).protocol (fun _ : Unit => query))
+      (fixedSlotCharge (fixedApproxRenyiAllows orderTwo))).protocol (fun _ : Unit => query))
     (filter : (cfg.child false).spec = (BudgetChildMode.filter o inner (fun s g => s.addRDPWithin g childCaps (1/4))).protocol
       (fun _ : Unit => query))
-    (mapFixed : (fixedRDPStart o d (Numerics.ofFloat 2) [(1,1/8)] checked).publicMap cfg.radius = .ok (cfg.cost true))
+    (mapFixed : (fixedRDPStart o d orderTwo [(1,1/8)] orderTwo_decoded
+      (by decide) (by simp; decide +kernel) checked).publicMap cfg.radius = .ok (cfg.cost true))
     (mapFilter : (exactRDPFilterStart o d childCaps (1/4) inner checked).publicMap cfg.radius = .ok (cfg.cost false))
     (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val cfg.radius) :
     let m := cfg.mixedSpec (fun _ : Unit => SerialRequest.toMixed (hd ▸ query))
@@ -646,7 +660,8 @@ example {H : Type}
     exact exactRDPFilterStart_asChild (fun _ : Unit => query) childCaps (1/4) inner validated checked
       ⟨by decide,by decide⟩ _ mapFilter x y close rev t selected finite
   · rw [fixed]
-    exact fixedRDPStart_asChild (fun _ : Unit => query) (Numerics.ofFloat 2) [(1,1/8)] (by simp; decide +kernel)
+    exact fixedRDPStart_asChild (fun _ : Unit => query) orderTwo [(1,1/8)]
+      orderTwo_decoded (by decide) (by simp; decide +kernel)
       checked ⟨by decide,by decide⟩ _ mapFixed x y close rev t selected finite
 
 /-- info: 'OpenDP.Dynamic.fixedRDPStart_asChild' depends on axioms: [propext, Classical.choice, Quot.sound] -/
