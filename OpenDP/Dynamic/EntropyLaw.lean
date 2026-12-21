@@ -174,14 +174,27 @@ theorem _root_.OpenDP.Entropy.Session.not_opensFor_identityResume (s : Entropy.S
   filter_upwards [entry,identity] with ω atReserve h
   exact atReserve.trans (congrArg reserve h)
 
+theorem release_realizesWithin_at {r : Release A} {p : Sampling.Tape A} {cap : Nat}
+    (follows : Entropy.FollowsWithin r p cap) (s : Entropy.Session) {ω : Entropy.Stream}
+    (opened : s.OpensForAt p cap ω) {a : A} (t : Sampling.Trace p a) (ht : ω ∈ Entropy.cylinder t.val) :
+    ∃ d u, r (s.handle ω) (Compact.cursor []) (s.after ω) = .ok (a,d) u := by
+  have start : Entropy.CursorAt ω 0 0 (Compact.cursor []) := ⟨le_rfl, by simp⟩
+  obtain ⟨d,u,_,ok,_,_,_,_⟩ := follows _ _ _ _ (opened.2.2 a t ht) 0 0 _ _ start opened.2.1 a t ht (by simp)
+  exact ⟨d,u,ok⟩
+
+/-- Complete the release on this trace at the session's own return world. -/
+theorem runRelease_realizesWithin_at {r : Release A} {p : Sampling.Tape A} {cap : Nat}
+    (follows : Entropy.FollowsWithin r p cap) (s : Entropy.Session) {ω : Entropy.Stream}
+    (opened : s.OpensForAt p cap ω) {a : A} (t : Sampling.Trace p a) (ht : ω ∈ Entropy.cylinder t.val) :
+    ∃ u, runRelease r (s.before ω) = .ok a u := by
+  obtain ⟨d,u,ok⟩ := release_realizesWithin_at follows s opened t ht
+  exact ⟨u,by rw [runRelease_open _ _ _ _ opened.1,ok]⟩
+
 theorem release_realizesWithin {r : Release A} {p : Sampling.Tape A} {cap : Nat}
     (follows : Entropy.FollowsWithin r p cap) (s : Entropy.Session) (source : s.OpensFor p cap) :
     ∀ᵐ ω ∂Entropy.iid, ∀ a (t : Sampling.Trace p a), ω ∈ Entropy.cylinder t.val →
-      ∃ d u, r (s.handle ω) (Compact.cursor []) (s.after ω) = .ok (a,d) u := by
-  filter_upwards [source] with ω hω a t ht
-  have start : Entropy.CursorAt ω 0 0 (Compact.cursor []) := ⟨le_rfl, by simp⟩
-  obtain ⟨d,u,_,ok,_,_,_,_⟩ := follows _ _ _ _ (hω.2.2 a t ht) 0 0 _ _ start hω.2.1 a t ht (by simp)
-  exact ⟨d,u,ok⟩
+      ∃ d u, r (s.handle ω) (Compact.cursor []) (s.after ω) = .ok (a,d) u :=
+  source.mono fun _ hω _ t ht => release_realizesWithin_at follows s hω t ht
 
 /-- A release using the shared native cursor can use a trace-dependent
     source prefix. This retains the actual open and native return world. -/

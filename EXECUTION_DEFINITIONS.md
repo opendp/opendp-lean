@@ -363,6 +363,13 @@ A deployment still needs evidence that they hold together for one execution mode
   reference plan. `WorldCall.allLinked` requires each such call to yield the
   same discrete outcome and a framed successor. The exact return worlds may
   differ; each continuation starts at its own return world.
+  `WorldCall.linkedFinalization_of_frameWithin` derives that agreement
+  from pointwise submission frames and finite-prefix source evidence at
+  every linked entry on one almost-sure set, not a separate almost-sure
+  claim for each entry. One logical trace supplies the common reply, while
+  reservation and finalization keep each entry's own world. A public denial
+  needs no release trace. The fixed and serial budget drivers expose the
+  pointwise reserve/finalize equations used for such frames.
   `Session.not_opensFor_identityResume`
   explains why equality is insufficient when successful traces need entropy.
   This is an assumption about the ideal experiment, not a property of the OS.

@@ -1405,6 +1405,10 @@ info: 'OpenDP.Dynamic.LiveRegistry.RosterCallPlan.answerUnique_atFixedWorld' dep
 #guard_msgs (whitespace := lax) in
 #print axioms OpenDP.Entropy.runTurnIntegrals_eq
 
+/-- info: 'OpenDP.Dynamic.FlatRosterRuntime.WorldCall.linkedFinalization_of_frameWithin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms FlatRosterRuntime.WorldCall.linkedFinalization_of_frameWithin
+
 /-- info: 'OpenDP.Dynamic.FlatRosterRuntime.WorldCall.lintegral_return' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms FlatRosterRuntime.WorldCall.lintegral_return

@@ -30,9 +30,8 @@ noncomputable def FixedBudgetRuntime.step {o : PackedOdometer} {d : Metric.Dista
   (submissionStepLaw (run.mutex x) ((run.handle x).submit q.packed) (run.before x s q)).push
     (fun (slot,a) => ((slot.generation,slot.budget),a))
 
-/-- The native fixed-budget driver uses the same reserve and finalize
-    equations under a single-stream or a contextual source observation. -/
-theorem fixed_submission_frameOn {Ω : Type} [MeasurableSpace Ω] (μ : Measure Ω)
+/-- Reserve and finalize at one actual entry, retaining its own world. -/
+theorem fixed_submission_frameAt
     {space : PackedSpace} {d : Metric.Distance space.kind.M}
     (charge : R → PrivacyGuarantee → Option R)
     (x : ValidInput space.domain) (s : Nat × R) (p : PackedMeasurement) (key : p.input = space.kind)
@@ -40,14 +39,14 @@ theorem fixed_submission_frameOn {Ω : Type} [MeasurableSpace Ω] (μ : Measure 
       space.kind.checkDescriptors m.inputDomain space.domain m.inputMetric space.metric = .ok ())
     (cost : PrivacyGuarantee) (prepared : (key ▸ p.value : space.kind.Meas Value).map d = .ok cost)
     (cell : Std.Mutex (BudgetSlot R)) (rt : SerialMutex cell)
-    (before releaseWorld : Ω → Void IO.RealWorld)
-    (entry : ∀ᵐ ω ∂μ, rt.atState ⟨s.1,false,s.2⟩ (before ω))
-    (source : ∀ next, charge s.2 cost = some next → ∀ᵐ ω ∂μ,
-      releaseWorld ω = (reserveBudgetQuery cell charge cost (before ω)).state)
-    (frame : ∀ next, charge s.2 cost = some next → ∀ᵐ ω ∂μ,
+    (before releaseWorld : Void IO.RealWorld)
+    (entry : rt.atState ⟨s.1,false,s.2⟩ before)
+    (source : ∀ next, charge s.2 cost = some next →
+      releaseWorld = (reserveBudgetQuery cell charge cost before).state)
+    (frame : ∀ next, charge s.2 cost = some next →
       let m : space.kind.Meas Value := key ▸ p.value
-      rt.atState ⟨s.1+1,true,next⟩ (resultWorld (runRelease (m.eval x.val) (releaseWorld ω)))) :
-    SubmissionFrameOn μ rt ((bindBudgetState space d charge x.val x.property cell).submit p) before
+      rt.atState ⟨s.1+1,true,next⟩ (resultWorld (runRelease (m.eval x.val) releaseWorld))) :
+    SubmissionFrameAt rt ((bindBudgetState space d charge x.val x.property cell).submit p) before
       ⟨s.1,false,s.2⟩ (charge s.2 cost) (fun n => ⟨s.1+1,false,n⟩)
       ((key ▸ p.value : space.kind.Meas Value).eval x.val) releaseWorld := by
   let slot : BudgetSlot R := ⟨s.1,false,s.2⟩
@@ -70,31 +69,61 @@ theorem fixed_submission_frameOn {Ω : Type} [MeasurableSpace Ω] (μ : Measure 
       | some finish =>
         simp only [hr]
         cases runRelease (m.eval x.val) u <;> rfl
-  change SubmissionFrameOn μ rt call before slot _ _ (m.eval x.val) releaseWorld
+  change SubmissionFrameAt rt call before slot _ _ (m.eval x.val) releaseWorld
   cases hcharge : charge s.2 cost with
   | none =>
-    have denied : ∀ᵐ ω ∂μ, ∃ u,
-        call (before ω) = .error .failedFunction u ∧ rt.atState slot u := by
-      filter_upwards [entry] with ω hentry
-      obtain ⟨u,hr⟩ := rt.reserve charge cost slot rfl _ hentry
-      change charge slot.budget cost = none at hcharge
-      rw [hcharge] at hr
-      exact ⟨u,by rw [equation,hr.1],hr.2⟩
-    exact denied
+    obtain ⟨u,hr⟩ := rt.reserve charge cost slot rfl _ entry
+    change charge slot.budget cost = none at hcharge
+    rw [hcharge] at hr
+    exact ⟨u,by rw [equation,hr.1],hr.2⟩
   | some next =>
-    change ∀ᵐ ω ∂μ, ∃ u, call (before ω) = submissionResult (runRelease (m.eval x.val) (releaseWorld ω)) u ∧
+    change ∃ u, call before = submissionResult (runRelease (m.eval x.val) releaseWorld) u ∧
       rt.atState ⟨s.1+1,false,next⟩ u
-    filter_upwards [entry,source next hcharge,frame next hcharge] with ω hentry hf hframe
-    obtain ⟨v,hr⟩ := rt.reserve charge cost slot rfl _ hentry
+    have hframe := frame next hcharge
+    obtain ⟨v,hr⟩ := rt.reserve charge cost slot rfl _ entry
     change charge slot.budget cost = some next at hcharge
     rw [hcharge] at hr
     obtain ⟨reserve,_⟩ := hr
-    have hv : releaseWorld ω = v := hf.trans (congrArg ST.Out.state reserve)
+    have hv : releaseWorld = v := (source next hcharge).trans (congrArg ST.Out.state reserve)
     rw [hv] at hframe ⊢
     obtain ⟨u,hfinish,hu⟩ := rt.finish (s.1+1) next _ hframe
     refine ⟨u,?_,hu⟩
     rw [equation,reserve]
     exact congrArg (fun out => submissionResult (runRelease (m.eval x.val) v) out.state) hfinish
+
+/-- The native fixed-budget driver uses the same reserve and finalize
+    equations under a single-stream or a contextual source observation. -/
+theorem fixed_submission_frameOn {Ω : Type} [MeasurableSpace Ω] (μ : Measure Ω)
+    {space : PackedSpace} {d : Metric.Distance space.kind.M}
+    (charge : R → PrivacyGuarantee → Option R)
+    (x : ValidInput space.domain) (s : Nat × R) (p : PackedMeasurement) (key : p.input = space.kind)
+    (checked : let m : space.kind.Meas Value := key ▸ p.value
+      space.kind.checkDescriptors m.inputDomain space.domain m.inputMetric space.metric = .ok ())
+    (cost : PrivacyGuarantee) (prepared : (key ▸ p.value : space.kind.Meas Value).map d = .ok cost)
+    (cell : Std.Mutex (BudgetSlot R)) (rt : SerialMutex cell)
+    (before releaseWorld : Ω → Void IO.RealWorld)
+    (entry : ∀ᵐ ω ∂μ, rt.atState ⟨s.1,false,s.2⟩ (before ω))
+    (source : ∀ next, charge s.2 cost = some next → ∀ᵐ ω ∂μ,
+      releaseWorld ω = (reserveBudgetQuery cell charge cost (before ω)).state)
+    (frame : ∀ next, charge s.2 cost = some next → ∀ᵐ ω ∂μ,
+      let m : space.kind.Meas Value := key ▸ p.value
+      rt.atState ⟨s.1+1,true,next⟩ (resultWorld (runRelease (m.eval x.val) (releaseWorld ω)))) :
+    SubmissionFrameOn μ rt ((bindBudgetState space d charge x.val x.property cell).submit p) before
+      ⟨s.1,false,s.2⟩ (charge s.2 cost) (fun n => ⟨s.1+1,false,n⟩)
+      ((key ▸ p.value : space.kind.Meas Value).eval x.val) releaseWorld := by
+  apply submissionFrameOn_iff_ae_at.mpr
+  cases hcharge : charge s.2 cost with
+  | none =>
+    filter_upwards [entry] with ω hentry
+    have h := fixed_submission_frameAt charge x s p key checked cost prepared cell rt (before ω) (releaseWorld ω)
+      hentry (fun _ he => by rw [hcharge] at he; cases he) (fun _ he => by rw [hcharge] at he; cases he)
+    simpa only [hcharge] using h
+  | some next =>
+    filter_upwards [entry,source next hcharge,frame next hcharge] with ω hentry hf hframe
+    have h := fixed_submission_frameAt charge x s p key checked cost prepared cell rt (before ω) (releaseWorld ω)
+      hentry (fun n he => by rw [hcharge] at he; cases he; exact hf)
+      (fun n he => by rw [hcharge] at he; cases he; exact hframe)
+    simpa only [hcharge] using h
 
 /-- The actual joint call kernel includes the finalized idle slot, before
     projecting away raw mutex fields. Denial leaves that slot unchanged. -/

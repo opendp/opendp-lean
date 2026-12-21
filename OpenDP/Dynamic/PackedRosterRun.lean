@@ -488,6 +488,62 @@ def Anchors (run : FlatRosterRuntime (H := H) child project) (link : WorldLink) 
     k i t b (hit : cs[k]? = some ⟨i,⟨t,some b⟩⟩) q w, cs.atWorld w →
     ∀ᵐ ω ∂Entropy.iid, link w ω ((run.live x h xs cs ready owned k i t b hit q).val.before ω)
 
+/-- Every linked entry must finish with the plan's discrete observation,
+    but the registry must be framed at that entry's own exact return world. -/
+def WorldCall.LinkedFinalization {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i}
+    {b : LiveBinding H (Slot i)} {x : X} {q : Q} (plan : cs.RosterCallPlan k i s b child project x q)
+    (link : WorldLink) (w : Void IO.RealWorld) : Prop :=
+  ∀ᵐ ω ∂Entropy.iid, ∀ v, link w ω v →
+    ∃ (z : Slot i × Option Value), ∃ u, (∃ u₀, plan.Returns ω z u₀) ∧
+      LiveRegistry.atWorld (cs.set k ⟨i,⟨z.1,some b⟩⟩) u ∧
+      EIO.adapt Error.code (b.queryable.submit plan.request) v = nativeSubmissionResponse z.2 u
+
+omit [DecidableEq I] in
+/-- The chosen entry and every actual resumption follow the same logical
+    trace. Finalization is checked separately at each entry, not transported
+    across worlds. For a denied call, no trace or source is needed. -/
+theorem WorldCall.linkedFinalization_of_frameWithin {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i}
+    {b : LiveBinding H (Slot i)} {x : X} {q : Q} {R : Type}
+    (plan : cs.RosterCallPlan k i s b child project x q) (entry : cs[k]? = some ⟨i,⟨s,some b⟩⟩)
+    {link : WorldLink} {w : Void IO.RealWorld} {grant : Option R} {finish : R → Slot i}
+    {action : Release Value} {sampler : Compact.Sampler Value} {cap : Nat}
+    (follows : Entropy.FollowsWithin action sampler.logical cap) (norm : sampler.Normalized)
+    (anchor : ∀ᵐ ω ∂Entropy.iid, link w ω (plan.before ω))
+    (linked : ∀ᵐ ω ∂Entropy.iid, ∀ v, link w ω v → ∃ session : Entropy.Session,
+      (∀ n, grant = some n → session.OpensForAt sampler.logical cap ω) ∧
+      SubmissionFrameAt (b.mutex.withFrame _ plan.read plan.write) (b.queryable.submit plan.request)
+        v s grant finish action (session.before ω)) :
+    WorldCall.LinkedFinalization plan link w := by
+  let complete (v : Void IO.RealWorld) (z : Slot i × Option Value) (u : Void IO.RealWorld) :=
+    LiveRegistry.atWorld (cs.set k ⟨i,⟨z.1,some b⟩⟩) u ∧
+      EIO.adapt Error.code (b.queryable.submit plan.request) v = nativeSubmissionResponse z.2 u
+  have assemble v t a u (state : b.mutex.atState t u ∧ (cs.forget k).atWorld u)
+      (call : b.queryable.submit plan.request v = submissionResponse a u) : complete v (t,a) u :=
+    ⟨(cs.set_atWorld k i s t b entry u).mpr state,(adapt_submission_iff _ _ _ _).mpr call⟩
+  unfold WorldCall.LinkedFinalization
+  cases grant with
+  | none =>
+    filter_upwards [anchor,linked] with ω selected all v resumed
+    have returns (v' : Void IO.RealWorld) (hv : link w ω v') : ∃ u, complete v' (s,none) u := by
+      obtain ⟨_,_,frame⟩ := all v' hv
+      obtain ⟨u,call,state⟩ := frame
+      exact ⟨u,assemble v' s none u state call⟩
+    obtain ⟨u₀,h₀⟩ := returns (plan.before ω) selected
+    obtain ⟨u,h⟩ := returns v resumed
+    exact ⟨(s,none),u,⟨u₀,h₀⟩,h⟩
+  | some n =>
+    filter_upwards [anchor,linked,Entropy.ae_trace sampler.logical sampler.logical_causal norm] with
+      ω selected all ⟨a,t,onTrace⟩ v resumed
+    have returns (v' : Void IO.RealWorld) (hv : link w ω v') : ∃ u, complete v' (finish n,some a) u := by
+      obtain ⟨session,source,frame⟩ := all v' hv
+      obtain ⟨u₀,ran⟩ := runRelease_realizesWithin_at follows session (source n rfl) t onTrace
+      obtain ⟨u,call,state⟩ := frame
+      rw [ran] at call
+      exact ⟨u,assemble v' (finish n) (some a) u state call⟩
+    obtain ⟨u₀,h₀⟩ := returns (plan.before ω) selected
+    obtain ⟨u,h⟩ := returns v resumed
+    exact ⟨(finish n,some a),u,⟨u₀,h₀⟩,h⟩
+
 /-- The actual-world experiment may depend on the whole return token.
     It uses the same request, decoder, and raw kernel as its reference
     plan, but its entry worlds are anchored to this particular return. -/
@@ -500,10 +556,7 @@ structure WorldCall {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b
   raw_eq : plan.raw = reference.raw
   observation : Entropy.DiscreteObservation (fun ω z => ∃ u, plan.Returns ω z u)
   anchor : ∀ᵐ ω ∂Entropy.iid, link w ω (plan.before ω)
-  allLinked : ∀ᵐ ω ∂Entropy.iid, ∀ v, link w ω v →
-    ∃ (z : Slot i × Option Value), ∃ u, (∃ u₀, plan.Returns ω z u₀) ∧
-      LiveRegistry.atWorld (cs.set k ⟨i,⟨z.1,some b⟩⟩) u ∧
-      EIO.adapt Error.code (b.queryable.submit plan.request) v = nativeSubmissionResponse z.2 u
+  allLinked : WorldCall.LinkedFinalization plan link w
 
 /-- All raw ABI results at linked entries, including errors and their exact
     return worlds. Membership does not require a finalized-slot witness. -/
@@ -562,10 +615,7 @@ def WorldCall.ofFinalizedLaw {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : S
       (b.queryable.submit actual.request) actual.before = finalized)
     (obs : Entropy.DiscreteObservation (fun ω z => ∃ u, actual.Returns ω z u))
     (anchor : ∀ᵐ ω ∂Entropy.iid, link w ω (actual.before ω))
-    (allLinked : ∀ᵐ ω ∂Entropy.iid, ∀ v, link w ω v →
-      ∃ (z : Slot i × Option Value), ∃ u, (∃ u₀, actual.Returns ω z u₀) ∧
-        LiveRegistry.atWorld (cs.set k ⟨i,⟨z.1,some b⟩⟩) u ∧
-        EIO.adapt Error.code (b.queryable.submit actual.request) v = nativeSubmissionResponse z.2 u) :
+    (allLinked : WorldCall.LinkedFinalization actual link w) :
     WorldCall reference link w where
   plan := actual
   request_eq := request

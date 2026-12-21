@@ -318,6 +318,24 @@ def SubmissionFrame {state : Std.Mutex S} (rt : SerialMutex state)
     Prop :=
   SubmissionFrameOn Entropy.iid rt call before initial grant finish action session.before
 
+/-- Reservation/finalization evidence at one entry, before interpreting its
+    source session. Unlike an almost-sure frame for a chosen entry function,
+    this can be required simultaneously at every linked entry. -/
+def SubmissionFrameAt {state : Std.Mutex S} (rt : SerialMutex state)
+    (call : EIO Error Value) (before : Void IO.RealWorld)
+    (initial : S) (grant : Option R) (finish : R → S) (action : Release Value)
+    (releaseWorld : Void IO.RealWorld) : Prop :=
+  match grant with
+  | none => ∃ u, call before = .error .failedFunction u ∧ rt.atState initial u
+  | some next => ∃ u, call before = submissionResult (runRelease action releaseWorld) u ∧ rt.atState (finish next) u
+
+theorem submissionFrameOn_iff_ae_at {Ω : Type} [MeasurableSpace Ω] {μ : Measure Ω}
+    {state : Std.Mutex S} {rt : SerialMutex state} {call : EIO Error Value} {before : Ω → Void IO.RealWorld}
+    {initial : S} {grant : Option R} {finish : R → S} {action : Release Value} {releaseWorld : Ω → Void IO.RealWorld} :
+    SubmissionFrameOn μ rt call before initial grant finish action releaseWorld ↔
+      ∀ᵐ ω ∂μ, SubmissionFrameAt rt call (before ω) initial grant finish action (releaseWorld ω) := by
+  cases grant <;> rfl
+
 /-- A denial retains the slot; a grant pairs a single release with the
     constructor's finalized slot, including the exact ledger. -/
 noncomputable def budgetFinalizedLaw (grant : Option R) (draw : Law Value) (old : S)
@@ -372,6 +390,37 @@ theorem SubmissionFrame.lawWithin {state : Std.Mutex S} (rt : SerialMutex state)
 
 /-- The actual admitted submission reserves once and finalizes at the
     release's return world, preserving the exact ledger. -/
+theorem PackedOdometer.serial_release_frameAt (o : PackedOdometer)
+    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (rt : SerialMutex state)
+    (p : PackedMeasurement) (hk : p.input = o.input.kind)
+    (compatible : let m : o.input.kind.Meas Value := hk ▸ p.value
+      o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ())
+    (slot : BudgetSlot (R × List o.ChildMap)) (idle : slot.busy = false)
+    (c : C) (next : R)
+    (prepared : prepare (show o.input.kind.Meas Value from hk ▸ p.value).map = .ok c)
+    (admitted : charge slot.budget.1 c = some next)
+    (before releaseWorld : Void IO.RealWorld)
+    (entry : rt.atState slot before)
+    (source :
+      let map := (show o.input.kind.Meas Value from hk ▸ p.value).map
+      releaseWorld = resultWorld (o.reserve prepare charge state map before))
+    (frame :
+      let m : o.input.kind.Meas Value := hk ▸ p.value
+      rt.atState ⟨slot.generation+1,true,(next,m.map::slot.budget.2)⟩
+        (resultWorld (runRelease (m.eval x) releaseWorld))) :
+    let m : o.input.kind.Meas Value := hk ▸ p.value
+    let q := o.bindState x hx prepare charge state
+    ∃ u, q.submit p before = submissionResult (runRelease (m.eval x) releaseWorld) u ∧
+      rt.atState ⟨slot.generation+1,false,(next,m.map::slot.budget.2)⟩ u := by
+  obtain ⟨v,reserve,_,finish⟩ := o.serial_admit x hx prepare charge state rt p hk compatible
+    slot idle c next prepared admitted before entry
+  have hv : releaseWorld = v := source.trans (congrArg resultWorld reserve)
+  rw [hv] at frame ⊢
+  obtain ⟨u,hresult,hu,_⟩ := finish frame
+  exact ⟨u,hresult,hu⟩
+
 theorem PackedOdometer.serial_release_frame (o : PackedOdometer)
     (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
     (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
@@ -398,12 +447,8 @@ theorem PackedOdometer.serial_release_frame (o : PackedOdometer)
       q.submit p (before ω) = submissionResult (runRelease (m.eval x) (s.before ω)) u ∧
       rt.atState ⟨slot.generation+1,false,(next,m.map::slot.budget.2)⟩ u := by
   filter_upwards [entry,source,frame] with ω atEntry fresh atReturn
-  obtain ⟨v,reserve,_,finish⟩ := o.serial_admit x hx prepare charge state rt p hk compatible
-    slot idle c next prepared admitted (before ω) atEntry
-  have hv : s.before ω = v := fresh.trans (congrArg resultWorld reserve)
-  rw [hv] at atReturn ⊢
-  obtain ⟨u,hresult,hu,_⟩ := finish atReturn
-  exact ⟨u,hresult,hu⟩
+  exact o.serial_release_frameAt x hx prepare charge state rt p hk compatible slot idle c next prepared admitted
+    (before ω) (s.before ω) atEntry fresh atReturn
 
 /-- A serialized, admitted one-shot submit has exactly the certified
     release law. Its final state contains the actual charged map and is
