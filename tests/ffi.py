@@ -522,6 +522,13 @@ expect_error(lib.odp_queryable_eval, 12, right, ordinary)
 for _ in range(3):
     free_v(result(lib.odp_queryable_eval, filt, ordinary))
 expect_error(lib.odp_queryable_eval, 12, filt, ordinary)
+outside = pack_nat(2)
+wrong_kind = pack_int(1)
+expect_error(lib.odp_odometer_privacy_loss, 5, filt, outside)
+expect_error(lib.odp_odometer_privacy_loss, 6, filt, wrong_kind)
+free_v(outside)
+free_v(wrong_kind)
+# Both errors leave the accumulated ledger available to a valid report.
 loss = result(lib.odp_odometer_privacy_loss, filt, radius)
 assert result(lib.odp_realized_loss_cost, loss, 0, bits(0)).value == bits(3)
 free_v(loss)

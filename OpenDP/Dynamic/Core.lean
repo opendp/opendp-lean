@@ -2512,6 +2512,65 @@ theorem PackedOdometer.ffiFilterReport_snapshot (o : PackedOdometer)
         (((reportBudgetLedger maps (· (cast o.input.kind.distance_eq.symm raw))).map Value.realizedLoss).mapError Error.code) u := by
   exact (o.restrict radius).ffiReport_snapshot x hx (· radius) charge state d raw hd covered w
 
+/-- The public argument check used by a bound filter report. The input is
+    the raw ABI value, so both decoding and radius errors remain visible. -/
+def PackedOdometer.filterReportDistance (o : PackedOdometer)
+    (radius : Metric.Distance o.input.kind.M) (distance : Value) : Except Error (Metric.Distance o.input.kind.M) := do
+  let raw ← distance.readDistance o.input.kind
+  let d := cast o.input.kind.distance_eq.symm raw
+  if o.input.covers d radius then .ok d else .error .invalidDistance
+
+/-- The exact exported report on a bound filter, including both public
+    rejection branches. An argument error does not take a mutex snapshot. -/
+theorem PackedOdometer.ffiFilterReport_apply (o : PackedOdometer)
+    (radius : Metric.Distance o.input.kind.M) (x : Domain.Carrier o.input.kind.D)
+    (hx : Domain.member o.input.domain x) (charge : R → PrivacyGuarantee → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (distance : Value) (w : Void IO.RealWorld) :
+    ffiOdometerPrivacyLoss (.queryable (o.bindFilterState radius x hx charge state)) distance w =
+      match o.filterReportDistance radius distance with
+      | .error e => EIO.ofExcept (.error (Error.code e)) w
+      | .ok d => match mutexSnapshot state (fun slot => slot.budget.2) w with
+        | .mk maps u => EIO.ofExcept (((reportBudgetLedger maps (· d)).map Value.realizedLoss).mapError Error.code) u := by
+  cases decoded : distance.readDistance o.input.kind with
+  | error e =>
+    unfold ffiOdometerPrivacyLoss
+    change EIO.adapt Error.code (do
+      let raw ← EIO.ofExcept (distance.readDistance o.input.kind)
+      let loss ← (o.restrict radius).report state (cast o.input.kind.distance_eq.symm raw)
+      pure (Value.realizedLoss loss)) w = _
+    rw [decoded]
+    simp only [filterReportDistance,decoded]
+    rfl
+  | ok raw =>
+    cases allowed : o.input.covers (cast o.input.kind.distance_eq.symm raw) radius with
+    | false =>
+      unfold PackedOdometer.bindFilterState
+      rw [(o.restrict radius).ffiReport_bound x hx (· radius) charge state distance raw decoded]
+      have notCovered : (o.restrict radius).covers (cast o.input.kind.distance_eq.symm raw) = false := allowed
+      have stopped : (o.restrict radius).report state (cast o.input.kind.distance_eq.symm raw) =
+          throw Error.invalidDistance := by
+        unfold PackedOdometer.report
+        rw [notCovered]
+        rfl
+      erw [stopped]
+      simp only [filterReportDistance,decoded,Bind.bind,Except.bind,allowed]
+      rfl
+    | true =>
+      rw [o.ffiFilterReport_snapshot radius x hx charge state distance raw decoded allowed w]
+      simp only [filterReportDistance,decoded,Bind.bind,Except.bind,allowed,↓reduceIte]
+
+/-- A malformed or out-of-radius argument returns at the original world,
+    without obtaining a snapshot of the filter ledger. -/
+theorem PackedOdometer.ffiFilterReport_error (o : PackedOdometer)
+    (radius : Metric.Distance o.input.kind.M) (x : Domain.Carrier o.input.kind.D)
+    (hx : Domain.member o.input.domain x) (charge : R → PrivacyGuarantee → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (distance : Value) (w : Void IO.RealWorld)
+    (e : Error) (rejected : o.filterReportDistance radius distance = .error e) :
+    ffiOdometerPrivacyLoss (.queryable (o.bindFilterState radius x hx charge state)) distance w =
+      .error (Error.code e) w := by
+  rw [o.ffiFilterReport_apply radius x hx charge state distance w,rejected]
+  rfl
+
 /-- Attach a certified cap to an odometer's admission transition.
     The queryable still owns and reports its actual accepted map history. -/
 @[no_expose] def packOdometerFilter (o : PackedOdometer)

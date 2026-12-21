@@ -228,7 +228,7 @@ theorem ffiMakeScalarPrivacyFilter_approxDP_view (o : PackedOdometer) (distance 
     (before x) s u h opened (run.cell x) allocated
 
 /-- The actual scalar approximate-DP constructor map also certifies the
-    protocol with separate covered public report turns. The report's native
+    protocol with separate raw ABI report turns. The report's native
     snapshot is linked by `SerialChildRequest.ffiFilterReport_after_prefix`;
     this statement does not supply a deployment schedule. -/
 theorem ffiMakeScalarPrivacyFilter_approxDP_reportMap (o : PackedOdometer) (distance : Value)

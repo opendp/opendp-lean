@@ -208,7 +208,7 @@ example : (report failedHistory ()).map RealizedPrivacyLoss.pureDP = .ok (some 1
 
 -- A rejected submission adds nothing to the replay; a completed declared
 -- failure still charges its map, evaluated here at the smaller distance.
-example : (serialReportReply request ((.answer,none)::failedHistory) ⟨(1 : Nat),rfl⟩).map
+example : (serialReportReply request ((.answer,none)::failedHistory) (.mk .nat 1)).map
     RealizedPrivacyLoss.pureDP = .ok (some 1) := by
   change Except.ok ((realizedCosts [laplace.map reportRadius]).pureDP) = _
   congr 1
@@ -256,10 +256,38 @@ example (run : SerialOdometerRuntime odometer (· radius) charge) (w : Void IO.R
       EIO.ofExcept (((report [] ()).map Value.realizedLoss).mapError Error.code) u ∧
       (run.mutex zeroInput).atState (serialSlot start) u := by
   let init := scalarDPFilterStart odometer radius cap rfl
-  let d : SerialReportDistance odometer radius := ⟨(1 : Nat),rfl⟩
   have nz : ((run.protocolFor (cap.1,1) request).withPublicTurns (serialReportReply request)).prefixState
       zeroInput [] ([],start) ≠ 0 := by
     simp [Protocol.prefixState,Protocol.withPublicTurns,SerialOdometerRuntime.protocolFor,Law.dirac_push,Law.dirac,start]
   obtain ⟨u,result,after,_⟩ := init.ffiFilterReport_after_prefix (cap.1,1) rfl run request zeroInput
-    [] [] start nz (.mk .nat 1) d rfl w entry (fun _ => True) (by intro A f w u a h read; trivial) trivial
+    [] [] start nz (.mk .nat 1) w entry (fun _ => True) (by intro A f w u a h read; trivial) trivial
   exact ⟨u,result,after⟩
+
+-- Both input failures are observable public replies even with a nonempty
+-- ledger. Neither failure takes a snapshot, so the full world is unchanged.
+example (cell : Std.Mutex (BudgetSlot ((Rat × Rat) × List odometer.ChildMap))) (w : Void IO.RealWorld) :
+    ffiOdometerPrivacyLoss (.queryable (odometer.bindFilterState radius zeroInput.val zeroInput.property charge cell))
+      (.mk .nat 3) w = .error (Error.code .invalidDistance) w :=
+  odometer.ffiFilterReport_error radius zeroInput.val zeroInput.property charge cell (.mk .nat 3) w _ rfl
+
+example (cell : Std.Mutex (BudgetSlot ((Rat × Rat) × List odometer.ChildMap))) (w : Void IO.RealWorld) :
+    ffiOdometerPrivacyLoss (.queryable (odometer.bindFilterState radius zeroInput.val zeroInput.property charge cell))
+      (.optional none) w = .error (Error.code .type) w :=
+  odometer.ffiFilterReport_error radius zeroInput.val zeroInput.property charge cell (.optional none) w _ rfl
+
+example : serialReportReply request failedHistory (.mk .nat 3) = .error .invalidDistance := rfl
+example : serialReportReply request failedHistory (.optional none) = .error .type := rfl
+
+-- A malformed report is visible in the prefix but leaves the underlying
+-- submission history and slot unchanged.
+example (run : SerialOdometerRuntime odometer (· radius) charge) :
+    ((run.protocolFor (cap.1,1) request).withPublicTurns (serialReportReply request)).prefixState zeroInput
+      [(.inr (.optional none),.inr (.error .type))] ([],start) = 1 := by
+  classical
+  simp only [Protocol.prefixState,Protocol.withPublicTurns,SerialOdometerRuntime.protocolFor,Law.dirac_push]
+  rw [tsum_eq_single (([],start) : History Request (Option Value) × State)]
+  · simp [Law.dirac,start,show serialReportReply request [] (.optional none) = .error .type from rfl]
+  · intro s hs
+    have eq : Law.dirac (([],start) : History Request (Option Value) × State) s = 0 := by
+      simp [Law.dirac,hs]
+    exact mul_eq_zero.mpr (.inl eq)

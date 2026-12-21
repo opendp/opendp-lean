@@ -173,16 +173,13 @@ def serialLedger {o : PackedOdometer} {prepare : o.ChildMap → Except Error C}
     (h : History (SerialRequest o prepare) (Option Value)) : List o.ChildMap :=
   h.filterMap fun (q,a) => a.map fun _ => q.publicMap
 
-/-- A report request names a distance covered by the filter's configured
-    radius. It replays only completed submissions in the visible prefix. -/
-abbrev SerialReportDistance (o : PackedOdometer) (radius : Metric.Distance o.input.kind.M) :=
-  {raw : o.input.kind.distance.denote // o.input.covers (cast o.input.kind.distance_eq.symm raw) radius = true}
-
+/-- Check the exact public ABI argument, then replay only completed
+    submissions in the visible prefix. Argument errors inspect no ledger. -/
 def serialReportReply {o : PackedOdometer} {radius : Metric.Distance o.input.kind.M} {Q : Type u}
-    (catalogue : Q → SerialRequest o (· radius)) (h : History Q (Option Value)) (d : SerialReportDistance o radius) :
-    Except Error RealizedPrivacyLoss :=
-  reportBudgetLedger (h.filterMap fun (q,a) => a.map fun _ => (catalogue q).publicMap)
-    (· (cast o.input.kind.distance_eq.symm d.val))
+    (catalogue : Q → SerialRequest o (· radius)) (h : History Q (Option Value)) (distance : Value) :
+    Except Error RealizedPrivacyLoss := do
+  let d ← o.filterReportDistance radius distance
+  reportBudgetLedger (h.filterMap fun (q,a) => a.map fun _ => (catalogue q).publicMap) (· d)
 
 theorem serialLedger_step_zero {o : PackedOdometer} {R : Type}
     (publicMap : o.ChildMap) (reply : Law Value) (grant : Option R)
@@ -279,30 +276,36 @@ theorem SerialOdometerRuntime.report_after_prefix {o : PackedOdometer}
   rw [ledger] at he
   exact ⟨u,he,hu,hambient⟩
 
-/-- A covered exported filter report is the public replay of the accepted
-    maps at this serialized prefix. This concerns the exact bound filter
-    closure, including public map errors and the unchanged return slot. -/
+/-- Every exported report on the bound filter matches public replay at a
+    serialized prefix, including argument errors and accepted-map errors.
+    Only a successful argument check takes a snapshot. -/
 theorem SerialOdometerRuntime.ffiFilterReport_after_prefix {o : PackedOdometer}
     {radius : Metric.Distance o.input.kind.M} {charge : R → PrivacyGuarantee → Option R} {Q : Type u}
     (run : SerialOdometerRuntime o (· radius) charge) (initial : R) (catalogue : Q → SerialRequest o (· radius))
     (x : ValidInput o.input.domain) (h : History Q (Option Value)) (s : SerialBudgetState o R)
     (reachable : (run.protocolFor initial catalogue).prefixState x h s ≠ 0)
-    (distance : Value) (raw : o.input.kind.distance.denote) (hd : distance.readDistance o.input.kind = .ok raw)
-    (covered : o.input.covers (cast o.input.kind.distance_eq.symm raw) radius = true)
-    (w : Void IO.RealWorld) (entry : (run.mutex x).atState (serialSlot s) w)
+    (distance : Value) (w : Void IO.RealWorld) (entry : (run.mutex x).atState (serialSlot s) w)
     (ambient : Void IO.RealWorld → Prop) (frame : snapshotFrame (run.cell x) ambient) (preserved : ambient w) :
     ∃ u, ffiOdometerPrivacyLoss (.queryable (o.bindFilterState radius x.val x.property charge (run.cell x)))
-        distance w = EIO.ofExcept (((serialReportReply catalogue h ⟨raw,covered⟩).map
+        distance w = EIO.ofExcept (((serialReportReply catalogue h distance).map
           Value.realizedLoss).mapError Error.code) u ∧
       (run.mutex x).atState (serialSlot s) u ∧ ambient u := by
-  have ledger : s.2.2 = h.filterMap (fun (q,a) => a.map fun _ => (catalogue q).publicMap) := by
-    by_contra bad
-    exact reachable (run.prefix_badLedgerFor initial catalogue x h s bad)
-  obtain ⟨u,result,snap,after⟩ := o.ffiFilterReport_at radius x.val x.property charge (run.cell x)
-    ((run.mutex x).restrictWrites (fun _ _ => False)) (serialSlot s) distance raw hd covered w entry
-  change _ = EIO.ofExcept (((reportBudgetLedger s.2.2 _).map Value.realizedLoss).mapError Error.code) u at result
-  rw [ledger] at result
-  exact ⟨u,result,after,frame _ preserved snap⟩
+  have call := o.ffiFilterReport_apply radius x.val x.property charge (run.cell x) distance w
+  cases checked : o.filterReportDistance radius distance with
+  | error e =>
+    refine ⟨w,?_,entry,preserved⟩
+    rw [call,serialReportReply,checked]
+    rfl
+  | ok d =>
+    have ledger : s.2.2 = h.filterMap (fun (q,a) => a.map fun _ => (catalogue q).publicMap) := by
+      by_contra bad
+      exact reachable (run.prefix_badLedgerFor initial catalogue x h s bad)
+    obtain ⟨u,snap,after⟩ := (run.mutex x).snapshot (fun slot => slot.budget.2) (serialSlot s) w entry
+    refine ⟨u,?_,after,frame _ preserved snap⟩
+    rw [call,serialReportReply,checked,snap]
+    change EIO.ofExcept (((reportBudgetLedger s.2.2 (· d)).map Value.realizedLoss).mapError Error.code) u = _
+    rw [ledger]
+    rfl
 
 /-- Erasing the native generation and ledger preserves the joint
     transition, not just the distribution of the reply. -/

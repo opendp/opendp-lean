@@ -82,22 +82,22 @@ theorem SerialChildRequest.ffiFilterReport_after_prefix {o : PackedOdometer}
     (start : SerialChildRequest o (BudgetSlot (R × List o.ChildMap)))
     (binding : start.bind = fun z => o.bindFilterState radius z.val z.property charge)
     (run : SerialOdometerRuntime o (· radius) charge) {Q : Type} (catalogue : Q → SerialRequest o (· radius))
-    (x : ValidInput o.input.domain) (log : History (Q ⊕ SerialReportDistance o radius)
+    (x : ValidInput o.input.domain) (log : History (Q ⊕ Value)
       (Option Value ⊕ Except Error RealizedPrivacyLoss))
     (seen : History Q (Option Value)) (s : SerialBudgetState o R)
     (reachable : ((run.protocolFor initial catalogue).withPublicTurns (serialReportReply catalogue)).prefixState
       x log (seen,s) ≠ 0)
-    (distance : Value) (d : SerialReportDistance o radius) (hd : distance.readDistance o.input.kind = .ok d.val)
-    (w : Void IO.RealWorld) (entry : (run.mutex x).atState (serialSlot s) w)
+    (distance : Value) (w : Void IO.RealWorld) (entry : (run.mutex x).atState (serialSlot s) w)
     (ambient : Void IO.RealWorld → Prop) (frame : snapshotFrame (run.cell x) ambient) (preserved : ambient w) :
     ∃ u, ffiOdometerPrivacyLoss (.queryable (start.bind x (run.cell x))) distance w =
-        EIO.ofExcept (((serialReportReply catalogue (publicTurnCalls log) d).map Value.realizedLoss).mapError Error.code) u ∧
+        EIO.ofExcept (((serialReportReply catalogue (publicTurnCalls log) distance).map
+          Value.realizedLoss).mapError Error.code) u ∧
       (run.mutex x).atState (serialSlot s) u ∧ ambient u := by
   have same := congrFun (congrFun binding x) (run.cell x)
   obtain ⟨calls,nz⟩ := (run.protocolFor initial catalogue).withPublicTurns_prefix (serialReportReply catalogue)
     x log seen s reachable
-  obtain ⟨u,result,after,framed⟩ := run.ffiFilterReport_after_prefix initial catalogue x seen s nz distance d.val hd
-    d.property w entry ambient frame preserved
+  obtain ⟨u,result,after,framed⟩ := run.ffiFilterReport_after_prefix initial catalogue x seen s nz distance
+    w entry ambient frame preserved
   subst seen
   exact ⟨u,(congrArg (fun q => ffiOdometerPrivacyLoss (.queryable q) distance w) same).trans result,after,framed⟩
 
@@ -137,7 +137,7 @@ private theorem lowerCatalogue_private {X A Q : Type} (p : Protocol X (ULift.{1}
   rw [eq x,eq y]
   exact g.push_sound _ _ _ (safe drive n) (p.view_probability x drive n) (p.view_probability y drive n)
 
-/-- Report turns at covered distances preserve the privacy map checked for
+/-- Raw ABI report turns preserve the privacy map checked for
     this initializer. They can precede the first submission or occur between
     submissions, and the next request can depend on the report. -/
 theorem SerialChildRequest.ObservationSound.protocolMap_reports {o : PackedOdometer}
