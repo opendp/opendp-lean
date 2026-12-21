@@ -84,6 +84,33 @@ theorem refillsWithin_4096_iff {h ω offset limit} :
   obtain rfl := le_antisymm hhi hlo
   exact paths k w hw fits
 
+/-- A finite, linear sequence of actual 4096-byte refills. Unlike
+`RefillsWithin`, it mentions only the worlds on the supplied path. Each
+refill may consist of several short primitive reads. -/
+inductive RefillChain4096 (h : IO.FS.Handle) (ω : Stream) :
+    Nat → Nat → Void IO.RealWorld → Prop
+  | done (k w) : RefillChain4096 h ω 0 k w
+  | next {n k w u} (read : RefillPath h 4096 w (slice ω k 4096) u)
+      (rest : RefillChain4096 h ω n (k+4096) u) : RefillChain4096 h ω (n+1) k w
+
+/-- A linear primitive schedule supplies an offset predicate without any
+assumption about worlds off that schedule or injectivity of world tokens. -/
+theorem RefillChain4096.refillsWithin {h ω n k w} (chain : RefillChain4096 h ω n k w) :
+    ∃ offset, offset k w ∧ RefillsWithin h ω offset 4096 (k+n*4096) := by
+  induction chain with
+  | done k w =>
+    refine ⟨fun j v => j = k ∧ v = w,⟨rfl,rfl⟩,refillsWithin_4096_iff.mpr ?_⟩
+    intro j v hj fits
+    omega
+  | @next n k w u read rest ih =>
+    obtain ⟨offset,first,paths⟩ := ih
+    refine ⟨fun j v => (j = k ∧ v = w) ∨ offset j v,Or.inl ⟨rfl,rfl⟩,refillsWithin_4096_iff.mpr ?_⟩
+    intro j v atJ fits
+    rcases atJ with ⟨rfl,rfl⟩ | prev
+    · exact ⟨u,read,Or.inr first⟩
+    · obtain ⟨z,path,hz⟩ := refillsWithin_4096_iff.mp paths j v prev (by omega)
+      exact ⟨z,path,Or.inr hz⟩
+
 /-- A frame can be transported over this schedule one primitive call at
     a time. No frame for the composed sampler needs to be postulated. -/
 theorem RefillPath.frame {h n w bytes u} (path : RefillPath h n w bytes u)

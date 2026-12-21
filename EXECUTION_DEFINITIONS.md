@@ -443,6 +443,24 @@ own one-turn laws and successor invariants; the shared proof does not depend
 on the roster layout, charging rule, or command type. This still assumes the
 deployment's resumption behavior is represented by the link and satisfies
 these premises; it is not a joint witness for the native contracts.
+
+`SeededDeployment` gives a sufficient primitive interface for a deployment
+that uses one coupling operation at startup and at each reached admission.
+It applies the same operation to the initial world or the exact preceding
+ABI return, preserving the live slots and reference observations at linked
+entries. The source obligations are linear sequences of actual open/read
+calls: at startup the first read follows the first allocation, and at an
+admitted turn the open follows the actual reservation. Each sequence need
+only cover the rounded horizon of the successful trace. The generic
+`Entropy.RefillChain4096.refillsWithin` lemma derives the offset predicate
+from that sequence, and `openReadChain_iff` proves equivalence with the
+existing source predicate at a fixed entry. No semantics for worlds off the
+supplied path is needed. `seededExportedMap_privacy` uses this interface with the same coupling on
+both neighboring inputs. The coupling is a premise about permitted native
+executions, not code inserted between ABI calls. Lean's opaque runtime
+primitives still provide no deployment evidence for those finite paths or
+for the joint heap and ownership effects.
+
 `ExperimentBackend.not_constant_startup` and `TurnBackend.not_constant_reservation`
 rule out a fixed startup or reservation world whenever the sampler has a
 nonempty successful trace shorter than the first refill. The trace cylinder

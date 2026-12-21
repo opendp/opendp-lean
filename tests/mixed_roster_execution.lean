@@ -1317,6 +1317,38 @@ private structure SourceAt (w : World) (ω : Entropy.Stream) (used : Nat) (befor
   zero : offset 0 (beforeRead after)
   reads : Entropy.RefillsWithin handle ω offset 4096 (Entropy.roundedRefill4096 used)
 
+-- Primitive deployment evidence need only give one finite linear path;
+-- the offset relation used by the buffered-driver theorem is derived.
+private def OpenReadChain (w : World) (ω : Entropy.Stream) (used : Nat)
+    (beforeRead : World → World := id) : Prop :=
+  ∃ h after, Entropy.openSource w = .ok h after ∧
+    Entropy.RefillChain4096 h ω ((used + 4095) / 4096) 0 (beforeRead after)
+
+private theorem OpenReadChain.sourceAt {w : World} {ω : Entropy.Stream} {used : Nat}
+    {beforeRead : World → World} (chain : OpenReadChain w ω used beforeRead) :
+    Nonempty (SourceAt w ω used beforeRead) := by
+  obtain ⟨h,after,opened,reads⟩ := chain
+  obtain ⟨offset,zero,paths⟩ := reads.refillsWithin
+  exact ⟨⟨h,after,offset,opened,zero,by simpa only [Nat.zero_add,Entropy.roundedRefill4096] using paths⟩⟩
+
+private theorem SourceAt.openReadChain {w : World} {ω : Entropy.Stream} {used : Nat}
+    {beforeRead : World → World} (src : SourceAt w ω used beforeRead) :
+    OpenReadChain w ω used beforeRead := by
+  refine ⟨src.handle,src.after,src.opened,?_⟩
+  have fromOffset (n k : Nat) (u : World) (atK : src.offset k u)
+      (fits : k+n*4096 ≤ Entropy.roundedRefill4096 used) :
+      Entropy.RefillChain4096 src.handle ω n k u := by
+    induction n generalizing k u with
+    | zero => exact .done k u
+    | succ n ih =>
+      obtain ⟨v,path,atNext⟩ := Entropy.refillsWithin_4096_iff.mp src.reads k u atK (by omega)
+      exact .next path (ih (k+4096) v atNext (by omega))
+  exact fromOffset _ 0 _ src.zero (by simp [Entropy.roundedRefill4096])
+
+private theorem openReadChain_iff {w : World} {ω : Entropy.Stream} {used : Nat} {beforeRead : World → World} :
+    OpenReadChain w ω used beforeRead ↔ Nonempty (SourceAt w ω used beforeRead) :=
+  ⟨OpenReadChain.sourceAt,fun ⟨src⟩ => src.openReadChain⟩
+
 private theorem SourceAt.refillFrom {w : World} {ω : Entropy.Stream} {used : Nat}
     {beforeRead : World → World} (src : SourceAt w ω used beforeRead)
     (positive : 0 < used) : Entropy.RefillFrom beforeRead 4096 w ω := by
@@ -2260,6 +2292,79 @@ private structure ExperimentBackend (r : PackedMeasurement) (view : NativeHeapVi
   turns : ∀ ω ret, startupReturns r view x v before refs ω ret →
     TurnBackend ret.cells view x refs (analyst (started ret.ordinary).1) link (started ret.ordinary).2 ret.world
 
+-- A single deployment operation can be used for both startup and resumption.
+-- It is a coupling of full worlds, not an ABI call or a mutation Lean inserts.
+private def seedLink (seed : World → Entropy.Stream → World) : TurnLink :=
+  fun prior ω entry => entry = seed prior ω
+
+/-- A joint, scoped deployment interface over the actual ABI primitives.
+    The same heap/ref model and seed operation serve startup and every
+    reached admission. Source fields ask only for linear primitive paths,
+    not sampler outcomes, continuations or arbitrary offset predicates. -/
+private structure SeededDeployment (r : PackedMeasurement) (view : NativeHeapView)
+    (x : Input) (v : Value) (root : World) (refs : NativeReferences (Owner × Value))
+    (analyst : AnalystWithStartup) (seed : World → Entropy.Stream → World) : Prop where
+  heap : NativeHeapStepsWithin view heapScope
+  entropyHeap : NativeEntropyHeap (fun i => BudgetSlot (Budget i)) view
+  startup : ∀ᵐ ω ∂Entropy.iid, ∀ a (t : Sampling.Trace (laplace.eval x.val).logical a),
+    ω ∈ Entropy.cylinder t.val → OpenReadChain (seed root ω) ω t.val.length
+      (fun z => (Std.Mutex.new fixedStart.initial z).state)
+  owns : ∀ ω a cells w, traceOutput (laplace.eval x.val) ω a →
+    ffiMeasureInvoke r v (seed root ω) = .ok (startupValue cells x a) w →
+    cells.Live view (started a).2 w → cells.Owns x refs (started a).2 w
+  port : ∀ ω ret, startupReturns r view x v (seed root) refs ω ret →
+    let init := started ret.ordinary
+    NativePort ret.cells view x refs
+      (NativeReached.callEntry ret.cells view x refs (analyst init.1) (seedLink seed) init.2 ret.world)
+  resume : ∀ startupStream ret, startupReturns r view x v (seed root) refs startupStream ret →
+    let init := started ret.ordinary
+    ∀ s h w token q i next,
+      NativeReached ret.cells x refs (analyst init.1) (seedLink seed) init.2 ret.world s h w →
+      analyst init.1 h = some (.submit token q) → s.resolve token = some i →
+      charge i (s.owners.get i).budget q = some next →
+      ret.cells.Live view s w → ret.cells.Owns x refs s w →
+      ∀ᵐ ω ∂Entropy.iid, ret.cells.Live view s (seed w ω) ∧ ret.cells.Owns x refs s (seed w ω) ∧
+        ∀ a (t : Sampling.Trace ((request q).sampler x).logical a), ω ∈ Entropy.cylinder t.val →
+          OpenReadChain (admitWorld ret.cells i q (seed w ω)) ω t.val.length
+
+private theorem SeededDeployment.backend {r view x v root refs analyst seed}
+    (deployment : SeededDeployment r view x v root refs analyst seed) :
+    ExperimentBackend r view x v (seed root) refs analyst (seedLink seed) := by
+  refine ⟨deployment.entropyHeap,?_,deployment.owns,?_⟩
+  · filter_upwards [deployment.startup] with ω paths a t ht
+    exact openReadChain_iff.mp (paths a t ht)
+  · intro startupStream ret returned
+    refine ⟨deployment.port startupStream ret returned,?_⟩
+    intro s h w call i q t reached decision planned live owns
+    -- Only the actual admitted submission uses the seeding operation.
+    have notDraw (call' : Call) :
+        (match turn (M := Id) (fun j _ => (s.owners.get j,.submitted none)) s call' with
+         | (next,a) => Plan.answer next a) ≠ Plan.draw i q t := by
+      cases turn (M := Id) (fun j _ => (s.owners.get j,.submitted none)) s call'
+      intro impossible
+      cases impossible
+    cases call with
+    | submit token req =>
+      cases route : s.resolve token with
+      | none => exact (notDraw (.submit token req) (by simpa only [plan,route] using planned)).elim
+      | some owner =>
+        cases grant : charge owner (s.owners.get owner).budget req with
+        | none => simp [plan,route,grant] at planned
+        | some next =>
+          filter_upwards [deployment.resume startupStream ret returned s h w token req owner next
+            reached decision route grant live owns] with ω ⟨atEntry,atRefs,paths⟩
+          refine ⟨⟨seed w ω,rfl⟩,fun entry linked => ?_⟩
+          change entry = seed w ω at linked
+          subst entry
+          refine ⟨atEntry,atRefs,?_⟩
+          intro j other _ _ a trace ht
+          have same : j = owner := Option.some.inj (other.symm.trans route)
+          subst j
+          exact openReadChain_iff.mp (paths a trace ht)
+    | retain token => exact (notDraw (.retain token) (by simpa only [plan] using planned)).elim
+    | drop token => exact (notDraw (.drop token) (by simpa only [plan] using planned)).elim
+    | report token => exact (notDraw (.report token) (by simpa only [plan] using planned)).elim
+
 /-- Even the startup coupling cannot reuse a fixed full world. The
     deterministic allocation before the first read does not change the
     prefix bound. -/
@@ -2359,6 +2464,28 @@ private theorem nativeExportedMap_privacy (r : PackedMeasurement) (same : r.inpu
     nativeExperiment_eq_driver r made heap y _ _ (decodeInput y) refs analyst link right n]
   exact driverMap_privacy r same made dist raw decoded g mapped x y close analyst n
 
+-- One joint model suffices on both neighboring inputs. Its seed (and not
+-- a family of per-call backend choices) defines the two raw experiments.
+private theorem seededExportedMap_privacy (r : PackedMeasurement) (same : r.inputSpace = space)
+    (made : PackedMeasurement.compose roster = .ok r) (dist : Value) (raw : r.input.distance.denote)
+    (decoded : dist.readDistance r.input = .ok raw) (g : PrivacyGuarantee)
+    (mapped : ffiMeasureMap r dist = .ok (.mk .guarantee g)) (x y : Input)
+    (close : @MetricSpace.close key.D key.M key.domainInst key.metricInst key.spaceInst
+      space.domain space.metric x.val y.val
+      (cast (congrArg (fun p : PackedSpace => Metric.Distance p.kind.M) same)
+        (cast r.input.distance_eq.symm raw)))
+    (input : Input → Value) (root : World)
+    (decodeInput : ∀ z (inputKey : r.input = key), r.inputSpace.readMember (input z) =
+      .ok (show Domain.Carrier r.input.D from inputKey.symm ▸ z.val))
+    (refs : NativeReferences (Owner × Value)) (analyst : AnalystWithStartup)
+    (seed : World → Entropy.Stream → World)
+    (left : SeededDeployment r view x (input x) root refs analyst seed)
+    (right : SeededDeployment r view y (input y) root refs analyst seed) (n : Nat) :
+    g.Holds (nativeExperiment r view x (input x) (seed root) refs analyst (seedLink seed) n)
+      (nativeExperiment r view y (input y) (seed root) refs analyst (seedLink seed) n) :=
+  nativeExportedMap_privacy r same made left.heap dist raw decoded g mapped x y close input
+    (fun _ => seed root) decodeInput refs analyst (seedLink seed) left.backend right.backend n
+
 -- Check the two actual exported calls at the worlds returned by startup and
 -- by the first call. Both tokens designate the very same returned closure.
 -- Native retention must keep that closure and its represented cell live.
@@ -2442,6 +2569,10 @@ private theorem fixedAliasCalls (x : Input)
 /-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.nativeExportedMap_privacy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms nativeExportedMap_privacy
+
+/-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.seededExportedMap_privacy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms seededExportedMap_privacy
 
 /-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.ExperimentBackend.not_constant_startup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
