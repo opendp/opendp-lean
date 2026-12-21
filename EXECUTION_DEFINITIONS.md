@@ -375,6 +375,17 @@ A deployment still needs evidence that they hold together for one execution mode
   explains why equality is insufficient when successful traces need entropy.
   This is an assumption about the ideal experiment, not a property of the OS.
 
+**Stopping rule.** The execution boundary is the explicit serialized
+transition and the shared `runReservedQuery` driver.
+`runReservedQuery_model_ready` matches reserve/execute/finalize at an idle
+boundary; `runBudgetCursor_eq` uses that driver with a cursor. Native
+refinement is an optional, scoped adapter: supply actual entry/return paths,
+source coupling for admitted draws, and heap and ownership frames. The
+transition theorem does not establish those premises. The mixed fixture is
+not deployment evidence, and further full-world refill constraints are out
+of scope unless they discharge an adapter premise. For constructor-level
+claims and gaps, see [interactive coverage](INTERACTIVE_COVERAGE.md).
+
 The scoped mixed-roster proof specializes to `[fixed, ordinary, fixed, filter]`.
 Its `nativeExportedMap_privacy` theorem bounds the joint law of the startup
 view, the finite adaptive transcript, and the accounting state. It integrates
@@ -444,41 +455,13 @@ on the roster layout, charging rule, or command type. This still assumes the
 deployment's resumption behavior is represented by the link and satisfies
 these premises; it is not a joint witness for the native contracts.
 
-`SeededDeployment` gives a sufficient primitive interface for a deployment
-that uses one coupling operation at startup and at each reached admission.
-It applies the same operation to the initial world or the exact preceding
-ABI return, preserving the live slots and reference observations at linked
-entries. The source obligations are linear sequences of actual open/read
-calls: at startup the first read follows the first allocation, and at an
-admitted turn the open follows the actual reservation. Each sequence need
-only cover the rounded horizon of the successful trace. The generic
-`Entropy.RefillChain4096.refillsWithin` lemma derives the offset predicate
-from that sequence, and `openReadChain_iff` proves equivalence with the
-existing source predicate at a fixed entry. No semantics for worlds off the
-supplied path is needed. `seededExportedMap_privacy` uses this interface with the same coupling on
-both neighboring inputs. The coupling is a premise about permitted native
-executions, not code inserted between ABI calls. Lean's opaque runtime
-primitives still provide no deployment evidence for those finite paths or
-for the joint heap and ownership effects.
-
-The mixed regression proves that `[255, 128, 255, 128]` consumes exactly four
-bytes and returns the input for its scale-one discrete Laplace sampler. The
-same trace serves both admitted request renderers. On that basis,
-`ExperimentBackend.not_constant_startup` and `TurnBackend.not_constant_reservation`
-rule out even an almost-surely fixed startup or reservation world, without
-assuming the existence of a short trace. The trace cylinder has mass `256⁻⁴`,
-but a fixed full world can realize at most one first 4096-byte refill, of mass
-`256⁻⁴⁰⁹⁶`. This accounts for the deterministic first allocation and the
-actual admission reservation. More strongly, `ExperimentBackend.startup_refillWorlds`
-and `TurnBackend.reservation_refillWorlds` give an injective family of linked
-full worlds indexed by all `256^4092` possible unused tails of that first
-refill, separately at startup and at each reached admission. Every tail has
-positive ideal cylinder mass, and deterministic open/read paths cannot
-supply two different refills from a single full world. Thus a coupling that
-only varies the world with the four consumed bytes cannot work, even though
-the logical result is already determined by those bytes. This constrains a
-candidate deployment coupling; it does not construct one or establish
-anything about OS entropy.
+`SeededDeployment` is one sufficient **assumed** adapter for the fixture.
+It couples startup and each reached admission to a stream, on both
+neighbors, with actual open/read paths and the live heap and tokens.
+The fixture's four-byte Laplace trace and first-refill injectivity lemmas
+are sanity checks on that premise, not shared driver proofs. The executable
+reference run does not inhabit the native adapter, and neither the adapter
+nor its sanity checks establish anything about OS entropy.
 `NativeHeapStepsWithin` supplies the primitive effects of
 `Std.Mutex.new`, lock/unlock and reference get/set. `fixedAliasCalls` checks
 two successive exported submissions through aliases under those premises;
