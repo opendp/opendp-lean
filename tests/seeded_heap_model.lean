@@ -976,17 +976,123 @@ private theorem fixedSubmitFramesFilter {w u : World} {cell : Nat} {ω : Entropy
 #guard_msgs (whitespace := lax) in
 #print axioms filterCommitted
 
+private inductive TypedRequest where
+  | answer
+  | declaredError
+
+private def typedRender (q : TypedRequest) (a : Int) : Value :=
+  match q with
+  | .answer => .mk .int a
+  | .declaredError => .mk .bool false
+
+private def typedMeasurement (q : TypedRequest) : mixedKey.SamplerMeas Value :=
+  mixedLaplace.postprocess (typedRender q)
+
+private def typedCost (q : TypedRequest) : PrivacyGuarantee := (typedMeasurement q).map (1 : Nat)
+
+private def typedRelease (x : Int) (q : TypedRequest) : Compact.Sampler (Except Value Value) :=
+  ((typedMeasurement q).eval x).map fun a => match q with
+    | .answer => .ok a
+    | .declaredError => .error a
+
+private theorem typedRelease_normalized (x : Int) (q : TypedRequest)
+    (valid : Domain.member (typedMeasurement q).inputDomain x) : (typedRelease x q).Normalized :=
+  Compact.Sampler.map_normalized _ _ ((typedMeasurement q).normalized x valid)
+
+-- The public observer encodes a completed declared failure as its value,
+-- as in the mixed roster transcript. This erasure does not swallow denial
+-- or exhaustion, which live outside the completed sampler result.
+private theorem typedRelease_observation (x : Int) (q : TypedRequest) (cursor : Compact.Cursor) :
+    ((typedRelease x q).run cursor).map (fun (result,next) => ((match result with | .ok a | .error a => a),next)) =
+      ((typedMeasurement q).eval x).run cursor := by
+  simp only [typedRelease,Compact.Sampler.map,Compact.Sampler.run_bind,Compact.Sampler.run_pure]
+  cases ((typedMeasurement q).eval x).run cursor with
+  | none => rfl
+  | some pair => cases pair; cases q <;> rfl
+
+private abbrev TypedReturn := Except Value (Option Value) × World × Compact.Cursor
+
+private def typedFixedSubmit (b : TokenBook) (w : World) (j k : Nat) (ω : Entropy.Stream)
+    (x : Int) (q : TypedRequest) : Except Unit (Option TypedReturn) :=
+  if k ∈ b.live j then .ok <| do
+    match admittedTurn w j ω (typedCost q) with
+    | none => some (.ok none,w,inputCursor ByteArray.empty)
+    | some (bytes,u) =>
+      let entry ← w.refs[j]?
+      let ((result,_),residual) ← runBudgetCursor fixedDPCharge (typedCost q)
+        (typedRelease x q) entry (inputCursor bytes)
+      return (result,u,residual)
+  else .error ()
+
+private def typedSubmit (b : TokenBook) (w : World) (j k : Nat) (ω : Entropy.Stream)
+    (x : Int) (q : TypedRequest) : Except Unit (Option TypedReturn) :=
+  if j = 2 then addressFilterSubmit b w k ω (typedCost q,typedCost q) (typedRelease x q)
+  else typedFixedSubmit b w j k ω x q
+
+private theorem typedFixedFromRead {b : TokenBook} {w u : World} {j k : Nat} {ω : Entropy.Stream}
+    {bytes : ByteArray} (x : Int) (q : TypedRequest) (live : k ∈ b.live j)
+    (admitted : admittedTurn w j ω (typedCost q) = some (bytes,u)) :
+    typedFixedSubmit b w j k ω x q = .ok (((typedRelease x q).run (inputCursor bytes)).map
+      (fun (result,residual) => (result.map some,u,residual))) := by
+  obtain ⟨entry,after,entryAt,_,driver⟩ := driverFromRead admitted (typedRelease x q)
+  simp only [typedFixedSubmit,ite_eq_left live,admitted,entryAt,Option.bind_eq_bind,Option.bind,
+    driver,Option.pure_def]
+  cases (typedRelease x q).run _ with
+  | none => rfl
+  | some pair => cases pair; rfl
+
+private theorem typedSubmit_preserves {b : TokenBook} {w u : World} (matching : b.Matches w)
+    {j k : Nat} {ω : Entropy.Stream} {x : Int} {q : TypedRequest} {reply : Except Value (Option Value)}
+    {cursor : Compact.Cursor} (ret : typedSubmit b w j k ω x q = .ok (some (reply,u,cursor))) :
+    k ∈ b.live j ∧ b.Matches u := by
+  unfold typedSubmit at ret
+  split at ret
+  · rename_i filter
+    subst j
+    exact (addressFilterSubmit_preserves matching ret).imp_right fun h => h.1
+  · by_cases live : k ∈ b.live j
+    · cases step : admittedTurn w j ω (typedCost q) with
+      | none =>
+        simp only [typedFixedSubmit,ite_eq_left live,step,Except.ok.injEq,Option.some.injEq,Prod.mk.injEq] at ret
+        obtain ⟨_,rfl,_⟩ := ret
+        exact ⟨live,matching⟩
+      | some pair =>
+        obtain ⟨bytes,v⟩ := pair
+        rw [typedFixedFromRead x q live step] at ret
+        have counts := (admittedSource _ _ _ _ _ step).2.1
+        cases ran : (typedRelease x q).run (inputCursor bytes) with
+        | none => simp [ran] at ret
+        | some p =>
+          obtain ⟨result,residual⟩ := p
+          simp only [ran,Option.map_some,Except.ok.injEq,Option.some.injEq,Prod.mk.injEq] at ret
+          obtain ⟨_,rfl,_⟩ := ret
+          exact ⟨live,fun i => by simpa only [counts] using matching i⟩
+    · simp [typedFixedSubmit,live] at ret
+
+/-- info: '_private.tests.seeded_heap_model.0.typedRelease_normalized' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms typedRelease_normalized
+
+/-- info: '_private.tests.seeded_heap_model.0.typedFixedFromRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms typedFixedFromRead
+
+/-- info: '_private.tests.seeded_heap_model.0.typedSubmit_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms typedSubmit_preserves
+
+/-- info: '_private.tests.seeded_heap_model.0.typedRelease_observation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms typedRelease_observation
+
 -- Reachability in the mixed world uses the same token book for both slot
 -- kinds. Reports do not need a transition because they return no new world.
 private inductive MixedReached : TokenBook → World → Prop where
   | startup {x ω values w residual} : runMixedStartup x ω = some (values,w,residual) → MixedReached mixedBook w
   | reference {b c w u action j k} : MixedReached b w →
       addressReference action b w j k = some (c,u) → MixedReached c u
-  | fixed {b w u j k ω bytes cost} : MixedReached b w →
-      addressSubmit b w j k ω cost = (some bytes,u) → MixedReached b u
-  | filter {b w u k ω q release result residual} : MixedReached b w →
-      addressFilterSubmit b w k ω q (release : Compact.Sampler (Except Unit Sampling.Byte)) =
-        .ok (some (result,u,residual)) → MixedReached b u
+  | submit {b w u j k ω x q result residual} : MixedReached b w →
+      typedSubmit b w j k ω x q = .ok (some (result,u,residual)) → MixedReached b u
 
 private theorem mixedReachedMatches {b : TokenBook} {w : World} (seen : MixedReached b w) : b.Matches w := by
   induction seen with
@@ -1006,18 +1112,7 @@ private theorem mixedReachedMatches {b : TokenBook} {w : World} (seen : MixedRea
       cases eq
       exact matching
     · simp [addressReference,live] at step
-  | @fixed b w u j k ω bytes cost seen step ih =>
-    unfold addressSubmit at step
-    split at step
-    · unfold submitTurn at step
-      split at step
-      · cases step
-      · rename_i bytes' u' admitted
-        cases step
-        have counts := (admittedSource _ _ _ _ _ admitted).2.1
-        exact fun i => by simpa only [counts] using ih i
-    · cases step
-  | filter _ step ih => exact (addressFilterSubmit_preserves ih step).2.1
+  | submit _ step ih => exact (typedSubmit_preserves ih step).2
 
 /-- info: '_private.tests.seeded_heap_model.0.mixedReachedMatches' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
@@ -1079,3 +1174,26 @@ private theorem mixedReachedMatches {b : TokenBook} {w : World} (seen : MixedRea
       (u.refs[0]?.map BudgetSlot.budget) == some [] && (u.refs[1]?.map BudgetSlot.budget) == some [] &&
       u.tokens 0 == 1 && u.tokens 1 == 1 do
     throw (IO.userError "resumption changed the bytes, slots or ownership")
+
+#eval show IO Unit from do
+  let ω : Entropy.Stream := fun i => if i % 2 = 0 then 255 else 128
+  let some (_,w,_) := runMixedStartup 17 ω
+    | throw (IO.userError "typed transcript did not start")
+  let .ok none := typedSubmit mixedBook w 0 0 (fun _ => 0) 17 .answer
+    | throw (IO.userError "fixed exhaustion was reported as a completed call")
+  let .ok (some (.ok (some (.mk .int answer)),w,c)) := typedSubmit mixedBook w 0 0 ω 17 .answer
+    | throw (IO.userError "typed fixed answer did not complete")
+  unless answer == 17 && c.view.length == 4092 do
+    throw (IO.userError "typed fixed answer or its residual cursor changed")
+  let .ok (some (.error (.mk .bool false),w,c)) := typedSubmit mixedBook w 1 0 ω 17 .declaredError
+    | throw (IO.userError "typed fixed declared error did not complete")
+  unless (w.refs[1]?.map BudgetSlot.budget) == some [] && c.view.length == 4092 do
+    throw (IO.userError "typed fixed declared error did not finalize its charge and cursor")
+  let .ok (some (.ok (some (.mk .int answer)),w,c)) := typedSubmit mixedBook w 2 0 ω 17 .answer
+    | throw (IO.userError "typed filter answer did not complete")
+  let .ok (some (.error (.mk .bool false),w,d)) := typedSubmit mixedBook w 2 0 ω 17 .declaredError
+    | throw (IO.userError "typed filter declared error did not complete")
+  let .ok (some (.ok report),_) := addressFilterReport mixedBook w 0
+    | throw (IO.userError "typed filter report failed")
+  unless answer == 17 && c.view.length == 4092 && d.view.length == 4092 && report.approxDP == some (2,0) do
+    throw (IO.userError "typed filter did not record charges for both completions")

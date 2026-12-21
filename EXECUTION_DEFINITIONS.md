@@ -497,8 +497,13 @@ fixed allocations. It only publishes the ordinary answer and three logical
 handles when the sampler completes, preserving its residual cursor.
 `mixedStartupObservation` identifies this finite run with a run of the
 normalized startup sampler on the same buffer; this does not assert that
-one refill suffices almost surely. The exact typed submissions and their
-joint transcript law are not yet linked to this fixture.
+one refill suffices almost surely. Fixed and filter calls now route the same
+typed Laplace answer and declared-error requests through their respective
+accountants, using the typed measurement's radius-one map. The filter ledger
+stores the maps evaluated at that radius, not general distance lookups.
+`typedRelease_observation` recovers the typed sampler's public value and
+exact cursor from a completed call; denial and exhaustion are separate.
+The finite joint transcript law is not yet linked to this fixture.
 The native specializations still leave runtime correspondence and ABI handle
 ownership as deployment premises. Separately, the mixed-roster C ABI test
 in `tests/ffi.py` exercises startup, admission, aliasing and release on the
