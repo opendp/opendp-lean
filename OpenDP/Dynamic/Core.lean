@@ -4073,6 +4073,67 @@ private theorem retryStage_exclusive {r : Release (Sum A Unit)} {h : IO.FS.Handl
       cases hs'
       exact congrArg Nat.succ (ih ht ht')
 
+private theorem retryStage_project_hit {B : Type} {r : Release (Sum A Unit)} (f : A → B)
+    {h : IO.FS.Handle} {c d : Compact.Cursor} {w u : Void IO.RealWorld} {b : B} (n : Nat)
+    (hit : retryStage (Sum.map f id <$> r) n h c w = .ok (some b,d) u) :
+    ∃ a, retryStage r n h c w = .ok (some a,d) u ∧ f a = b := by
+  have mapped {s v z y} (eq : (Sum.map f id <$> r) h s v = .ok z y) :
+      ∃ a, r h s v = .ok (a,z.2) y ∧ Sum.map f id a = z.1 := by
+    change ((r >>= fun a => pure (Sum.map f id a)) h s v) = _ at eq
+    rw [releaseBind_apply] at eq
+    cases hr : r h s v with
+    | error e t => rw [hr] at eq; cases eq
+    | ok pair t =>
+      obtain ⟨a,endCursor⟩ := pair
+      obtain ⟨z,endCursor'⟩ := z
+      rw [hr] at eq
+      change EST.Out.ok (Sum.map f id a,endCursor) t = .ok (z,endCursor') y at eq
+      cases eq
+      exact ⟨a,rfl,rfl⟩
+  induction n generalizing c w with
+  | zero =>
+    obtain ⟨a,step,eq⟩ := mapped (retryStage_zero_ok hit)
+    cases a with
+    | inl a =>
+      refine ⟨a,?_,Sum.inl.inj eq⟩
+      rw [retryStage]
+      change ((r >>= fun t => pure (Sum.elim some (fun _ => none) t)) h c w) = _
+      rw [releaseBind_apply,step]
+      rfl
+    | inr a => cases eq
+  | succ n ih =>
+    obtain ⟨e,v,step,rest⟩ := retryStage_succ_ok hit
+    obtain ⟨a,raw,eq⟩ := mapped step
+    cases a with
+    | inl a => cases eq
+    | inr a =>
+      cases a
+      obtain ⟨a,run,same⟩ := ih rest
+      exact ⟨a,by rw [retryStage,releaseBind_apply,raw]; exact run,same⟩
+
+private theorem retryRelease_projected_contextual {B : Type} {r : Release (Sum A Unit)}
+    (f : A → B) {p : PMF (Sum B Unit)} {g : NativeSession.Guard}
+    (hr : NativeSession.Realizes (NativeSession.observe NativeSession.coins g) (Sum.map f id <$> r) p)
+    (hp : p (.inr ()) < 1) :
+    NativeSession.Realizes (NativeSession.observe NativeSession.coins g) (f <$> retryRelease r)
+      (NativeSession.retryLaw p hp) := by
+  apply NativeSession.retry_realizes hp (retryStage (Sum.map f id <$> r)) (retryStage_realizes hr)
+  · intro n m frame a b d e w u hn hm
+    obtain ⟨_,hn,_⟩ := retryStage_project_hit f n hn
+    obtain ⟨_,hm,_⟩ := retryStage_project_hit f m hm
+    exact retryStage_exclusive hn hm
+  · intro n frame b d u hit
+    obtain ⟨a,run,rfl⟩ := retryStage_project_hit f n hit
+    let start : RetryCursor r frame.handle frame.cursor := ⟨frame.cursor,fun _ _ h => h⟩
+    obtain ⟨z,hz,heq⟩ := retryStage_success start n run
+    change ((retryRelease r >>= fun a => pure (f a)) frame.handle frame.cursor frame.world) = _
+    rw [releaseBind_apply]
+    unfold retryRelease retryReleaseCertified
+    change (match (retryLoop r frame.handle frame.cursor start >>= fun out => pure out.val) frame.world with
+      | .ok (a,d) u => EST.Out.ok (f a,d) u
+      | .error e u => EST.Out.error e u) = _
+    simp only [eioBind_apply,hz,eioPure_apply,heq]
+
 private theorem retryRelease_contextual {r : Release (Sum A Unit)} {p : PMF (Sum A Unit)}
     {g : NativeSession.Guard} (hr : NativeSession.Realizes (NativeSession.observe NativeSession.coins g) r p)
     (hp : p (.inr ()) < 1) :
@@ -4201,6 +4262,18 @@ private def geometricCandidateTrialRelease (draw : Release Value) (stop : Compac
   fun h => geometricTrialRun (scoredCandidateRelease draw h) (samplerRelease stop h)
     (scoredCandidatePasses threshold)
 
+private theorem geometricCandidateTrialRelease_eq (draw : Release Value) (coin : Compact.Sampler Bool)
+    (threshold : Float) :
+    geometricCandidateTrialRelease draw coin threshold =
+      (samplerRelease coin >>= fun stop => candidateTrial (scoredCandidatePasses threshold) stop <$>
+        scoredCandidateRelease draw) := by
+  funext h c w
+  unfold geometricCandidateTrialRelease geometricTrialRun
+  rw [releaseBind_apply, eioBind_apply]
+  cases samplerRelease coin h c w with
+  | ok z _ => cases z; rfl
+  | error _ _ => rfl
+
 private theorem geometricCandidateTrialRelease_contextual
     {draw : Release Value} {p : PMF Value} {g : NativeSession.Guard}
     (hr : NativeSession.Realizes (NativeSession.observe NativeSession.coins g) draw p)
@@ -4211,15 +4284,7 @@ private theorem geometricCandidateTrialRelease_contextual
         (scoredCandidatePasses threshold)) := by
   have hs : NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
       (scoredCandidateRelease draw) (p.map scoredCandidate) := NativeSession.Realizes.map hr _
-  let run := fun stop => candidateTrial (scoredCandidatePasses threshold) stop <$> scoredCandidateRelease draw
-  have he : geometricCandidateTrialRelease draw coin threshold = (samplerRelease coin >>= run) := by
-    funext h c w
-    unfold geometricCandidateTrialRelease geometricTrialRun
-    rw [releaseBind_apply, eioBind_apply]
-    cases samplerRelease coin h c w with
-    | ok z _ => cases z; rfl
-    | error _ _ => rfl
-  rw [he,geometricTrialKernel]
+  rw [geometricCandidateTrialRelease_eq,geometricTrialKernel]
   apply NativeSession.seq (NativeSession.sampler_realizes coin hc)
   intro stop
   exact NativeSession.Realizes.map hs (candidateTrial (scoredCandidatePasses threshold) stop)
@@ -4230,6 +4295,34 @@ private def geometricCandidateRelease (draw : Release Value) (stop : Compact.Sam
     (threshold : Float) : Release (Option Value) := do
   let result ← retryRelease (geometricCandidateTrialRelease draw stop threshold)
   return result.join.map Prod.snd
+
+private theorem geometricCandidateTrialRelease_project {B : Type} (draw : Release Value)
+    (coin : Compact.Sampler Bool) (threshold : Float) (project : Value → B) :
+    Sum.map (Option.map (Option.map (fun a : Float × Value => (a.1,project a.2)))) id <$>
+      geometricCandidateTrialRelease draw coin threshold =
+    (samplerRelease coin >>= fun stop =>
+      candidateTrial (fun (a : Option (Float × B)) => a.any (fun b => candidatePasses threshold b.1)) stop <$>
+        (projectScoredCandidate project <$> draw)) := by
+  rw [geometricCandidateTrialRelease_eq]
+  let f := Option.map (Option.map (fun a : Float × Value => (a.1,project a.2)))
+  let keep (a : Option (Float × B)) := a.any (fun b => candidatePasses threshold b.1)
+  change ((samplerRelease coin >>= fun stop => (draw >>= fun a =>
+    pure (scoredCandidate a)) >>= fun a => pure (candidateTrial (scoredCandidatePasses threshold) stop a)) >>= fun z =>
+      pure (Sum.map f id z)) =
+    (samplerRelease coin >>= fun stop => (draw >>= fun a => pure (projectScoredCandidate project a)) >>=
+      fun a => pure (candidateTrial keep stop a))
+  let : LawfulMonad Release := NativeSession.releaseLawfulMonad
+  simp only [NativeSession.release_bind_assoc,pure_bind]
+  congr 1
+  funext stop
+  congr 1
+  funext a
+  unfold projectScoredCandidate
+  cases hs : scoredCandidate a with
+  | none => cases stop <;> simp [candidateTrial,scoredCandidatePasses,keep,f]
+  | some b =>
+    cases stop <;> by_cases pass : candidatePasses threshold b.1 <;>
+      simp [candidateTrial,scoredCandidatePasses,pass,keep,f]
 
 private noncomputable def geometricCandidatePMF (p : PMF Value) (coin : Compact.Sampler Bool)
     (hc : coin.Normalized) (ht : coin.law false < 1) (threshold : Float) :=
@@ -4588,6 +4681,74 @@ private theorem countedCandidate_projected_sound {B : Type} (p : PackedMeasureme
           (plan.kernel_sound rfl base _ _ score keep (priv _ _ _ _ hx hy close h))
           (select (law x hx)).tsum_coe (select (law y hy)).tsum_coe
 
+private theorem geometricCandidate_projected_sound {B : Type} (p : PackedMeasurement)
+    (num den : Nat) (hd : 0 < den) (hn : 0 < num ∧ num < den) (threshold : Float)
+    (g : NativeSession.Guard) (project : Value → B) (child : p.ProjectedScoredSound g project) :
+    (packCandidate p (geometricSelectionPlan num den hd hn threshold)).ProjectedCandidateSound g project := by
+  obtain ⟨law,exec,priv⟩ := child
+  let coin := Compact.Sampler.bernoulliConsuming num den hd
+  have hc : coin.Normalized := Compact.Sampler.bernoulliConsuming_normalized num den hd hn.2.le
+  have ht : coin.law false < 1 := stoppingCoin_false_lt_one num den hd ⟨hn.1,hn.2.le⟩
+  let keep (a : Option (Float × B)) := a.any (fun b => candidatePasses threshold b.1)
+  let trial (q : PMF (Option (Float × B))) := geometricTrialKernel q (NativeSession.normalized coin hc) keep
+  have terminates q : trial q (.inr ()) < 1 := (geometricTrialKernel_reject_le _ _ _).trans_lt ht
+  let select q := NativeSession.retryLaw (trial q) (terminates q)
+  let finish (a : Option (Option (Float × B))) := a.join.map Prod.snd
+  refine ⟨fun x hx => (select (law x hx)).map finish, ?_, ?_⟩
+  · intro x hx
+    let plan := geometricSelectionPlan num den hd hn threshold
+    change NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+      (projectCandidateOutput project <$> (candidateProgram p plan.select plan.privacy).eval x) _
+    rw [packedCandidate_projected_eval p plan project x]
+    let raw := geometricCandidateTrialRelease (p.value.eval x) coin threshold
+    let f := Option.map (Option.map (fun a : Float × Value => (a.1,project a.2)))
+    have step : NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+        (Sum.map f id <$> raw) (trial (law x hx)) := by
+      dsimp only [raw,f,trial]
+      rw [geometricCandidateTrialRelease_project,geometricTrialKernel]
+      apply NativeSession.seq (NativeSession.sampler_realizes coin hc)
+      intro stop
+      exact NativeSession.Realizes.map (exec x hx) (candidateTrial keep stop)
+    have projected : NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+        (finish <$> (f <$> retryRelease raw)) ((select (law x hx)).map finish) :=
+      NativeSession.Realizes.map (retryRelease_projected_contextual f step (terminates (law x hx))) finish
+    have commute : (fun a : Option Value => a.map project) <$> plan.select (p.value.eval x) =
+        (finish <$> (f <$> retryRelease raw)) := by
+      change ((retryRelease raw >>= fun a => pure (a.join.map Prod.snd)) >>= fun a => pure (a.map project)) =
+        ((retryRelease raw >>= fun a => pure (f a)) >>= fun a => pure (finish a))
+      let : LawfulMonad Release := NativeSession.releaseLawfulMonad
+      simp only [NativeSession.release_bind_assoc,pure_bind]
+      congr 1
+      funext a
+      cases a with
+      | none => rfl
+      | some a => cases a <;> rfl
+    rw [commute]
+    intro T k q hk
+    exact projected (T := T) k q hk
+  · intro x y d b hx hy close mapped
+    change (geometricCandidateFullGuarantee · ((den : Rat)/num)) <$> p.value.map d = .ok b at mapped
+    cases h : p.value.map d with
+    | error e => simp [h,Functor.map,Except.map] at mapped
+    | ok base =>
+      have eq := Except.ok.inj (h ▸ mapped)
+      subst b
+      have amp : (geometricCandidateFullGuarantee base ((den : Rat)/num)).Holds
+          (select (law x hx)) (select (law y hy)) := by
+        change (geometricCandidateFullGuarantee base ((den : Rat)/num)).Holds
+          (conditionAccepted (trial (law x hx))) (conditionAccepted (trial (law y hy)))
+        simp only [trial,geometricTrialKernel_eq_law]
+        apply geometricCandidateFullGuarantee_law_sound _ _ _ _ _ _
+          (law x hx).tsum_coe (law y hy).tsum_coe hc ht
+        · exact div_pos (by exact_mod_cast hd) (by exact_mod_cast hn.1)
+        · exact (stoppingCoin_mean num den hd ⟨hn.1,hn.2.le⟩).le
+        · exact priv _ _ _ _ hx hy close h
+      change (geometricCandidateFullGuarantee base ((den : Rat)/num)).Holds
+        ((select (law x hx)).map finish) ((select (law y hy)).map finish)
+      rw [Contextual.push_eq,Contextual.push_eq]
+      exact (geometricCandidateFullGuarantee base ((den : Rat)/num)).push_sound _ _ finish amp
+        (select (law x hx)).tsum_coe (select (law y hy)).tsum_coe
+
 /-- The Poisson selector needs a checked scored-payload law, not a law for
     opaque tokens. The fixed pure projection preserves scores. -/
 theorem PackedMeasurement.selectPoissonCandidate_projected_sound {B : Type} (p r : PackedMeasurement)
@@ -4642,6 +4803,40 @@ theorem PackedMeasurement.selectNegativeBinomialCandidate_projected_sound {B : T
       rw [planned] at made
       cases made
       exact countedCandidate_projected_sound p plan threshold g project child
+
+/-- The thresholded `eta = 1`, mean greater than one branch executes the
+    unbounded retry runner. Its observed payload needs only the scored-payload
+    contract of one child call, not a private law on its raw tokens. -/
+theorem PackedMeasurement.selectGeometricCandidate_projected_sound {B : Type} (p r : PackedMeasurement)
+    (mean eta threshold : Float) (m : Rat)
+    (decoded : Model.toRat? (Numerics.ofFloat mean) = some m) (valid : 1 < m)
+    (decodedEta : Model.toRat? (Numerics.ofFloat eta) = some 1)
+    (finite : (Model.toRat? (Numerics.ofFloat threshold)).isNone = false)
+    (made : p.selectPrivateCandidate mean eta (some threshold) 0 = .ok r)
+    (g : NativeSession.Guard) (project : Value → B) (child : p.ProjectedScoredSound g project) :
+    r.ProjectedCandidateSound g project := by
+  have notInteractive : ¬ p.interactive = true := by
+    intro hi
+    simp [PackedMeasurement.selectPrivateCandidate,hi] at made
+  by_cases hd : 0 < m.num.toNat
+  · by_cases hn : 0 < m.den ∧ m.den < m.num.toNat
+    · have built : p.selectPrivateCandidate mean eta (some threshold) 0 =
+          .ok (packCandidate p (geometricSelectionPlan m.den m.num.toNat hd hn threshold)) := by
+        simp [PackedMeasurement.selectPrivateCandidate,candidateSelectionPlan,notInteractive,decoded,
+          not_lt.mpr valid.le,decodedEta,ne_of_gt valid,finite,hd,hn,
+          show ¬ (1 : Rat) ≤ -1 by decide,Pure.pure,Except.pure,Except.map]
+      have eq := Except.ok.inj (made.symm.trans built)
+      subst r
+      exact geometricCandidate_projected_sound p _ _ hd hn threshold g project child
+    · have hn' : ¬ (0 < m.den ∧ (m.den : Int) < m.num) := by simpa using hn
+      simp [PackedMeasurement.selectPrivateCandidate,candidateSelectionPlan,notInteractive,decoded,
+        not_lt.mpr valid.le,decodedEta,ne_of_gt valid,finite,hd,hn',
+        show ¬ (1 : Rat) ≤ -1 by decide,Pure.pure,Except.pure,Except.map,
+        Bind.bind,Except.bind,throw] at made
+  · simp [PackedMeasurement.selectPrivateCandidate,candidateSelectionPlan,notInteractive,decoded,
+      not_lt.mpr valid.le,decodedEta,ne_of_gt valid,finite,hd,
+      show ¬ (1 : Rat) ≤ -1 by decide,Pure.pure,Except.pure,Except.map,
+      Bind.bind,Except.bind,throw] at made
 
 private theorem singleCandidate_projected_sound {B : Type} (p : PackedMeasurement)
     (threshold : Option Float) (g : NativeSession.Guard) (project : Value → B)
@@ -4764,6 +4959,18 @@ theorem ffiSelectPrivateCandidateAtLeast_poisson_projected_sound {B : Type} (p r
     Contextual.Sound g ({r.value with eval := fun x => projectCandidateOutput project <$> r.value.eval x} :
       Contextual.EvalMeasurement r.input.D r.input.M (Option B)) :=
   p.selectPoissonCandidate_projected_sound r _ _ (some (Float.ofBits threshold)) m decoded valid
+    (by simp [finite]) (mapError_ok made) g project child
+
+/-- ABI entry point for projected payloads from unbounded geometric retries. -/
+theorem ffiSelectPrivateCandidateAtLeast_geometric_projected_sound {B : Type} (p r : PackedMeasurement)
+    (mean threshold eta : UInt64) (m t : Rat)
+    (decoded : Model.toRat? (Numerics.ofFloat (Float.ofBits mean)) = some m) (valid : 1 < m)
+    (decodedEta : Model.toRat? (Numerics.ofFloat (Float.ofBits eta)) = some 1)
+    (finite : Model.toRat? (Numerics.ofFloat (Float.ofBits threshold)) = some t)
+    (made : ffiSelectPrivateCandidateAtLeast p mean threshold eta 0 = .ok r)
+    (g : NativeSession.Guard) (project : Value → B) (child : p.ProjectedScoredSound g project) :
+    r.ProjectedCandidateSound g project :=
+  p.selectGeometricCandidate_projected_sound r _ _ _ m decoded valid decodedEta
     (by simp [finite]) (mapError_ok made) g project child
 
 theorem ffiSelectPrivateCandidateBest_certified (p r : PackedMeasurement) (mean eta : UInt64)

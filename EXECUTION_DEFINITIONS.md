@@ -599,9 +599,13 @@ raw allocations by decoding the pair value.
   `ffiMeasurementPostprocess_projectedScored` connects a checked renderer
   and its named observer to the selectors' child premise. The counted loop
   commutes with a pure payload projection: scores, latest-wins ties, early
-  stopping and cursor threading are unchanged. The projection theorem does
-  not yet cover unbounded geometric retry, commute an effectful lookup
-  through the loop, or establish a fixed projection for Python's registry.
+  stopping and cursor threading are unchanged. For thresholded geometric
+  selection, `ffiSelectPrivateCandidateAtLeast_geometric_projected_sound`
+  uses projected trials to certify the actual unbounded retry runner. Hits
+  agree at the same trial, cursor and return world: the coin still comes
+  first, a passing candidate takes precedence, and a stopped rejection is
+  still `none`. Neither proof commutes an effectful lookup through the loop
+  or establishes a fixed projection for Python's registry.
   `ffiMeasurementPostprocess_refines` separately states the conditions for
   finite-tape replay. Feature opt-ins establish none of these callback premises.
 

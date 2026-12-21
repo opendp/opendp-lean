@@ -624,6 +624,25 @@ example (p r : PackedMeasurement) (mean threshold eta : UInt64) (m e t : Rat)
     (by simp [finite]) (Or.inl counted) (ffiSelectPrivateCandidateAtLeast_ok p r mean threshold eta 0 made)
     g readMockPayload child
 
+/-- info: 'OpenDP.Dynamic.ffiSelectPrivateCandidateAtLeast_geometric_projected_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiSelectPrivateCandidateAtLeast_geometric_projected_sound
+
+-- No private law on the renderer's raw tokens is needed across retries.
+example (p r s : PackedMeasurement) (render : ForeignIOCallback)
+    (rendered : ffiMeasurementPostprocess p render = .ok r) (parent : p.assumptions g)
+    (finish : Value → Option (Float × Value))
+    (callback : HostConsumerContract g render (fun a => pure (projectScoredCandidate readMockPayload a)) finish)
+    (mean threshold eta : UInt64) (m t : Rat)
+    (decoded : Model.toRat? (Numerics.ofFloat (Float.ofBits mean)) = some m) (valid : 1 < m)
+    (decodedEta : Model.toRat? (Numerics.ofFloat (Float.ofBits eta)) = some 1)
+    (finite : Model.toRat? (Numerics.ofFloat (Float.ofBits threshold)) = some t)
+    (made : ffiSelectPrivateCandidateAtLeast r mean threshold eta 0 = .ok s) :
+    s.ProjectedCandidateSound g readMockPayload :=
+  ffiSelectPrivateCandidateAtLeast_geometric_projected_sound r s mean threshold eta m t decoded valid decodedEta
+    finite made g readMockPayload
+    (ffiMeasurementPostprocess_projectedScored p r render rendered g parent readMockPayload finish callback)
+
 private def checkRetryDriver : IO Unit := do
   let calls ← IO.mkRef 0
   let trial : Release (Sum Nat Unit) := fun h c => do
@@ -637,3 +656,21 @@ private def checkRetryDriver : IO Unit := do
     throw (IO.userError "retry did not run one more trial after a rejected release")
 
 #eval checkRetryDriver
+
+private def checkProjectedGeometricDriver : IO Unit := do
+  let h ← Entropy.openSource
+  let stop := Compact.Sampler.byte.map (· == 1)
+  let draw := samplerRelease (Compact.Sampler.byte.map fun n =>
+    Value.pair (.mk .nat n.val) (mockToken n.val.toUInt64))
+  let project (a : Value) := (a.second.bind fun token => (readMockPayload token).as .nat).getD 0
+  let release := Option.map project <$> geometricCandidateRelease draw stop (2.0 : Float)
+  -- First trial rejects and continues. The second passes even with a true
+  -- stop bit. The sentinel proves there was no extra logical draw.
+  let (hit,rest) ← fromExcept ((← (release h (Compact.cursor [0,1,1,2,7])).toBaseIO).mapError Error.code)
+  unless hit == some 17 && rest.view == [7] do
+    throw (IO.userError "projected geometric retry changed acceptance or cursor")
+  let (miss,rest) ← fromExcept ((← (release h (Compact.cursor [1,1,7])).toBaseIO).mapError Error.code)
+  unless miss.isNone && rest.view == [7] do
+    throw (IO.userError "stopped geometric rejection did not return none")
+
+#eval checkProjectedGeometricDriver
