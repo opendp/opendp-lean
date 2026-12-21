@@ -400,7 +400,12 @@ configured filter leaves, using their accepted one-shot query maps.
 common good protocol for the annotated view.
 [`ReportTurns`](OpenDP/Dynamic/ReportTurns.lean) preserves these witnesses
 when the analyst schedules standalone covered reports at serial boundaries,
-including before the first stateful call.
+including before the first stateful call. For a single allocated filter,
+the [scalar](OpenDP/Dynamic/PackedBudgetLeaves.lean) and
+[exact common-grid Rényi](OpenDP/Dynamic/PackedRDPLeaves.lean) `reportMap`
+theorems cover raw ABI report arguments, including public rejection and
+accepted-map errors, with the unchanged constructor privacy map. They do
+not extend those raw-argument results to arbitrary routed schedules.
 [`OwnershipTranscript`](OpenDP/Dynamic/OwnershipTranscript.lean) covers
 retain and release of descendant client tokens under the serial ABI
 ownership and frame contracts. [`OwnershipReports`](OpenDP/Dynamic/OwnershipReports.lean)

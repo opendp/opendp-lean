@@ -619,9 +619,11 @@ extra trusted privacy specifications.
 For an interaction, additionally select a covered request catalogue, admission
 policy, call schedule, report/ownership observations and runtime coupling. The
 serial theorems do not cover overlapping submissions through aliases, busy/stale
-responses or scheduler observations. For the scalar approximate-DP filter,
-`ffiMakeScalarPrivacyFilter_approxDP_reportMap` proves that its exact partial
-map also bounds the protocol with separate report turns on raw ABI values,
+responses or scheduler observations. The scalar approximate-DP,
+scalar approximate-zCDP, and exact common-grid Rényi filter constructors
+certify raw ABI report turns through `ffiMakeScalarPrivacyFilter_approxDP_reportMap`,
+`ffiMakeScalarPrivacyFilter_approxZCDP_reportMap`, and `ffiMakeExactRDPFilter_reportMap`.
+In each case the exact partial constructor map bounds the augmented protocol,
 including reports before the first submission and adaptive requests after a
 report. `SerialChildRequest.ffiFilterReport_after_prefix` connects that public
 replay to the exported report on the initializer's installed closure at a

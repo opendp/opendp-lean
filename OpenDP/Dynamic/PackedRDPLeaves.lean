@@ -121,6 +121,34 @@ theorem ffiMakeExactRDPFilter_view (o : PackedOdometer) (distance : Value)
   exact start.invoke_allocated x v (readMember_rekey _ _ space start.key v x.val read)
     (before x) s u h opened (run.cell x) allocated
 
+/-- The exact grid constructor's successful joint map also bounds
+    transcripts with adaptive raw ABI report turns. The privacy bound is
+    still the constructor's joint table, not an order selected from a reply. -/
+theorem ffiMakeExactRDPFilter_reportMap (o : PackedOdometer) (distance : Value)
+    (d : Metric.Distance o.input.kind.M) (decoded : o.filterDistance distance = .ok d)
+    (xs ys : Array Float) (rs : List Rat) (bounds : ys.toList.mapM decodeFloat = some rs)
+    (size : rs.toArray.size = (xs.map Numerics.ofFloat).size)
+    (bits : UInt64) (delta : Rat) (slack : decodeFloat (Float.ofBits bits) = some delta)
+    (initial : RDPFilterState (xs.map Numerics.ofFloat))
+    (validated : exactRDPInitial (xs.map Numerics.ofFloat) ⟨rs.toArray,size⟩ delta = some initial)
+    (builtin : o.input.kind.Builtin) (checked :
+      o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
+    (p : PackedMeasurement)
+    (built : ffiMakeExactRDPFilter (.odometer o) distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits = .ok p)
+    {Q : Type} (catalogue : Q → SerialRequest o (· d)) :
+    let caps : Vector Rat (xs.map Numerics.ofFloat).size := ⟨rs.toArray,size⟩
+    let charge (s : RDPFilterState (xs.map Numerics.ofFloat)) g := s.addRDPWithin g caps delta
+    ∃ space : p.inputSpace = o.input,
+      p.ProtocolMapSound o.input space
+        (((BudgetChildMode.filter o initial charge).protocol catalogue)
+          |>.withPublicTurns (serialReportReply catalogue)) := by
+  dsimp only
+  have eq := Except.ok.inj (built.symm.trans
+    (exactRDPFilterStart_builder o distance d decoded xs ys rs bounds size bits delta slack initial validated checked))
+  subst p
+  exact ⟨exactRDPFilterStart_inputSpace o d ⟨rs.toArray,size⟩ delta initial checked,
+    (exactRDPFilterStart_observationSound _ delta initial validated builtin checked).protocolMap_reports _ catalogue⟩
+
 private theorem exactRDPFilterStart_map (o : PackedOdometer) (d e : Metric.Distance o.input.kind.M)
     {orders : Array Numerics.Binary64} (caps : Vector Rat orders.size) (delta : Rat) (initial : RDPFilterState orders)
     (checked) : (exactRDPFilterStart o d caps delta initial checked).publicMap e =

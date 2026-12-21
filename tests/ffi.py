@@ -574,8 +574,9 @@ great_grandchild = result(lib.odp_queryable_eval, retained_grandchild, filter_m)
 expect_error(lib.odp_queryable_eval, 12, retained_grandchild, cheap)
 free_v(retained_grandchild)
 free_v(result(lib.odp_queryable_eval, great_grandchild, cheap))
-# A report on the live descendant still measures its own charge after
-# all three ancestor tokens have been released.
+# A malformed report is public rejection, including after ancestor release.
+expect_error(lib.odp_odometer_privacy_loss, 6, great_grandchild, v)
+# A valid report on the live descendant still measures its own charge.
 leaf_loss = result(lib.odp_odometer_privacy_loss, great_grandchild, radius)
 assert lib.odp_realized_loss_fits(leaf_loss, 2, bits(4), bits(0.25), bits(0), c.byref(out)) == 0 and out.value == 0
 assert lib.odp_realized_loss_fits(leaf_loss, 2, bits(4), bits(0.5), bits(0), c.byref(out)) == 0 and out.value == 1
@@ -605,10 +606,19 @@ for concentrated, make, cap, scales in (
 ):
     m = result(lib.odp_make_scalar_privacy_filter, odo, radius, bits(cap), bits(0), concentrated)
     q = measure_invoke(m, v)
+    initial = result(lib.odp_odometer_privacy_loss, q, radius)
+    assert result(lib.odp_realized_loss_cost, initial, concentrated, bits(0)).value == bits(0)
+    free_v(initial)
     cheap, expensive = (make(space, bits(scale)) for scale in scales)
     free_v(result(lib.odp_queryable_eval, q, cheap))
     free_v(result(lib.odp_queryable_eval, q, expensive))
     expect_error(lib.odp_queryable_eval, 12, q, cheap)
+    outside = pack_nat(2)
+    expect_error(lib.odp_odometer_privacy_loss, 5, q, outside)
+    free_v(outside)
+    loss = result(lib.odp_odometer_privacy_loss, q, radius)
+    assert result(lib.odp_realized_loss_cost, loss, concentrated, bits(0)).value == bits(cap)
+    free_v(loss)
     g = measure_map(m, radius)
     if concentrated:
         assert lib.odp_guarantee_allows_zcdp(g, 5, 8, c.byref(out)) == 0 and out.value == 1

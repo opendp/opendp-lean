@@ -290,6 +290,33 @@ theorem ffiMakeScalarPrivacyFilter_approxZCDP_view (o : PackedOdometer) (distanc
   exact start.invoke_allocated x v (readMember_rekey _ _ space start.key v x.val read)
     (before x) s u h opened (run.cell x) allocated
 
+/-- The actual scalar approximate-zCDP map also covers adaptive schedules
+    that observe reports on raw ABI values. The reported ledger is public
+    postprocessing, not a bound substituted for the constructor map. -/
+theorem ffiMakeScalarPrivacyFilter_approxZCDP_reportMap (o : PackedOdometer) (distance : Value)
+    (d : Metric.Distance o.input.kind.M) (decoded : o.filterDistance distance = .ok d)
+    (bits deltaBits : UInt64) (budget : Rat × Rat)
+    (cost : decodeFloat (Float.ofBits bits) = some budget.1)
+    (slack : decodeFloat (Float.ofBits deltaBits) = some budget.2)
+    (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (builtin : o.input.kind.Builtin) (checked :
+      o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
+    (mode : UInt8) (nonzero : (mode != 0) = true) (p : PackedMeasurement)
+    (built : ffiMakeScalarPrivacyFilter (.odometer o) distance bits deltaBits mode = .ok p)
+    {Q : Type} (catalogue : Q → SerialRequest o (· d)) :
+    ∃ space : p.inputSpace = o.input,
+      p.ProtocolMapSound o.input space
+        (((BudgetChildMode.filter o (budget.1,1) (zCDPFilterCharge budget.2)).protocol catalogue)
+          |>.withPublicTurns (serialReportReply catalogue)) := by
+  have builtStart : ffiMakeScalarPrivacyFilter (.odometer o) distance bits deltaBits mode =
+      .ok (scalarZCDPFilterStart o d budget checked).packed := by
+    simpa only [nonzero,ite_true] using
+      scalarFilterStart_builder o distance d decoded bits deltaBits budget cost slack valid checked mode
+  have eq := Except.ok.inj (built.symm.trans builtStart)
+  subst p
+  exact ⟨scalarZCDPFilterStart_inputSpace o d budget checked,
+    (scalarZCDPFilterStart_observationSound budget valid builtin checked).protocolMap_reports _ catalogue⟩
+
 private theorem scalarZCDPFilterStart_map (o : PackedOdometer) (d e : Metric.Distance o.input.kind.M)
     (budget : Rat × Rat) (checked) :
     (scalarZCDPFilterStart o d budget checked).publicMap e =

@@ -41,6 +41,10 @@ set_option warningAsError true
 #guard_msgs (whitespace := lax) in
 #print axioms ffiMakeScalarPrivacyFilter_approxZCDP_view
 
+/-- info: 'OpenDP.Dynamic.ffiMakeScalarPrivacyFilter_approxZCDP_reportMap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMakeScalarPrivacyFilter_approxZCDP_reportMap
+
 /-- info: 'OpenDP.Dynamic.ffiMakeAdaptiveComposition_approxDP_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms ffiMakeAdaptiveComposition_approxDP_view
@@ -56,6 +60,10 @@ set_option warningAsError true
 /-- info: 'OpenDP.Dynamic.ffiMakeExactRDPFilter_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms ffiMakeExactRDPFilter_view
+
+/-- info: 'OpenDP.Dynamic.ffiMakeExactRDPFilter_reportMap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMakeExactRDPFilter_reportMap
 
 local instance (k : SpaceKey) : Domain k.D := k.domainInst
 local instance (k : SpaceKey) : Metric k.M := k.metricInst
