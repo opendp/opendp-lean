@@ -442,8 +442,16 @@ to each continuation. The mixed experiment and the flat roster both use
 own one-turn laws and successor invariants; the shared proof does not depend
 on the roster layout, charging rule, or command type. This still assumes the
 deployment's resumption behavior is represented by the link and satisfies
-these premises; it is not a joint witness for the native
-contracts. `NativeHeapStepsWithin` supplies the primitive effects of
+these premises; it is not a joint witness for the native contracts.
+`ExperimentBackend.not_constant_startup` and `TurnBackend.not_constant_reservation`
+rule out a fixed startup or reservation world whenever the sampler has a
+nonempty successful trace shorter than the first refill. The trace cylinder
+has mass `256⁻ˡ` for trace length `l`, but a fixed full world can realize at
+most one first 4096-byte refill, of mass `256⁻⁴⁰⁹⁶`. This also holds when the
+first read follows a deterministic allocation or when the source opens after
+a deterministic reservation. This is a constraint on the coupling, not a
+claim about OS entropy.
+`NativeHeapStepsWithin` supplies the primitive effects of
 `Std.Mutex.new`, lock/unlock and reference get/set. `fixedAliasCalls` checks
 two successive exported submissions through aliases under those premises;
 it does not justify native retention, source coupling, or the heap model.
@@ -453,9 +461,9 @@ source failures are outside this comparison.
 `Entropy.DiscreteObservation` records countable, almost-sure measurable
 fibers from finite sampler traces. The startup traversal now proves
 this property for the joint visible/initial-state observation. The
-`integrateStartup_eq` and `RosterCallPlan.lintegral_return` lemmas integrate
-continuations evaluated at the actual return world, then eliminate world
-tokens using pointwise refinement on each observed fiber. `worldRun_eq`
+`DiscreteObservation.integrateLiftedReturns_eq` and `WorldCall.lintegral_return`
+lemmas integrate continuations evaluated at the actual return world, then
+eliminate world tokens using pointwise refinement on each observed fiber. `worldRun_eq`
 iterates the one-call integral for a finite adaptive run, and
 `worldStartupView_eq` puts it under the native startup integral. The
 proof integrates the recursive tail at each exact return world before

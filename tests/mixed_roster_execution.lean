@@ -1139,6 +1139,17 @@ private def witnessCalls : List Call :=
 
 private def witnessAnalyst : AnalystWithStartup := fun _ h => witnessCalls[h.length]?
 private def input : Input := ⟨(0 : Int),⟨⟨trivial,trivial⟩,⟨trivial,trivial⟩⟩⟩
+private def requestTrace (q : Request) (x : Input) (a : Int)
+    (trace : Sampling.Trace (laplace.eval x.val).logical a) :
+    Sampling.Trace ((request q).sampler x).logical (render q a) :=
+  ⟨trace.val, by
+    change ((laplace.eval x.val).map (render q)).logical trace.val = _
+    rw [Compact.Sampler.map,Compact.Sampler.logical_bind]
+    change ((laplace.eval x.val).logical trace.val >>= fun (y,tail) =>
+      (Compact.Sampler.pure (render q y)).logical tail) = _
+    rw [trace.property]
+    rfl⟩
+
 private def tape := Compact.cursor (List.replicate 6 ([255,128,255,128] : List Sampling.Byte)).flatten
 private def witnessTape := Compact.cursor (tape.view ++ [3,5])
 
@@ -1305,6 +1316,40 @@ private structure SourceAt (w : World) (ω : Entropy.Stream) (used : Nat) (befor
   opened : Entropy.openSource w = .ok handle after
   zero : offset 0 (beforeRead after)
   reads : Entropy.RefillsWithin handle ω offset 4096 (Entropy.roundedRefill4096 used)
+
+private theorem SourceAt.refillFrom {w : World} {ω : Entropy.Stream} {used : Nat}
+    {beforeRead : World → World} (src : SourceAt w ω used beforeRead)
+    (positive : 0 < used) : Entropy.RefillFrom beforeRead 4096 w ω := by
+  have fits : 0 + 4096 ≤ Entropy.roundedRefill4096 used := by
+    unfold Entropy.roundedRefill4096
+    omega
+  obtain ⟨u,path,_⟩ := src.reads 4096 0 (beforeRead src.after) src.zero le_rfl le_rfl fits
+  exact ⟨src.handle,src.after,u,src.opened,path⟩
+
+private theorem bytePower_lt {n m : Nat} (h : n < m) :
+    (1 / 256 : ℝ≥0∞) ^ m < (1 / 256 : ℝ≥0∞) ^ n := by
+  have a : 0 < (1 / 256 : NNReal) := by norm_num
+  have b : (1 / 256 : NNReal) < 1 := by norm_num
+  have gap := pow_lt_pow_right_of_lt_one₀ a b h
+  simpa only [ENNReal.coe_pow, ENNReal.coe_div (by norm_num : (256 : NNReal) ≠ 0),
+    ENNReal.coe_one, ENNReal.coe_ofNat] using (ENNReal.coe_lt_coe.mpr gap)
+
+-- A short successful trace does not fix the unused bytes in its first
+-- physical refill. Even on this one trace, a fixed full entry world cannot
+-- realize the finite source premise almost surely.
+private theorem SourceAt.not_ae_fixedWorld {w : World} {beforeRead : World → World}
+    (bytes : List Sampling.Byte) (positive : 0 < bytes.length) (short : bytes.length < 4096) :
+    ¬ (∀ᵐ ω ∂Entropy.iid, ω ∈ Entropy.cylinder bytes →
+      Nonempty (SourceAt w ω bytes.length beforeRead)) := by
+  intro h
+  let ok := {ω | Entropy.RefillFrom beforeRead 4096 w ω}
+  have same : Entropy.cylinder bytes ∩ ok =ᵐ[Entropy.iid] Entropy.cylinder bytes := by
+    filter_upwards [h] with ω src
+    exact ⟨fun m => m.1, fun m => ⟨m,(src m).some.refillFrom positive⟩⟩
+  have bound := (measure_mono (μ := Entropy.iid) (Set.inter_subset_right (s := Entropy.cylinder bytes)
+    (t := ok))).trans (Entropy.iid_refillFrom_le beforeRead 4096 w)
+  rw [measure_congr same,Entropy.iid_prefix] at bound
+  exact (not_le_of_gt (bytePower_lt short)) bound
 
 private def EntropyFrame (P : World → Prop) : Prop :=
   (∀ w h u, Entropy.openSource w = .ok h u → P w → P u) ∧
@@ -1964,6 +2009,30 @@ private structure TurnBackend (cells : NativeCells) (view : NativeHeapView) (x :
     ∀ᵐ ω ∂Entropy.iid, (∃ entry, link w ω entry) ∧ ∀ entry, link w ω entry →
       cells.Live view s entry ∧ cells.Owns x refs s entry ∧ TurnSource cells x s call entry ω
 
+/-- At a reached admitted turn, linked entries cannot all lead to the
+    same full reservation world. In particular the link cannot be identity.
+    The same short trace works for both possible request renderers. -/
+private theorem TurnBackend.not_constant_reservation (cells : NativeCells) (view : NativeHeapView) (x : Input)
+    (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink)
+    (initial : State) (start : World) (backend : TurnBackend cells view x refs analyst link initial start)
+    (s : State) (h : Log) (w : World) (token : Nat) (q : Request) (i : Owner) (next : Budget i)
+    (reached : NativeReached cells x refs analyst link initial start s h w)
+    (decision : analyst h = some (.submit token q)) (route : s.resolve token = some i)
+    (grant : charge i (s.owners.get i).budget q = some next)
+    (live : cells.Live view s w) (owns : cells.Owns x refs s w) (reservedWorld : World)
+    (a : Int) (trace : Sampling.Trace (laplace.eval x.val).logical a)
+    (positive : 0 < trace.val.length) (short : trace.val.length < 4096) :
+    ¬ (∀ ω u, link w ω u → admitWorld cells i q u = reservedWorld) := by
+  intro constant
+  have planned : plan s (.submit token q) = .draw i q (s.spend i next) := by
+    simp [plan,route,grant]
+  apply SourceAt.not_ae_fixedWorld (w := reservedWorld) (beforeRead := id)
+    (requestTrace q x a trace).val positive short
+  filter_upwards [backend.source s h w (.submit token q) i q (s.spend i next) reached decision planned live owns]
+    with ω ⟨⟨entry,linked⟩,valid⟩ onTrace
+  have source := (valid entry linked).2.2 i route next grant (render q a) (requestTrace q x a trace) onTrace
+  exact constant ω entry linked ▸ source
+
 private abbrev TurnReturn := Entropy.TurnReturn State Reply World
 
 private def turnReturns (cells : NativeCells) (view : NativeHeapView) (x : Input)
@@ -2196,6 +2265,22 @@ private structure ExperimentBackend (r : PackedMeasurement) (view : NativeHeapVi
   turns : ∀ ω ret, startupReturns r view x v before refs ω ret →
     TurnBackend ret.cells view x refs (analyst (started ret.ordinary).1) link (started ret.ordinary).2 ret.world
 
+/-- Even the startup coupling cannot reuse a fixed full world. The
+    deterministic allocation before the first read does not change the
+    prefix bound. -/
+private theorem ExperimentBackend.not_constant_startup (r : PackedMeasurement) (view : NativeHeapView)
+    (x : Input) (v : Value) (w : World) (refs : NativeReferences (Owner × Value))
+    (analyst : AnalystWithStartup) (link : TurnLink)
+    (a : Int) (trace : Sampling.Trace (laplace.eval x.val).logical a)
+    (positive : 0 < trace.val.length) (short : trace.val.length < 4096) :
+    ¬ ExperimentBackend r view x v (fun _ => w) refs analyst link := by
+  intro backend
+  apply SourceAt.not_ae_fixedWorld (w := w)
+    (beforeRead := fun z => (Std.Mutex.new fixedStart.initial z).state)
+    trace.val positive short
+  filter_upwards [backend.source] with ω source ht
+  exact source a trace ht
+
 private noncomputable def nativeExperiment (r : PackedMeasurement) (view : NativeHeapView)
     (x : Input) (v : Value) (before : Entropy.Stream → World) (refs : NativeReferences (Owner × Value))
     (analyst : AnalystWithStartup) (link : TurnLink) (n : Nat) : Law (List Start × State × Log) :=
@@ -2362,5 +2447,13 @@ private theorem fixedAliasCalls (x : Input)
 /-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.nativeExportedMap_privacy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms nativeExportedMap_privacy
+
+/-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.ExperimentBackend.not_constant_startup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ExperimentBackend.not_constant_startup
+
+/-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.TurnBackend.not_constant_reservation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TurnBackend.not_constant_reservation
 
 end MixedRosterExecution

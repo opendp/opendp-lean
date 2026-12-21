@@ -98,6 +98,20 @@ private theorem iid_le_of_agreesOnPrefix {good : Set Stream} (n : Nat)
   · rw [Set.not_nonempty_iff_eq_empty.mp has,measure_empty]
     exact bot_le
 
+/-- An exact first refill after opening at `w`, optionally with a
+    deterministic transition (such as allocating a mutex) before the read. -/
+def RefillFrom (beforeRead : Void IO.RealWorld → Void IO.RealWorld) (n : Nat)
+    (w : Void IO.RealWorld) (ω : Stream) : Prop :=
+  ∃ h z u, openSource w = .ok h z ∧ RefillPath h n (beforeRead z) (slice ω 0 n) u
+
+theorem iid_refillFrom_le (beforeRead : Void IO.RealWorld → Void IO.RealWorld) (n : Nat)
+    (w : Void IO.RealWorld) : iid {ω | RefillFrom beforeRead n w ω} ≤ (1 / 256) ^ n := by
+  apply iid_le_of_agreesOnPrefix n
+  rintro ω ⟨h,z,u,openω,pathω⟩ τ ⟨h',z',v,openτ,pathτ⟩
+  rw [openω] at openτ
+  obtain ⟨rfl,rfl⟩ := EST.Out.ok.inj openτ
+  exact (pathω.unique pathτ).1
+
 /-- A session can supply just the path for an exact request from its
     open world; no other request to that world is assumed successful. -/
 def Session.RefillAt (s : Session) (n : Nat) (ω : Stream) : Prop :=
@@ -106,12 +120,9 @@ def Session.RefillAt (s : Session) (n : Nat) (ω : Stream) : Prop :=
 
 theorem Session.iid_refillAt_fixedWorld_le (s : Session) (n : Nat) (w : Void IO.RealWorld) :
     iid {ω | s.before ω = w ∧ s.RefillAt n ω} ≤ (1 / 256) ^ n := by
-  apply iid_le_of_agreesOnPrefix n
-  rintro ω ⟨atω,openω,u,pathω⟩ τ ⟨atτ,openτ,v,pathτ⟩
-  rw [atω] at openω
-  rw [atτ,openω] at openτ
-  obtain ⟨handles,worlds⟩ := EST.Out.ok.inj openτ
-  exact ((handles ▸ worlds ▸ pathω).unique pathτ).1
+  refine (measure_mono (t := {ω | RefillFrom id n w ω}) ?_).trans (iid_refillFrom_le id n w)
+  rintro ω ⟨atω,opened,u,path⟩
+  exact ⟨s.handle ω,s.after ω,u,atω ▸ opened,path⟩
 
 theorem Session.not_ae_refillAt_fixedWorld (s : Session) (n : Nat) (positive : 0 < n)
     (w : Void IO.RealWorld) : ¬ (∀ᵐ ω ∂iid, s.before ω = w ∧ s.RefillAt n ω) := by
