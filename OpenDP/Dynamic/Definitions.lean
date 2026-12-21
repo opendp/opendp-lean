@@ -160,6 +160,113 @@ local instance (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst :
   let state ← Std.Mutex.new (BudgetSlot.initial initial)
   return bindBudgetState s dIn charge x hx state
 
+def Value.as (v : Value) (c : Code) : Option c.denote :=
+  match v with
+  | .mk k x => if h : k = c then some (h ▸ x) else none
+  | _ => none
+
+def Value.scalarDistanceLE (a b : Value) : Option Bool :=
+  match a with
+  | .mk .nat x => (b.as .nat).map (fun y => decide (x ≤ y))
+  | .mk .int x => (b.as .int).map (fun y => decide (0 ≤ x ∧ x ≤ y))
+  | .mk .bool x => (b.as .bool).map (fun y => !x || y)
+  | .mk .radius x => (b.as .radius).map (fun y => decide (0 ≤ x ∧ x ≤ y))
+  | .mk .float x => (b.as .float).map (fun y => decide (0 ≤ x ∧ x ≤ y))
+  | .mk .float32 x => (b.as .float32).map (fun y => decide (0 ≤ x ∧ x ≤ y))
+  | .mk (.pair .nat .nat) x =>
+    (b.as (.pair .nat .nat)).map (fun y => decide (x.1 ≤ y.1 ∧ x.2 ≤ y.2))
+  | _ => none
+
+def Value.distanceLE (a b : Value) : Option Bool :=
+  match a with
+  | .mk (.partition q) (n,x,y) => do
+    let (m,u,v) ← b.as (.partition q)
+    let h₁ ← (Value.mk q x).scalarDistanceLE (.mk q u)
+    let h₂ ← (Value.mk q y).scalarDistanceLE (.mk q v)
+    return decide (n ≤ m) && h₁ && h₂
+  | _ => a.scalarDistanceLE b
+
+@[no_expose] def PackedSpace.hostMetric? (s : PackedSpace) : Option HostMetric :=
+  if h : s.kind.metric = .host then
+    some (cast (congrArg (fun k : MetricKey => k.spec.M) h) s.metric)
+  else none
+
+/-- The foreign comparator is trusted runtime evidence only. It never
+    constructs a proof or a Transformation/Measurement. -/
+def PackedSpace.compareDistance (s : PackedSpace) (a b : Value) : Option Bool := do
+  if let some m := s.hostMetric? then
+    let x ← a.as .host
+    let y ← b.as .host
+    m.le x y
+  else if s.kind.domain = .host then a.distanceLE b
+  else
+    let x ← a.as s.kind.distance
+    let y ← b.as s.kind.distance
+    return (s.kind.spaceInst.covers (cast s.kind.distance_eq.symm x)
+      (cast s.kind.distance_eq.symm y)).val
+
+def PackedSpace.covers (s : PackedSpace) (a b : Metric.Distance s.kind.M) : Bool :=
+  if s.kind.metric = .host ∨ s.kind.domain = .host then
+    (s.compareDistance (.mk s.kind.distance (cast s.kind.distance_eq a))
+      (.mk s.kind.distance (cast s.kind.distance_eq b))).getD false
+  else (s.kind.spaceInst.covers a b).val
+
+/-- Public maps are stored in the ledger, not their private results. -/
+abbrev PackedOdometer.ChildMap (o : PackedOdometer) :=
+  Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee
+
+/-- An unrestricted odometer accepts any distance; a restricted one
+    accepts distances covered by its declared radius. -/
+@[no_expose] def PackedOdometer.covers (o : PackedOdometer) (d : Metric.Distance o.input.kind.M) : Bool :=
+  o.distance.all (o.input.covers d)
+
+/-- Read the live ledger under the mutex, then evaluate the public maps
+    without the mutex. Admission need not have finished executing. -/
+@[no_expose] def PackedOdometer.report (o : PackedOdometer)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (d : Metric.Distance o.input.kind.M) :
+    EIO Error RealizedPrivacyLoss := do
+  if !o.covers d then throw .invalidDistance
+  let maps ← mutexSnapshot state (fun slot => slot.budget.2)
+  EIO.ofExcept (reportBudgetLedger maps fun m => m d)
+
+/-- Prepare the public cost before committing it and its map together. -/
+@[no_expose] def PackedOdometer.reserve (o : PackedOdometer)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (m : o.ChildMap) :
+    EIO Error (Option (BaseIO Unit)) := do
+  let c ← EIO.ofExcept (prepare m)
+  reserveBudgetQuery state (recordBudgetCharge charge) (c,m)
+
+/-- The Lean handle captures one mutex for both reservation and reporting.
+    Passing a copy of this value does not run another allocation. -/
+@[no_expose] def PackedOdometer.bindState (o : PackedOdometer)
+    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) : PackedQueryable :=
+  ⟨o.input,x,hx,o.reserve prepare charge state,some (o.report state)⟩
+
+/-- One odometer execution path, optionally constrained by a verified
+    public admission rule. The accounting state and map history are
+    reserved together, before invoking the private computation. -/
+@[no_expose] def PackedOdometer.spawn (o : PackedOdometer)
+    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x) (initial : R)
+    (prepare : (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee) → Except Error C)
+    (charge : R → C → Option R) : EIO Error PackedQueryable := do
+  let state ← Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap)))
+  return o.bindState x hx prepare charge state
+
+private def PackedOdometer.restrict (o : PackedOdometer)
+    (d : Metric.Distance o.input.kind.M) : PackedOdometer :=
+  {o with distance := some d}
+
+/-- The state captured by a filter additionally limits reporting to its
+    configured radius. The input space and the accounting type do not change. -/
+@[no_expose] def PackedOdometer.bindFilterState (o : PackedOdometer)
+    (d : Metric.Distance o.input.kind.M) (x : Domain.Carrier o.input.kind.D)
+    (hx : Domain.member o.input.domain x) (charge : R → PrivacyGuarantee → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) : PackedQueryable :=
+  (o.restrict d).bindState x hx (fun m => m d) charge state
+
 /-- The successful map bounds the checked catalogue at the preparation
     radius, under the same initial state and charge as execution. -/
 def PackedSpace.SerialPolicySound (s : PackedSpace)
@@ -184,12 +291,23 @@ def PackedSpace.SerialPolicySound (s : PackedSpace)
     (s.kind.Builtin → s.SerialPolicySound
       (s.queryableProgram privacy (spawnBudgetQueryable s d initial charge)).map d initial charge)
 
+/-- A filter installs reservation and restricted reporting on the same
+    ledger-bearing mutex. Its policy bounds the checked submission catalogue;
+    native execution and the replay of public report turns are separate. -/
+@[no_expose] def FilterSerialObservation (k : SpaceKey) (r : k.Meas Value) : Prop :=
+  ∃ (o : PackedOdometer) (key : o.input.kind = k) (R : Type)
+    (d : Metric.Distance o.input.kind.M) (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee),
+    let program := o.input.queryableProgram privacy (fun x hx => (o.restrict d).spawn x hx initial (· d) charge)
+    r = (key ▸ program) ∧ (o.input.kind.Builtin → o.input.SerialPolicySound program.map d initial charge)
+
 /-- A packed one-shot contract is about the exact executable program.
     A handle-producing program does not carry a one-shot obligation. -/
 inductive PackedObservation (k : SpaceKey) (r : k.Meas Value) where
   | oneShot (premise : NativeSession.Guard → Prop) (valid : ∀ g, premise g → Contextual.Sound g r)
       (cert : Prop) (sound : cert → k.Builtin ∧ ∃ m : k.SamplerMeas Value, k.MeasurementRefines r m)
   | fixedSerial (sound : FixedSerialObservation k r)
+  | filterSerial (sound : FilterSerialObservation k r)
   | uncheckedInteractive
 
 structure PackedMeasurement where
@@ -203,20 +321,25 @@ structure PackedMeasurement where
     (sound : FixedSerialObservation p.input p.value) : PackedMeasurement :=
   ⟨p.input,p.value,.fixedSerial sound⟩
 
+/-- Attach a filter policy without changing the indexed executable. -/
+@[no_expose] def PackedMeasurement.withFilterObservation (p : PackedMeasurement)
+    (sound : FilterSerialObservation p.input p.value) : PackedMeasurement :=
+  ⟨p.input,p.value,.filterSerial sound⟩
+
 abbrev PackedMeasurement.interactive (p : PackedMeasurement) : Bool :=
   match p.observation with
   | .oneShot .. => false
-  | .fixedSerial _ | .uncheckedInteractive => true
+  | .fixedSerial _ | .filterSerial _ | .uncheckedInteractive => true
 
 abbrev PackedMeasurement.certified (p : PackedMeasurement) : Prop :=
   match p.observation with
   | .oneShot _ _ cert _ => cert
-  | .fixedSerial _ | .uncheckedInteractive => False
+  | .fixedSerial _ | .filterSerial _ | .uncheckedInteractive => False
 
 abbrev PackedMeasurement.assumptions (p : PackedMeasurement) (g : NativeSession.Guard) : Prop :=
   match p.observation with
   | .oneShot premise .. => premise g
-  | .fixedSerial _ | .uncheckedInteractive => False
+  | .fixedSerial _ | .filterSerial _ | .uncheckedInteractive => False
 
 theorem PackedMeasurement.sound (p : PackedMeasurement) (h : p.certified) :
     p.input.Builtin ∧ p.interactive = false ∧ ∃ m : p.input.SamplerMeas Value,
@@ -224,14 +347,14 @@ theorem PackedMeasurement.sound (p : PackedMeasurement) (h : p.certified) :
   rcases p with ⟨k,r,obs⟩
   cases obs with
   | oneShot premise valid cert sound => exact ⟨(sound h).1,rfl,(sound h).2⟩
-  | fixedSerial | uncheckedInteractive => exact h.elim
+  | fixedSerial | filterSerial | uncheckedInteractive => exact h.elim
 
 theorem PackedMeasurement.valid (p : PackedMeasurement) (g : NativeSession.Guard)
     (h : p.assumptions g) : p.interactive = false ∧ Contextual.Sound g p.value := by
   rcases p with ⟨k,r,obs⟩
   cases obs with
   | oneShot premise valid cert sound => exact ⟨rfl,valid g h⟩
-  | fixedSerial | uncheckedInteractive => exact h.elim
+  | fixedSerial | filterSerial | uncheckedInteractive => exact h.elim
 
 private abbrev PackedMeasurement.ofLive (k : SpaceKey) (m : k.LiveMeasurement Value) (cert : Prop)
     (sound : cert → k.Builtin ∧ ∃ s : k.SamplerMeas Value, k.MeasurementRefines m.toProgram s) : PackedMeasurement :=

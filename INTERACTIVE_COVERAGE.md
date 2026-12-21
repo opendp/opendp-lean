@@ -2,10 +2,9 @@
 
 This is a proof inventory, not a certification flag. A theorem about a
 successful constructor or map is not an unconditional theorem about every
-ABI execution. `PackedMeasurement` now requires a checked fixed-budget
-observation in both `ffiMakeAdaptiveComposition` modes and in
-`ffiMakeAdaptiveRenyi`. The filter constructors and generic interactive
-combinators do not yet carry their corresponding evidence.
+ABI execution. All six budgeted ABI paths below attach a checked serial
+observation to the packed measurement. Generic interactive combinators do
+not transport that evidence.
 
 ## Budgeted measurement constructors
 
@@ -33,9 +32,9 @@ those native premises.
 | `ffiMakeAdaptiveComposition`, mode 0 | Attached `FixedSerialObservation`; `ffiMakeAdaptiveComposition_approxDP_view` links the native run. Fixed nonnegative slot costs and `0 ≤ δ < 1` per slot | No filter report operation on this handle | `fixedDPStart_contextualAsChild` | `fixedDP_strongDP` |
 | `ffiMakeAdaptiveComposition`, nonzero | Attached `FixedSerialObservation`; `ffiMakeAdaptiveComposition_approxZCDP_view` links the native run. Same slot checks, zCDP charge | No filter report operation | `fixedZCDPStart_contextualAsChild` | `fixedZCDP_strong` |
 | `ffiMakeAdaptiveRenyi` | Attached `FixedSerialObservation`; `ffiMakeAdaptiveRenyi_view` links the native run. Fixed slots, finite decoded order `> 1` | No filter report operation | `fixedRDPStart_contextualAsChild` | `fixedRDP_strong`, one public order |
-| `ffiMakeScalarPrivacyFilter`, mode 0 | `ffiMakeScalarPrivacyFilter_approxDP_view`; checked odometer radius, nonnegative cost, `0 ≤ δ < 1` | `ffiMakeScalarPrivacyFilter_approxDP_reportMap` | `scalarDPFilterStart_contextualAsChild` | `scalarDPFilter_strongDP` |
-| `ffiMakeScalarPrivacyFilter`, nonzero | `ffiMakeScalarPrivacyFilter_approxZCDP_view`; same parameter checks, zCDP charge | `ffiMakeScalarPrivacyFilter_approxZCDP_reportMap` | `scalarZCDPFilterStart_contextualAsChild` | `scalarZCDPFilter_strong` |
-| `ffiMakeExactRDPFilter` | `ffiMakeExactRDPFilter_view`; checked radius and `exactRDPInitial` on the decoded grid, caps and slack | `ffiMakeExactRDPFilter_reportMap` | `exactRDPFilterStart_contextualAsChild` | `exactRDPFilter_strong`, a common witness for the selected table |
+| `ffiMakeScalarPrivacyFilter`, mode 0 | Attached `FilterSerialObservation`; `ffiMakeScalarPrivacyFilter_approxDP_view`; checked odometer radius, nonnegative cost, `0 ≤ δ < 1` | `ffiMakeScalarPrivacyFilter_approxDP_reportMap` | `scalarDPFilterStart_contextualAsChild` | `scalarDPFilter_strongDP` |
+| `ffiMakeScalarPrivacyFilter`, nonzero | Attached `FilterSerialObservation`; `ffiMakeScalarPrivacyFilter_approxZCDP_view`; same parameter checks, zCDP charge | `ffiMakeScalarPrivacyFilter_approxZCDP_reportMap` | `scalarZCDPFilterStart_contextualAsChild` | `scalarZCDPFilter_strong` |
+| `ffiMakeExactRDPFilter` | Attached `FilterSerialObservation`; `ffiMakeExactRDPFilter_view`; checked radius and `exactRDPInitial` on the decoded grid, caps and slack | `ffiMakeExactRDPFilter_reportMap` | `exactRDPFilterStart_contextualAsChild` | `exactRDPFilter_strong`, a common witness for the selected table |
 
 Nesting uses the typed start and the parent's successful map/cost selection
 and distance-coverage premises in the named `contextualAsChild` theorem. The
@@ -87,11 +86,14 @@ successful map, exact allocation and installed reservation closure. The policy
 is for built-in descriptors; an arbitrary host comparator does not obtain a
 privacy guarantee. These ABI paths have no unchecked fallback.
 
-The remaining native interactive builders should likewise require evidence
-indexed by their actual initializer, map and installed transition; adding
-an optional certificate or a generic `Prop` does not close that gap. The one-shot case should keep the
-`LiveMeasurement` contract. A foreign queryable must remain explicitly
-unchecked, with no fallback that a native budget builder can silently use.
+The scalar filters require validated cap and slack; the exact Rényi filter
+requires the successful `exactRDPInitial` equation for the decoded joint
+table. Each attaches `FilterSerialObservation` to the program that
+allocates one ledger-bearing mutex and installs both reservation and
+radius-restricted reporting on it. The attached policy bounds the checked
+submission catalogue. Report replay and native framing remain separate
+proofs, with the premises above. These ABI paths have no unchecked fallback.
+Foreign queryables remain explicitly unchecked.
 
 Preprocessing, pair, and flat composition currently classify an interactive
 result as `uncheckedInteractive`. A checked interface must account for those

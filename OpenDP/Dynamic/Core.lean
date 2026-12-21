@@ -246,11 +246,6 @@ theorem PackedQueryable.exists_stored (q : PackedQueryable) :
     ∃ x, q.Stores x ∧ Domain.member q.input.domain x :=
   ⟨q.data,rfl,q.valid⟩
 
-def Value.as (v : Value) (c : Code) : Option c.denote :=
-  match v with
-  | .mk k x => if h : k = c then some (h ▸ x) else none
-  | _ => none
-
 def Value.read (v : Value) (c : Code) : Except Error c.denote :=
   match v.as c with
   | some x => .ok x
@@ -723,27 +718,6 @@ theorem packTransformation_map_sound (i o : SpaceKey) (t : i.PureTrans o)
     | true =>
       have he : out = result := by simpa [ho] using h
       exact ⟨raw, hd, hv, he.symm, he ▸ ho⟩
-
-def Value.scalarDistanceLE (a b : Value) : Option Bool :=
-  match a with
-  | .mk .nat x => (b.as .nat).map (fun y => decide (x ≤ y))
-  | .mk .int x => (b.as .int).map (fun y => decide (0 ≤ x ∧ x ≤ y))
-  | .mk .bool x => (b.as .bool).map (fun y => !x || y)
-  | .mk .radius x => (b.as .radius).map (fun y => decide (0 ≤ x ∧ x ≤ y))
-  | .mk .float x => (b.as .float).map (fun y => decide (0 ≤ x ∧ x ≤ y))
-  | .mk .float32 x => (b.as .float32).map (fun y => decide (0 ≤ x ∧ x ≤ y))
-  | .mk (.pair .nat .nat) x =>
-    (b.as (.pair .nat .nat)).map (fun y => decide (x.1 ≤ y.1 ∧ x.2 ≤ y.2))
-  | _ => none
-
-def Value.distanceLE (a b : Value) : Option Bool :=
-  match a with
-  | .mk (.partition q) (n,x,y) => do
-    let (m,u,v) ← b.as (.partition q)
-    let h₁ ← (Value.mk q x).scalarDistanceLE (.mk q u)
-    let h₂ ← (Value.mk q y).scalarDistanceLE (.mk q v)
-    return decide (n ≤ m) && h₁ && h₂
-  | _ => a.scalarDistanceLE b
 
 /-- A common witness relates the executable computation to the typed privacy
     map and sampler, without storing the typed computation in a handle. -/
@@ -1374,31 +1348,6 @@ def ffiUserQueryableEval (v q : Value) : EIO UInt64 Value :=
     let answer ← IO.toEIO (fun _ => Error.callback) (transition query)
     let some result := answer | throw .callback
     return .mk .host result : EIO Error Value)
-
-@[no_expose] def PackedSpace.hostMetric? (s : PackedSpace) : Option HostMetric :=
-  if h : s.kind.metric = .host then
-    some (cast (congrArg (fun k : MetricKey => k.spec.M) h) s.metric)
-  else none
-
-/-- The foreign comparator is trusted runtime evidence only. It never
-    constructs a proof or a Transformation/Measurement. -/
-def PackedSpace.compareDistance (s : PackedSpace) (a b : Value) : Option Bool := do
-  if let some m := s.hostMetric? then
-    let x ← a.as .host
-    let y ← b.as .host
-    m.le x y
-  else if s.kind.domain = .host then a.distanceLE b
-  else
-    let x ← a.as s.kind.distance
-    let y ← b.as s.kind.distance
-    return (s.kind.spaceInst.covers (cast s.kind.distance_eq.symm x)
-      (cast s.kind.distance_eq.symm y)).val
-
-def PackedSpace.covers (s : PackedSpace) (a b : Metric.Distance s.kind.M) : Bool :=
-  if s.kind.metric = .host ∨ s.kind.domain = .host then
-    (s.compareDistance (.mk s.kind.distance (cast s.kind.distance_eq a))
-      (.mk s.kind.distance (cast s.kind.distance_eq b))).getD false
-  else (s.kind.spaceInst.covers a b).val
 
 /-- Built-in runtime coverage is the existing proof-bearing weakening test.
     No claim is made about the foreign comparator. -/
@@ -2244,24 +2193,6 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
   return .odometer ⟨s,some (cast s.kind.distance_eq.symm raw)⟩ :
     Except Error Value).mapError Error.code
 
-/-- Public maps are stored in the ledger, not their private results. -/
-abbrev PackedOdometer.ChildMap (o : PackedOdometer) :=
-  Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee
-
-/-- An unrestricted odometer accepts any distance; a restricted one
-    accepts distances covered by its declared radius. -/
-@[no_expose] def PackedOdometer.covers (o : PackedOdometer) (d : Metric.Distance o.input.kind.M) : Bool :=
-  o.distance.all (o.input.covers d)
-
-/-- Read the live ledger under the mutex, then evaluate the public maps
-    without the mutex. Admission need not have finished executing. -/
-@[no_expose] def PackedOdometer.report (o : PackedOdometer)
-    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (d : Metric.Distance o.input.kind.M) :
-    EIO Error RealizedPrivacyLoss := do
-  if !o.covers d then throw .invalidDistance
-  let maps ← mutexSnapshot state (fun slot => slot.budget.2)
-  EIO.ofExcept (reportBudgetLedger maps fun m => m d)
-
 /-- Once the public radius check passes, the live snapshot is the only
     input to the accounting report, even while a release is in flight. -/
 theorem PackedOdometer.report_apply (o : PackedOdometer)
@@ -2273,22 +2204,6 @@ theorem PackedOdometer.report_apply (o : PackedOdometer)
   unfold PackedOdometer.report
   simp only [hd, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
     eioBind_apply, liftM, baseIOLift_apply]
-
-/-- Prepare the public cost before committing it and its map together. -/
-@[no_expose] def PackedOdometer.reserve (o : PackedOdometer)
-    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
-    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (m : o.ChildMap) :
-    EIO Error (Option (BaseIO Unit)) := do
-  let c ← EIO.ofExcept (prepare m)
-  reserveBudgetQuery state (recordBudgetCharge charge) (c,m)
-
-/-- The Lean handle captures one mutex for both reservation and reporting.
-    Passing a copy of this value does not run another allocation. -/
-@[no_expose] def PackedOdometer.bindState (o : PackedOdometer)
-    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
-    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
-    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) : PackedQueryable :=
-  ⟨o.input,x,hx,o.reserve prepare charge state,some (o.report state)⟩
 
 /-- Preparation is public and successful preparation is pure at the Lean
     IO boundary. The same prepared map and cost go to the atomic commit. -/
@@ -2303,16 +2218,6 @@ theorem PackedOdometer.reserve_apply (o : PackedOdometer)
   unfold PackedOdometer.reserve
   cases prepare m <;>
     simp only [eioBind_apply,EIO.ofExcept,eioPure_apply,eioThrow_apply,liftM,baseIOLift_apply]
-
-/-- One odometer execution path, optionally constrained by a verified
-    public admission rule. The accounting state and map history are
-    reserved together, before invoking the private computation. -/
-@[no_expose] def PackedOdometer.spawn (o : PackedOdometer)
-    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x) (initial : R)
-    (prepare : (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee) → Except Error C)
-    (charge : R → C → Option R) : EIO Error PackedQueryable := do
-  let state ← Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap)))
-  return o.bindState x hx prepare charge state
 
 /-- The returned handle closes over the very allocation requested by spawn.
     Freshness and initialization of that allocation are runtime contracts. -/
@@ -2484,18 +2389,6 @@ theorem PackedOdometer.ffiReport_snapshot (o : PackedOdometer)
   if !o.covers dIn then throw .invalidDistance
   return dIn
 
-private def PackedOdometer.restrict (o : PackedOdometer)
-    (d : Metric.Distance o.input.kind.M) : PackedOdometer :=
-  {o with distance := some d}
-
-/-- The state captured by a filter additionally limits reporting to its
-    configured radius. The input space and the accounting type do not change. -/
-@[no_expose] def PackedOdometer.bindFilterState (o : PackedOdometer)
-    (d : Metric.Distance o.input.kind.M) (x : Domain.Carrier o.input.kind.D)
-    (hx : Domain.member o.input.domain x) (charge : R → PrivacyGuarantee → Option R)
-    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) : PackedQueryable :=
-  (o.restrict d).bindState x hx (fun m => m d) charge state
-
 /-- Routing a subsequent submission to the child uses the same slot,
     checked input and configured charge as `bindState`. The restriction
     changes only what can be reported, not which submit path runs. -/
@@ -2582,14 +2475,23 @@ theorem PackedOdometer.ffiFilterReport_error (o : PackedOdometer)
   rw [o.ffiFilterReport_apply radius x hx charge state distance w,rejected]
   rfl
 
-/-- Attach a certified cap to an odometer's admission transition.
-    The queryable still owns and reports its actual accepted map history. -/
+/-- A raw filter program for an arbitrary charge and map. Checked ABI
+    constructors must attach a policy for this exact executable. -/
 @[no_expose] def packOdometerFilter (o : PackedOdometer)
     (dIn : Metric.Distance o.input.kind.M) (initial : R)
     (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee) : PackedMeasurement :=
   packQueryable o.input privacy (fun x hx =>
     (o.restrict dIn).spawn x hx initial (fun m => m dIn) charge)
+
+@[no_expose] private def packCheckedFilter (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
+    (policy : o.input.kind.Builtin → o.input.SerialPolicySound
+      (fun e => match privacy e with | some g => .ok g | none => .error .invalidDistance)
+      d initial charge) : PackedMeasurement :=
+  (packOdometerFilter o d initial charge privacy).withFilterObservation
+    ⟨o,rfl,R,d,initial,charge,privacy,rfl,policy⟩
 
 theorem packOdometerFilter_inputSpace (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (initial : R) (charge : R → PrivacyGuarantee → Option R)
@@ -2776,10 +2678,10 @@ theorem PackedSpace.scalarDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind
 
 /-- The scalar approximate-DP constructor attaches checked serial accounting
     to the same initializer and public map. -/
-abbrev packScalarDPFilter (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
-    (budget : Rat × Rat) : PackedMeasurement :=
-  packOdometerFilter o d (budget.1,1) (scalarDPFilterCharge budget.2)
-    (approxDPBudgetMap (fun e => o.input.covers e d) budget)
+@[no_expose] def packScalarDPFilter (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (budget : Rat × Rat) (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) : PackedMeasurement :=
+  packCheckedFilter o d (budget.1,1) (scalarDPFilterCharge budget.2)
+    (approxDPBudgetMap (fun e => o.input.covers e d) budget) (o.input.scalarDPPolicy d budget valid)
 
 def zCDPFilterCharge (delta : Rat) (r : Rat × Rat) (g : PrivacyGuarantee) : Option (Rat × Rat) :=
   g.approxZCDPScalarCost.bind (scalarMassCharge (1-delta) r)
@@ -2805,10 +2707,10 @@ theorem PackedSpace.scalarZCDPPolicy (s : PackedSpace) (d : Metric.Distance s.ki
       (private' x y close') analyst n
   · simp [approxZCDPBudgetMap,cov] at mapped
 
-abbrev packScalarZCDPFilter (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
-    (budget : Rat × Rat) : PackedMeasurement :=
-  packOdometerFilter o d (budget.1,1) (zCDPFilterCharge budget.2)
-    (approxZCDPBudgetMap (fun e => o.input.covers e d) budget)
+@[no_expose] def packScalarZCDPFilter (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (budget : Rat × Rat) (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) : PackedMeasurement :=
+  packCheckedFilter o d (budget.1,1) (zCDPFilterCharge budget.2)
+    (approxZCDPBudgetMap (fun e => o.input.covers e d) budget) (o.input.scalarZCDPPolicy d budget valid)
 
 /-- Fixed total approximate DP or zCDP cap. Admission spends actual certified cost. -/
 @[no_expose, export odp_lean_make_scalar_privacy_filter]
@@ -2818,9 +2720,9 @@ def ffiMakeScalarPrivacyFilter (v d : Value) (bits deltaBits : UInt64)
   let dIn ← o.filterDistance d
   let some budget := decodeFloat (Float.ofBits bits) | throw .invalidDistance
   let some delta := decodeFloat (Float.ofBits deltaBits) | throw .invalidDistance
-  if 0 ≤ budget ∧ 0 ≤ delta ∧ delta < 1 then
-    if concentrated != 0 then return packScalarZCDPFilter o dIn (budget,delta)
-    else return packScalarDPFilter o dIn (budget,delta)
+  if valid : 0 ≤ budget ∧ 0 ≤ delta ∧ delta < 1 then
+    if concentrated != 0 then return packScalarZCDPFilter o dIn (budget,delta) valid
+    else return packScalarDPFilter o dIn (budget,delta) valid
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 def PackedSpace.ExactRDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
@@ -2848,11 +2750,12 @@ theorem PackedSpace.exactRDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind
       (private' x y close') analyst n
   · simp [exactRDPFilterMap,cov] at mapped
 
-abbrev packExactRDPFilter (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+@[no_expose] def packExactRDPFilter (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     {orders : Array Numerics.Binary64} (caps : Vector Rat orders.size) (delta : Rat)
-    (initial : RDPFilterState orders) : PackedMeasurement :=
-  packOdometerFilter o d initial (fun state g => state.addRDPWithin g caps delta)
+    (initial : RDPFilterState orders) (valid : exactRDPInitial orders caps delta = some initial) : PackedMeasurement :=
+  packCheckedFilter o d initial (fun state g => state.addRDPWithin g caps delta)
     (fun e => exactRDPFilterMap orders caps (fun e => o.input.covers e d) e delta)
+    (o.input.exactRDPPolicy d caps delta initial valid)
 
 /-- Native exact-RDP filter. Keep grid validation, admission and the
     declared-cap privacy map in the same verified accounting module. -/
@@ -2869,8 +2772,9 @@ def ffiMakeExactRDPFilter (v d grid bounds : Value) (deltaBits : UInt64) :
   if h : values.size = orders.size then
     let caps : Vector Rat orders.size := ⟨values,h⟩
     let some delta := decodeFloat (Float.ofBits deltaBits) | throw .invalidDistance
-    let some initial := exactRDPInitial orders caps delta | throw .invalidDistance
-    return packExactRDPFilter o dIn caps delta initial
+    match valid : exactRDPInitial orders caps delta with
+    | none => throw .invalidDistance
+    | some initial => return packExactRDPFilter o dIn caps delta initial valid
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- A foreign leaf shares the executable measurement and composition
@@ -3513,6 +3417,23 @@ theorem ffiMeasureCompose_certified (ps : Array PackedMeasurement) (r : PackedMe
 @[export odp_lean_measure_invoke]
 def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : EIO UInt64 Value :=
   EIO.adapt Error.code (p.invoke v)
+
+private theorem ffiMeasureInvoke_withFilterObservation (p : PackedMeasurement)
+    (sound : FilterSerialObservation p.input p.value) (v : Value) :
+    ffiMeasureInvoke (p.withFilterObservation sound) v = ffiMeasureInvoke p v := by
+  rcases p with ⟨k,program,observation⟩
+  unfold ffiMeasureInvoke PackedMeasurement.invoke PackedMeasurement.inputSpace
+    PackedMeasurement.withFilterObservation
+  dsimp only
+  cases PackedSpace.readMember ⟨k,program.inputDomain,program.inputMetric,program.inputCompatible⟩ v <;> rfl
+
+private theorem packCheckedFilter_invoke (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee) (policy) (v : Value) :
+    ffiMeasureInvoke (packCheckedFilter o d initial charge privacy policy) v =
+      ffiMeasureInvoke (packOdometerFilter o d initial charge privacy) v := by
+  unfold packCheckedFilter
+  exact ffiMeasureInvoke_withFilterObservation _ _ _
 
 theorem ffiMeasureInvoke_ok (p : PackedMeasurement) (v : Value) (x : Domain.Carrier p.input.D)
     (hx : p.inputSpace.readMember v = .ok x) (w u : Void IO.RealWorld) (a : Value) :

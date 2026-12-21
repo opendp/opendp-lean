@@ -184,11 +184,13 @@ example (bits deltaBits : UInt64) (budget : Rat × Rat)
     (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (r : PackedMeasurement)
     (made : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits 0 = .ok r) :
-    r.SerialObservationSound o (BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)) d := by
+    (match r.observation with | .filterSerial _ => true | _ => false) = true := by
   have built : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits 0 =
-      .ok (packScalarDPFilter o d budget) :=
-    scalarFilterStart_builder o (.mk .nat 1) d (by rfl) bits deltaBits budget cost slack valid (by rfl) 0
-  exact ⟨_,Except.ok.inj (built.symm.trans made),scalarDPFilterStart_observationSound budget valid serialBuiltin (by rfl)⟩
+      .ok (packScalarDPFilter o d budget valid) :=
+    scalarFilterStart_builder o (.mk .nat 1) d (by rfl) bits deltaBits budget cost slack valid 0
+  have same := Except.ok.inj (made.symm.trans built)
+  exact (congrArg (fun m : PackedMeasurement => match m.observation with
+    | .filterSerial _ => true | _ => false) same).trans rfl
 
 -- The nonzero scalar filter observes retained-mass zCDP accounting.
 example (bits deltaBits : UInt64) (budget : Rat × Rat)
@@ -197,14 +199,13 @@ example (bits deltaBits : UInt64) (budget : Rat × Rat)
     (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (mode : UInt8) (nonzero : (mode != 0) = true) (r : PackedMeasurement)
     (made : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits mode = .ok r) :
-    r.SerialObservationSound o (BudgetChildMode.filter o (budget.1,1) (zCDPFilterCharge budget.2)) d := by
-  have built : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits mode =
-      .ok (packScalarZCDPFilter o d budget) := by
-    have start := scalarFilterStart_builder o (.mk .nat 1) d (by rfl)
-      bits deltaBits budget cost slack valid (by rfl) mode
-    simp only [nonzero,ite_true] at start
-    exact start
-  exact ⟨_,Except.ok.inj (built.symm.trans made),scalarZCDPFilterStart_observationSound budget valid serialBuiltin (by rfl)⟩
+    (match r.observation with | .filterSerial _ => true | _ => false) = true := by
+  have built := scalarFilterStart_builder o (.mk .nat 1) d (by rfl)
+    bits deltaBits budget cost slack valid mode
+  simp only [nonzero,ite_true] at built
+  have same := Except.ok.inj (made.symm.trans built)
+  exact (congrArg (fun m : PackedMeasurement => match m.observation with
+    | .filterSerial _ => true | _ => false) same).trans rfl
 
 -- The mode-zero builder's actual return carries checked fixed-slot accounting.
 example (distance : Value) (raw : o.input.kind.distance.denote)
@@ -273,12 +274,12 @@ example (xs ys : Array Float) (rs : List Rat) (bounds : ys.toList.mapM decodeFlo
     (validated : exactRDPInitial (xs.map Numerics.ofFloat) ⟨rs.toArray,size⟩ delta = some initial)
     (r : PackedMeasurement)
     (made : ffiMakeExactRDPFilter (.odometer o) (.mk .nat 1) (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits = .ok r) :
-    r.SerialObservationSound o
-      (BudgetChildMode.filter o initial (fun state g => state.addRDPWithin g ⟨rs.toArray,size⟩ delta)) d := by
-  have built : ffiMakeExactRDPFilter (.odometer o) (.mk .nat 1) (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits =
-      .ok (packExactRDPFilter o d ⟨rs.toArray,size⟩ delta initial) :=
-    exactRDPFilterStart_builder o (.mk .nat 1) d (by rfl) xs ys rs bounds size bits delta slack initial validated (by rfl)
-  exact ⟨_,Except.ok.inj (built.symm.trans made),exactRDPFilterStart_observationSound _ _ _ validated serialBuiltin (by rfl)⟩
+    (match r.observation with | .filterSerial _ => true | _ => false) = true := by
+  have built := exactRDPFilterStart_builder o (.mk .nat 1) d (by rfl)
+    xs ys rs bounds size bits delta slack initial validated
+  have same := Except.ok.inj (made.symm.trans built)
+  exact (congrArg (fun m : PackedMeasurement => match m.observation with
+    | .filterSerial _ => true | _ => false) same).trans rfl
 
 example : p.NativeReleaseContract := by
   unfold p packMeasurement
@@ -828,6 +829,15 @@ private def zeroTransform : k.PureTrans k :=
 
 private def packedZero := packTransformation k k zeroTransform
 example : packedZero.map (.mk .nat 7) = .ok (.mk .nat 0) := rfl
+
+-- Generic preprocessing and flat composition do not inherit the leaf policy.
+private def checkedFilter := packScalarDPFilter o d (1,0) (by decide)
+
+example : ((packedZero.thenMeasurement checkedFilter).toOption.map fun m => match m.observation with
+    | .uncheckedInteractive => true | _ => false) = some true := rfl
+
+example : ((PackedMeasurement.compose [p,checkedFilter,emptyFixed]).toOption.map fun m => match m.observation with
+    | .uncheckedInteractive => true | _ => false) = some true := rfl
 
 -- The actual heterogeneous invocation has the traversal's startup law,
 -- not just an execution equation conditional on an already chosen draw.

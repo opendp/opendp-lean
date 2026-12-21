@@ -3,6 +3,7 @@ module
 public import OpenDP.Dynamic.PackedMixed
 public import OpenDP.Dynamic.ContextualRegistry
 import all OpenDP.Dynamic.Core
+import all OpenDP.Dynamic.Definitions
 
 @[expose] public section
 
@@ -171,22 +172,20 @@ theorem scalarZCDPFilterStart_observationSound {o : PackedOdometer} {d : Metric.
     (approxZCDPBudgetMap (fun e => o.input.covers e d) budget) (scalarZCDPFilterStart o d budget checked).key)
     (o.input.scalarZCDPPolicy d budget valid builtin)
 
-/-- Both scalar ABI modes use the same ledger and their checked cost
-    selectors. The proof-side requests identify the actual packed values. -/
+/-- Both scalar ABI modes use the same ledger and attach the policy
+    justified by the decoded bounds. -/
 theorem scalarFilterStart_builder (o : PackedOdometer) (distance : Value)
     (d : Metric.Distance o.input.kind.M) (decoded : o.filterDistance distance = .ok d)
     (bits deltaBits : UInt64) (budget : Rat × Rat)
     (cost : decodeFloat (Float.ofBits bits) = some budget.1)
     (slack : decodeFloat (Float.ofBits deltaBits) = some budget.2)
-    (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
-    (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
-    (concentrated : UInt8) :
+    (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) (concentrated : UInt8) :
     ffiMakeScalarPrivacyFilter (.odometer o) distance bits deltaBits concentrated = .ok
-      (if concentrated != 0 then (scalarZCDPFilterStart o d budget checked).packed
-        else (scalarDPFilterStart o d budget checked).packed) := by
-  cases mode : concentrated != 0 <;>
-    simp [ffiMakeScalarPrivacyFilter,decoded,cost,slack,valid,mode,scalarDPFilterStart,scalarZCDPFilterStart,
-      SerialChildRequest.filter,Bind.bind,Except.bind,Except.mapError,Except.pure,Pure.pure]
+      (if concentrated != 0 then packScalarZCDPFilter o d budget valid
+        else packScalarDPFilter o d budget valid) := by
+  simp [ffiMakeScalarPrivacyFilter,decoded,cost,slack,Bind.bind,Except.bind,Except.mapError,Except.pure,Pure.pure]
+  rw [dite_eq_left valid]
+  by_cases zero : concentrated = 0 <;> simp only [zero,ite_true,ite_false]
 
 /-- Connect an actual approximate-DP ABI filter to one fixed protocol and
     to the allocation its serial execution model uses. The opening and
@@ -214,16 +213,18 @@ theorem ffiMakeScalarPrivacyFilter_approxDP_view (o : PackedOdometer) (distance 
         .ok (.queryable (o.bindFilterState d x.val x.property (scalarDPFilterCharge budget.2) (run.cell x))) u ∧
         (run.mutex x).atState (serialSlot (0,(budget.1,1),[])) u := by
   have builtStart : ffiMakeScalarPrivacyFilter (.odometer o) distance bits deltaBits 0 =
-      .ok (scalarDPFilterStart o d budget checked).packed :=
-    scalarFilterStart_builder o distance d decoded bits deltaBits budget cost slack valid checked 0
+      .ok (packScalarDPFilter o d budget valid) :=
+    scalarFilterStart_builder o distance d decoded bits deltaBits budget cost slack valid 0
   have eq := Except.ok.inj (built.symm.trans builtStart)
   subst p
-  refine ⟨run.packed_approxDP budget valid builtin checked,?_⟩
   let start := scalarDPFilterStart o d budget checked
   have space : start.packed.inputSpace = o.input := scalarDPFilterStart_inputSpace o d budget checked
+  refine ⟨⟨space,builtin,(scalarDPFilterStart_observationSound budget valid builtin checked).protocolMap space,
+    run.view_eq (budget.1,1)⟩,?_⟩
   intro x v read
   obtain ⟨h,s,u,opened,allocated,idle⟩ := allocate x
   refine ⟨u,?_,idle⟩
+  rw [packScalarDPFilter,packCheckedFilter_invoke]
   exact start.invoke_allocated x v (readMember_rekey _ _ space start.key v x.val read)
     (before x) s u h opened (run.cell x) allocated
 
@@ -246,11 +247,12 @@ theorem ffiMakeScalarPrivacyFilter_approxDP_reportMap (o : PackedOdometer) (dist
         (((BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)).protocol catalogue)
           |>.withPublicTurns (serialReportReply catalogue)) := by
   have eq := Except.ok.inj (built.symm.trans
-    (scalarFilterStart_builder o distance d decoded bits deltaBits budget cost slack valid checked 0))
-  change p = (scalarDPFilterStart o d budget checked).packed at eq
+    (scalarFilterStart_builder o distance d decoded bits deltaBits budget cost slack valid 0))
+  change p = packScalarDPFilter o d budget valid at eq
   subst p
-  exact ⟨scalarDPFilterStart_inputSpace o d budget checked,
-    (scalarDPFilterStart_observationSound budget valid builtin checked).protocolMap_reports _ catalogue⟩
+  let space := scalarDPFilterStart_inputSpace o d budget checked
+  refine ⟨space,?_⟩
+  exact (scalarDPFilterStart_observationSound budget valid builtin checked).protocolMap_reports space catalogue
 
 /-- Nonzero modes carry checked approximate-zCDP accounting for the
     exact serialized allocation returned by the ABI. -/
@@ -276,9 +278,10 @@ theorem ffiMakeScalarPrivacyFilter_approxZCDP_view (o : PackedOdometer) (distanc
         .ok (.queryable (o.bindFilterState d x.val x.property (zCDPFilterCharge budget.2) (run.cell x))) u ∧
         (run.mutex x).atState (serialSlot (0,(budget.1,1),[])) u := by
   let start := scalarZCDPFilterStart o d budget checked
-  have builtStart : ffiMakeScalarPrivacyFilter (.odometer o) distance bits deltaBits mode = .ok start.packed := by
+  have builtStart : ffiMakeScalarPrivacyFilter (.odometer o) distance bits deltaBits mode =
+      .ok (packScalarZCDPFilter o d budget valid) := by
     simpa only [nonzero,ite_true] using
-      scalarFilterStart_builder o distance d decoded bits deltaBits budget cost slack valid checked mode
+      scalarFilterStart_builder o distance d decoded bits deltaBits budget cost slack valid mode
   have eq := Except.ok.inj (built.symm.trans builtStart)
   subst p
   have space : start.packed.inputSpace = o.input := scalarZCDPFilterStart_inputSpace o d budget checked
@@ -287,6 +290,7 @@ theorem ffiMakeScalarPrivacyFilter_approxZCDP_view (o : PackedOdometer) (distanc
   intro x v read
   obtain ⟨h,s,u,opened,allocated,idle⟩ := allocate x
   refine ⟨u,?_,idle⟩
+  rw [packScalarZCDPFilter,packCheckedFilter_invoke]
   exact start.invoke_allocated x v (readMember_rekey _ _ space start.key v x.val read)
     (before x) s u h opened (run.cell x) allocated
 
@@ -309,13 +313,14 @@ theorem ffiMakeScalarPrivacyFilter_approxZCDP_reportMap (o : PackedOdometer) (di
         (((BudgetChildMode.filter o (budget.1,1) (zCDPFilterCharge budget.2)).protocol catalogue)
           |>.withPublicTurns (serialReportReply catalogue)) := by
   have builtStart : ffiMakeScalarPrivacyFilter (.odometer o) distance bits deltaBits mode =
-      .ok (scalarZCDPFilterStart o d budget checked).packed := by
+      .ok (packScalarZCDPFilter o d budget valid) := by
     simpa only [nonzero,ite_true] using
-      scalarFilterStart_builder o distance d decoded bits deltaBits budget cost slack valid checked mode
+      scalarFilterStart_builder o distance d decoded bits deltaBits budget cost slack valid mode
   have eq := Except.ok.inj (built.symm.trans builtStart)
   subst p
-  exact ⟨scalarZCDPFilterStart_inputSpace o d budget checked,
-    (scalarZCDPFilterStart_observationSound budget valid builtin checked).protocolMap_reports _ catalogue⟩
+  let space := scalarZCDPFilterStart_inputSpace o d budget checked
+  refine ⟨space,?_⟩
+  exact (scalarZCDPFilterStart_observationSound budget valid builtin checked).protocolMap_reports space catalogue
 
 private theorem scalarZCDPFilterStart_map (o : PackedOdometer) (d e : Metric.Distance o.input.kind.M)
     (budget : Rat × Rat) (checked) :
