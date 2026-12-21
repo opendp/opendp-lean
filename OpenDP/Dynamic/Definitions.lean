@@ -111,37 +111,75 @@ structure MeasurementRefines [Domain D] [Metric M] [MetricSpace D M]
 abbrev SpaceKey.MeasurementRefines (k : SpaceKey) (r : k.Meas A) (m : k.SamplerMeas A) :=
   OpenDP.Dynamic.MeasurementRefines r m
 
-/-- `certified` is the one-shot sampler contract: `sound` recovers the
-    typed map, normalization, and pathwise sampler refinement. It is not
-    a runtime trust flag or a characterization of private interactions.
-    Neither foreign callbacks nor returned handles have a one-shot sampler
-    certificate by assertion. Interactive constructor evidence is indexed by
-    the actual map and observation, not an arbitrary stored proposition. -/
+/-- A packed one-shot contract is about the exact executable program.
+    A handle-producing program does not carry a one-shot obligation. -/
+inductive PackedObservation (k : SpaceKey) (r : k.Meas Value) where
+  | oneShot (premise : NativeSession.Guard → Prop) (valid : ∀ g, premise g → Contextual.Sound g r)
+      (cert : Prop) (sound : cert → k.Builtin ∧ ∃ m : k.SamplerMeas Value, k.MeasurementRefines r m)
+  | uncheckedInteractive
+
 structure PackedMeasurement where
   private mk ::
   input : SpaceKey
-  measurement : input.LiveMeasurement Value
-  interactive : Bool
-  certified : Prop
-  sound : certified → input.Builtin ∧ interactive = false ∧
-    ∃ m : input.SamplerMeas Value, input.MeasurementRefines measurement.toProgram m
-  private noninteractive : ∀ g, measurement.assumptions g → interactive = false
+  value : input.Meas Value
+  observation : PackedObservation input value
 
-/-- Projection used to state pathwise replay and execution equations. -/
-abbrev PackedMeasurement.value (p : PackedMeasurement) : p.input.Meas Value := p.measurement.toProgram
+abbrev PackedMeasurement.interactive (p : PackedMeasurement) : Bool :=
+  match p.observation with
+  | .oneShot .. => false
+  | .uncheckedInteractive => true
+
+abbrev PackedMeasurement.certified (p : PackedMeasurement) : Prop :=
+  match p.observation with
+  | .oneShot _ _ cert _ => cert
+  | .uncheckedInteractive => False
 
 abbrev PackedMeasurement.assumptions (p : PackedMeasurement) (g : NativeSession.Guard) : Prop :=
-  p.measurement.assumptions g
+  match p.observation with
+  | .oneShot premise .. => premise g
+  | .uncheckedInteractive => False
+
+theorem PackedMeasurement.sound (p : PackedMeasurement) (h : p.certified) :
+    p.input.Builtin ∧ p.interactive = false ∧ ∃ m : p.input.SamplerMeas Value,
+      p.input.MeasurementRefines p.value m := by
+  rcases p with ⟨k,r,obs⟩
+  cases obs with
+  | oneShot premise valid cert sound => exact ⟨(sound h).1,rfl,(sound h).2⟩
+  | uncheckedInteractive => exact h.elim
 
 theorem PackedMeasurement.valid (p : PackedMeasurement) (g : NativeSession.Guard)
-    (h : p.assumptions g) : p.interactive = false ∧ Contextual.Sound g p.value :=
-  ⟨p.noninteractive g h, p.measurement.checked g h⟩
+    (h : p.assumptions g) : p.interactive = false ∧ Contextual.Sound g p.value := by
+  rcases p with ⟨k,r,obs⟩
+  cases obs with
+  | oneShot premise valid cert sound => exact ⟨rfl,valid g h⟩
+  | uncheckedInteractive => exact h.elim
+
+private abbrev PackedMeasurement.ofLive (k : SpaceKey) (m : k.LiveMeasurement Value) (cert : Prop)
+    (sound : cert → k.Builtin ∧ ∃ s : k.SamplerMeas Value, k.MeasurementRefines m.toProgram s) : PackedMeasurement :=
+  ⟨k,m.toProgram,.oneShot m.assumptions m.checked cert sound⟩
+
+private abbrev PackedMeasurement.ofInteractive (k : SpaceKey) (r : k.Meas Value) : PackedMeasurement :=
+  ⟨k,r,.uncheckedInteractive⟩
 
 private abbrev PackedMeasurement.ofProgram (k : SpaceKey) (r : k.Meas Value) (interactive : Bool)
     (cert : Prop) (sound : cert → k.Builtin ∧ interactive = false ∧
       ∃ m : k.SamplerMeas Value, k.MeasurementRefines r m)
     (premise : NativeSession.Guard → Prop)
     (valid : ∀ g, premise g → interactive = false ∧ Contextual.Sound g r) : PackedMeasurement :=
-  ⟨k, ⟨r, premise, fun g h => (valid g h).2⟩, interactive, cert, sound, fun g h => (valid g h).1⟩
+  ⟨k,r,if interactive then .uncheckedInteractive else
+    .oneShot premise (fun g h => (valid g h).2) cert (fun h => ⟨(sound h).1,(sound h).2.2⟩)⟩
+
+@[simp] private theorem PackedMeasurement.ofProgram_certified (k : SpaceKey) (r : k.Meas Value) (i cert sound premise valid) :
+    (ofProgram k r i cert sound premise valid).certified ↔ cert := by
+  cases i
+  · rfl
+  · exact ⟨False.elim,fun h => Bool.noConfusion (sound h).2.1⟩
+
+@[simp] private theorem PackedMeasurement.ofProgram_assumptions (k : SpaceKey) (r : k.Meas Value)
+    (i cert sound premise valid g) : (ofProgram k r i cert sound premise valid).assumptions g ↔ premise g := by
+  cases i
+  · rfl
+  · exact ⟨False.elim,fun h => Bool.noConfusion (valid g h).1⟩
+
 
 end OpenDP.Dynamic

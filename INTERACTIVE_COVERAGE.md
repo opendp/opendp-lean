@@ -71,6 +71,12 @@ native token identity or correctness of Python registry lookup.
 
 ## Packed-type acceptance criterion
 
+`PackedObservation` now separates the one-shot contract from
+`uncheckedInteractive`. Both use the same executable program field; the
+interactive case no longer stores an impossible one-shot obligation.
+The one-shot `assumptions` and `certified` queries are inapplicable to that
+case, not statements about the privacy of the interaction.
+
 The missing barrier is at construction, not at theorem lookup. A checked
 native interactive case should carry erased evidence indexed by the *same*
 initializer, map, and installed transition used to run it. Its constructor
@@ -79,9 +85,9 @@ must require that evidence; adding an optional certificate or a generic
 `LiveMeasurement` contract. A foreign queryable must remain explicitly
 unchecked, with no fallback that a native budget builder can silently use.
 
-Preprocessing, pair, and flat composition currently propagate the Boolean
-interactive flag. A direct cut must account for those paths too: either
-transport a typed observation with the existing executor or expose that the
-result is outside the checked interface. A startup-only certificate for the
+Preprocessing, pair, and flat composition currently classify an interactive
+result as `uncheckedInteractive`. A checked interface must account for those
+paths too: either transport a typed observation with the existing executor
+or expose that the result is outside the checked interface. A startup-only certificate for the
 six leaf builders would not make these combinators checked. Native entry,
 source, and frame premises remain separate from the packed policy witness.

@@ -784,16 +784,16 @@ private theorem contextual_rekey {k l : SpaceKey} (h : k = l) {r : k.Meas A}
 
 private abbrev PackedMeasurement.rekeyLive (p : PackedMeasurement) {k : SpaceKey} (h : p.input = k) :
     k.LiveMeasurement Value :=
-  ⟨h ▸ p.value, p.assumptions, fun g hp => contextual_rekey h (p.measurement.checked g hp)⟩
+  ⟨h ▸ p.value, p.assumptions, fun g hp => contextual_rekey h (p.valid g hp).2⟩
 
 /-- Direct packing is reserved for external contracts and protocol execution
     (which must not be certified by a one-shot sampler witness). -/
 private abbrev PackedMeasurement.withoutSamplerCertificate (k : SpaceKey)
     (value : k.Meas Value) (interactive : Bool) : PackedMeasurement :=
   if interactive then
-    .ofProgram k value true False False.elim (fun _ => False) (fun _ => False.elim)
+    .ofInteractive k value
   else
-    ⟨k, Contextual.ofCallback value, false, False, False.elim, fun _ _ => rfl⟩
+    .ofLive k (Contextual.ofCallback value) False False.elim
 
 /-- Pack the resulting program once. The live proof is independent of any
     finite-tape witness; the replay proof separately transforms a child witness. -/
@@ -802,9 +802,9 @@ private def packDerivedMeasurement (k : SpaceKey) {old : k.Meas Value} {cert : P
     (preserves : ∀ m, k.MeasurementRefines old m → ∃ t, k.MeasurementRefines r t)
     (premise : NativeSession.Guard → Prop)
     (valid : ∀ g, premise g → Contextual.Sound g r) : PackedMeasurement :=
-  .ofProgram k r false cert (fun hp => by
+  .ofLive k ⟨r,premise,valid⟩ cert (fun hp => by
     obtain ⟨hk,m,hm⟩ := sound hp
-    exact ⟨hk,rfl,preserves m hm⟩) premise (fun g h => ⟨rfl,valid g h⟩)
+    exact ⟨hk,preserves m hm⟩)
 
 private abbrev PackedMeasurement.derive (p : PackedMeasurement) (r : p.input.Meas Value)
     (preserves : ∀ m, p.input.MeasurementRefines p.value m →
@@ -818,9 +818,9 @@ private abbrev PackedMeasurement.derive (p : PackedMeasurement) (r : p.input.Mea
     is not a precondition of this construction proof. -/
 @[no_expose] def PackedMeasurement.ofVerifiedSampler (k : SpaceKey) (r : k.Meas Value)
     (refines : ∃ m : k.SamplerMeas Value, k.MeasurementRefines r m) : PackedMeasurement :=
-  .ofProgram k r false k.Builtin (fun hk => ⟨hk,rfl,refines⟩) (fun _ => True) (fun g _ => by
-    obtain ⟨_, hr⟩ := refines
-    exact ⟨rfl, hr.contextual g⟩)
+  .ofLive k ⟨r,fun _ => True,fun g _ => by
+    obtain ⟨_,hr⟩ := refines
+    exact hr.contextual g⟩ k.Builtin (fun hk => ⟨hk,refines⟩)
 
 /-- Lower a verified leaf once. All subsequent composition uses the same
     executable computation type as a trusted foreign leaf. -/
@@ -864,10 +864,11 @@ theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
     let f : p.input.Trans q.input := h ▸ p.value
     match hc : q.input.checkDescriptors f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric with
     | .error e => .error e
-    | .ok () => .ok ⟨p.input, Contextual.preprocess f q.measurement
+    | .ok () =>
+      let m := Contextual.preprocess f (q.rekeyLive rfl)
         (q.input.DescriptorAgreement f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric)
-        (checkDescriptors_eq hc),
-        q.interactive, p.certified ∧ q.certified, (by
+        (checkDescriptors_eq hc)
+      .ok (.ofProgram p.input m.toProgram q.interactive (p.certified ∧ q.certified) (by
         intro ⟨hp,hq⟩
         obtain ⟨hi,_,t,pt,ht⟩ := p.sound hp
         obtain ⟨hk,hni,u,hu⟩ := q.sound hq
@@ -885,8 +886,8 @@ theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
           exact hu.map _
         · intro x
           change Release.Refines (q.value.eval ((h ▸ t).eval x)) (u.eval ((h ▸ t).eval x))
-          exact hu.eval _),
-        (fun g ⟨_,hq,_⟩ => (q.valid g hq).1)⟩
+          exact hu.eval _)
+        m.assumptions (fun g hp => ⟨(q.valid g hp.2.1).1,m.checked g hp⟩))
   else .error (p.output.mismatch q.input)
 
 @[no_expose] def PackedMeasurement.pair (p q : PackedMeasurement) : Except Error PackedMeasurement :=
@@ -894,11 +895,12 @@ theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
     let f : q.input.Meas Value := h ▸ p.value
     match hc : q.input.checkDescriptors f.inputDomain q.value.inputDomain f.inputMetric q.value.inputMetric with
     | .error e => .error e
-    | .ok () => .ok ⟨q.input, Contextual.postprocess
-        (Contextual.pair (p.rekeyLive h) q.measurement
+    | .ok () =>
+      let m := Contextual.postprocess
+        (Contextual.pair (p.rekeyLive h) (q.rekeyLive rfl)
           (q.input.DescriptorAgreement f.inputDomain q.value.inputDomain f.inputMetric q.value.inputMetric)
-          (checkDescriptors_eq hc)) (fun (a,b) => a.pair b),
-        p.interactive || q.interactive, p.certified ∧ q.certified, (by
+          (checkDescriptors_eq hc)) (fun (a,b) => a.pair b)
+      .ok (.ofProgram q.input m.toProgram (p.interactive || q.interactive) (p.certified ∧ q.certified) (by
         intro ⟨hp,hq⟩
         obtain ⟨_,hnp,t,ht⟩ := p.sound hp
         obtain ⟨hk,hnq,u,hu⟩ := q.sound hq
@@ -912,8 +914,8 @@ theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
           change (do let a ← f.map d; let b ← q.value.map d; pure (a.product b)) = _
           rw [ht'.map d,hu.map d]; rfl
         · intro x
-          exact (ht'.eval x).bind (fun a => (hu.eval x).bind (fun b => Release.Refines.pure (a,b)))),
-        (fun g ⟨hp,hq,_⟩ => by simp [(p.valid g hp).1,(q.valid g hq).1])⟩
+          exact (ht'.eval x).bind (fun a => (hu.eval x).bind (fun b => Release.Refines.pure (a,b))))
+        m.assumptions (fun g hs => ⟨by simp [(p.valid g hs.1).1,(q.valid g hs.2.1).1],m.checked g hs⟩))
   else .error (p.input.mismatch q.input)
 
 theorem Packed.thenMeasurement_certified (p : Packed) (q r : PackedMeasurement)
@@ -922,7 +924,7 @@ theorem Packed.thenMeasurement_certified (p : Packed) (q r : PackedMeasurement)
   split at hr <;> try contradiction
   dsimp only at hr
   split at hr <;> cases hr
-  rfl
+  exact PackedMeasurement.ofProgram_certified ..
 
 theorem PackedMeasurement.pair_certified (p q r : PackedMeasurement) (hr : p.pair q = .ok r) :
     r.certified ↔ p.certified ∧ q.certified := by
@@ -930,7 +932,7 @@ theorem PackedMeasurement.pair_certified (p q r : PackedMeasurement) (hr : p.pai
   split at hr <;> try contradiction
   dsimp only at hr
   split at hr <;> cases hr
-  rfl
+  exact PackedMeasurement.ofProgram_certified ..
 
 theorem Packed.thenMeasurement_assumptions (p : Packed) (q r : PackedMeasurement)
     (hr : p.thenMeasurement q = .ok r) (hk : q.input.Builtin) (g : NativeSession.Guard) :
@@ -940,6 +942,7 @@ theorem Packed.thenMeasurement_assumptions (p : Packed) (q r : PackedMeasurement
   rename_i h
   dsimp only at hr
   split at hr <;> cases hr
+  rw [PackedMeasurement.ofProgram_assumptions]
   have ht := transform_assumptions_rekey h p.value
   exact ⟨fun ⟨hp,hq,_⟩ => ⟨Eq.mp ht hp,hq⟩,
     fun ⟨hp,hq⟩ => ⟨Eq.mpr ht hp,hq,SpaceKey.DescriptorAgreement.ofBuiltin hk⟩⟩
@@ -951,6 +954,7 @@ theorem PackedMeasurement.pair_assumptions (p q r : PackedMeasurement)
   split at hr <;> try contradiction
   dsimp only at hr
   split at hr <;> cases hr
+  rw [PackedMeasurement.ofProgram_assumptions]
   exact ⟨fun ⟨hp,hq,_⟩ => ⟨hp,hq⟩,
     fun ⟨hp,hq⟩ => ⟨hp,hq,SpaceKey.DescriptorAgreement.ofBuiltin hk⟩⟩
 
@@ -1189,7 +1193,7 @@ theorem PackedMeasurement.compose_certified (ps : List PackedMeasurement) (r : P
     split at hr <;> try contradiction
     split at hr <;> try contradiction
     split at hr <;> cases hr
-    rfl
+    exact PackedMeasurement.ofProgram_certified ..
 
 theorem PackedMeasurement.compose_assumptions (ps : List PackedMeasurement) (r : PackedMeasurement)
     (hr : PackedMeasurement.compose ps = .ok r) (hk : r.input.Builtin) (g : NativeSession.Guard) :
@@ -1202,6 +1206,7 @@ theorem PackedMeasurement.compose_assumptions (ps : List PackedMeasurement) (r :
     split at hr <;> try contradiction
     split at hr <;> try contradiction
     split at hr <;> cases hr
+    rw [PackedMeasurement.ofProgram_assumptions]
     exact ⟨And.left, fun hp => ⟨hp, fun _ _ => SpaceKey.DescriptorAgreement.ofBuiltin hk⟩⟩
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Except Error Value := do
@@ -1220,7 +1225,7 @@ def PackedMeasurement.onSpace (p : PackedMeasurement) (s : PackedSpace) (space :
 theorem PackedMeasurement.inputSpace_eq (p : PackedMeasurement) (s : PackedSpace) (key : p.input = s.kind)
     (domain : (key ▸ p.value : s.kind.Meas Value).inputDomain = s.domain)
     (metric : (key ▸ p.value : s.kind.Meas Value).inputMetric = s.metric) : p.inputSpace = s := by
-  rcases p with ⟨k,m,_,_,_,_⟩
+  rcases p with ⟨k,m,_⟩
   rcases s with ⟨l,d,m',_⟩
   change k = l at key
   cases key
@@ -1741,7 +1746,7 @@ theorem packMeasurement_invoke (k : SpaceKey) (out : Code)
 private def packQueryable (s : PackedSpace)
     (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
     (spawn : (x : Domain.Carrier s.kind.D) → Domain.member s.domain x → EIO Error PackedQueryable) : PackedMeasurement :=
-  .ofProgram s.kind {
+  .ofInteractive s.kind {
     inputDomain := s.domain, inputMetric := s.metric, inputCompatible := s.compatible,
     map := fun d => match privacy d with
       | some g => .ok g
@@ -1751,7 +1756,7 @@ private def packQueryable (s : PackedSpace)
         let q ← spawn x (s.kind.accepts_sound s.domain x hx)
         return (.queryable q,cursor)
       else throw .domainMismatch
-    } true False False.elim (fun _ => False) (fun _ => False.elim)
+    }
 
 private theorem packQueryable_eval (s : PackedSpace) (privacy)
     (spawn : (x : Domain.Carrier s.kind.D) → Domain.member s.domain x → EIO Error PackedQueryable)
@@ -2991,8 +2996,7 @@ theorem HostPostprocessContract.pure (g : NativeSession.Guard) (finish : Value �
 
 private def PackedMeasurement.withHostPostprocess (p : PackedMeasurement) (f : ForeignIOCallback) :
     PackedMeasurement :=
-  ⟨p.input, Contextual.postprocessWith p.measurement (hostPostprocessStep f),
-    false, False, False.elim, fun _ _ => rfl⟩
+  .ofLive p.input (Contextual.postprocessWith (p.rekeyLive rfl) (hostPostprocessStep f)) False False.elim
 
 /-- Materialize deterministic host postprocessing inside the release
     effect. Higher-order mechanisms must see the postprocessed value on
@@ -3406,41 +3410,45 @@ private def PackedMeasurement.poisson (p : PackedMeasurement) (rate : Rat) :
     Except Error {r : PackedMeasurement // (r.certified ↔ p.certified) ∧
       ∀ g, r.assumptions g ↔ p.assumptions g} :=
   match p with
-  | ⟨⟨.natList,.symmetric⟩,m,_,_,sound,_⟩ =>
-    match he : poissonRuntime m.toProgram m.inputDomain.size id id rate with
+  | ⟨⟨.natList,.symmetric⟩,m,obs⟩ =>
+    let p : PackedMeasurement := ⟨⟨.natList,.symmetric⟩,m,obs⟩
+    match he : poissonRuntime m m.inputDomain.size id id rate with
     | .error e => throw e
     | .ok r =>
-      let out := packDerivedMeasurement ⟨.natList,.symmetric⟩ (fun h => ⟨(sound h).1,(sound h).2.2⟩) r
+      let out := p.derive r
         (fun t ht => poissonRuntime_certifies ht (·.size) id id rate he (fun hs hr hz =>
           ⟨_,makePoissonExact_toProgram t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩))
-        m.assumptions (fun g h => poissonRuntime_sound PoissonPopulation.vector he (m.checked g h))
+        (fun g h => poissonRuntime_sound PoissonPopulation.vector he (p.valid g h).2)
       return ⟨out,Iff.rfl,fun _ => Iff.rfl⟩
-  | ⟨⟨.intList,.symmetric⟩,m,_,_,sound,_⟩ =>
-    match he : poissonRuntime m.toProgram m.inputDomain.size id id rate with
+  | ⟨⟨.intList,.symmetric⟩,m,obs⟩ =>
+    let p : PackedMeasurement := ⟨⟨.intList,.symmetric⟩,m,obs⟩
+    match he : poissonRuntime m m.inputDomain.size id id rate with
     | .error e => throw e
     | .ok r =>
-      let out := packDerivedMeasurement ⟨.intList,.symmetric⟩ (fun h => ⟨(sound h).1,(sound h).2.2⟩) r
+      let out := p.derive r
         (fun t ht => poissonRuntime_certifies ht (·.size) id id rate he (fun hs hr hz =>
           ⟨_,makePoissonExact_toProgram t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩))
-        m.assumptions (fun g h => poissonRuntime_sound PoissonPopulation.vector he (m.checked g h))
+        (fun g h => poissonRuntime_sound PoissonPopulation.vector he (p.valid g h).2)
       return ⟨out,Iff.rfl,fun _ => Iff.rfl⟩
-  | ⟨⟨.f32List,.symmetric⟩,m,_,_,sound,_⟩ =>
-    match he : poissonRuntime m.toProgram m.inputDomain.size id id rate with
+  | ⟨⟨.f32List,.symmetric⟩,m,obs⟩ =>
+    let p : PackedMeasurement := ⟨⟨.f32List,.symmetric⟩,m,obs⟩
+    match he : poissonRuntime m m.inputDomain.size id id rate with
     | .error e => throw e
     | .ok r =>
-      let out := packDerivedMeasurement ⟨.f32List,.symmetric⟩ (fun h => ⟨(sound h).1,(sound h).2.2⟩) r
+      let out := p.derive r
         (fun t ht => poissonRuntime_certifies ht (·.size) id id rate he (fun hs hr hz =>
           ⟨_,makePoissonExact_toProgram t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩))
-        m.assumptions (fun g h => poissonRuntime_sound PoissonPopulation.vector he (m.checked g h))
+        (fun g h => poissonRuntime_sound PoissonPopulation.vector he (p.valid g h).2)
       return ⟨out,Iff.rfl,fun _ => Iff.rfl⟩
-  | ⟨⟨.f64Array,.symmetric⟩,m,_,_,sound,_⟩ =>
-    match he : poissonRuntime m.toProgram m.inputDomain.size (fun xs => xs.data.toList) packFloatPopulation rate with
+  | ⟨⟨.f64Array,.symmetric⟩,m,obs⟩ =>
+    let p : PackedMeasurement := ⟨⟨.f64Array,.symmetric⟩,m,obs⟩
+    match he : poissonRuntime m m.inputDomain.size (fun xs => xs.data.toList) packFloatPopulation rate with
     | .error e => throw e
     | .ok r =>
-      let out := packDerivedMeasurement ⟨.f64Array,.symmetric⟩ (fun h => ⟨(sound h).1,(sound h).2.2⟩) r
+      let out := p.derive r
         (fun t ht => poissonRuntime_certifies ht (·.size) (fun xs => xs.data.toList) packFloatPopulation rate he
           (fun hs hr hz => ⟨_,makePoissonFloatArrayExact_toProgram t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩))
-        m.assumptions (fun g h => poissonRuntime_sound PoissonPopulation.floatArray he (m.checked g h))
+        (fun g h => poissonRuntime_sound PoissonPopulation.floatArray he (p.valid g h).2)
       return ⟨out,Iff.rfl,fun _ => Iff.rfl⟩
   | _ => throw .type
 

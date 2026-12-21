@@ -111,6 +111,13 @@ private def laplace : k.SamplerMeas Int :=
   makeDiscreteLaplace s.domain s.metric 1 1 (by decide) (by decide)
 private def p : PackedMeasurement := packMeasurement k .int laplace
 
+-- A handle-producing packed value has no stored one-shot contract.
+example : (packFixedDP s (1 : Nat) []).observation = .uncheckedInteractive := rfl
+
+-- Carrying the handle through a pair neither rejects it nor manufactures
+-- a one-shot certificate for the result.
+example : ((p.pair (packFixedDP s (1 : Nat) [])).toOption.map (·.interactive)) = some true := rfl
+
 -- A noninjective terminal render uses the actual ABI callback and map.
 -- It yields another certified observation, without asserting that an
 -- arbitrary effectful callback preserves an entropy session.

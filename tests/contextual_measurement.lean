@@ -85,13 +85,13 @@ example (r : PackedMeasurement) (h : (identityAt 1).thenMeasurement (host (space
   rw [(identityAt 1).thenMeasurement_assumptions _ r h (show (host (space 1)).input.Builtin from hk)]
   exact ⟨And.right, fun hq => ⟨trivial, hq⟩⟩
 
-example (r : PackedMeasurement) (h : native.pair native = .ok r) : r.measurement.IsSound g := by
+example (r : PackedMeasurement) (h : native.pair native = .ok r) : Contextual.Sound g r.value := by
   have hn := packMeasurement_assumptions k .nat constant g
-  exact r.measurement.checked g
-    ((native.pair_assumptions native r h (show native.input.Builtin from hk) g).2 ⟨hn, hn⟩)
+  exact (r.valid g
+    ((native.pair_assumptions native r h (show native.input.Builtin from hk) g).2 ⟨hn, hn⟩)).2
 
-example (h : (host (space 1)).measurement.assumptions g) :
-    Contextual.Sound g (host (space 1)).value := (host (space 1)).measurement.checked g h
+example (h : (host (space 1)).assumptions g) :
+    Contextual.Sound g (host (space 1)).value := ((host (space 1)).valid g h).2
 
 example (r : PackedMeasurement) (h : PackedMeasurement.compose [native, host (space 1), native] = .ok r)
     (hr : r.input.Builtin) : r.assumptions g ↔ Contextual.CallbackContract g (host (space 1)).value := by

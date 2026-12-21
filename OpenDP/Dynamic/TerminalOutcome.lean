@@ -94,9 +94,7 @@ theorem encodeOutcome_injective : Function.Injective encodeOutcome := by
     and is inherited unchanged from the typed measurement. -/
 @[no_expose] def packOutcomeMeasurement (k : SpaceKey) (m : k.LiveMeasurement (Except Error Value)) :
     PackedMeasurement :=
-  let encoded := Contextual.postprocess m encodeOutcome
-  .ofProgram k encoded.toProgram false False False.elim encoded.assumptions
-    (fun g h => ⟨rfl,encoded.checked g h⟩)
+  .ofLive k (Contextual.postprocess m encodeOutcome) False False.elim
 
 theorem packOutcomeMeasurement_inputSpace (k : SpaceKey) (m : k.LiveMeasurement (Except Error Value)) :
     (packOutcomeMeasurement k m).inputSpace = ⟨k,m.inputDomain,m.inputMetric,m.inputCompatible⟩ := by
@@ -112,11 +110,7 @@ theorem ffiMeasureMap_outcome (k : SpaceKey) (m : k.LiveMeasurement (Except Erro
     (v : Value) (raw : k.distance.denote) (decoded : v.readDistance k = .ok raw) (b : PrivacyGuarantee) :
     ffiMeasureMap (packOutcomeMeasurement k m) v = .ok (.mk .guarantee b) ↔
       m.map (cast k.distance_eq.symm raw) = .ok b := by
-  unfold packOutcomeMeasurement
-  exact ffiMeasureMap_ok (.ofProgram k (Contextual.postprocess m encodeOutcome).toProgram
-    false False False.elim (Contextual.postprocess m encodeOutcome).assumptions
-    (fun g h => ⟨rfl,(Contextual.postprocess m encodeOutcome).checked g h⟩))
-    v raw decoded b
+  exact ffiMeasureMap_ok (packOutcomeMeasurement k m) v raw decoded b
 
 /-- The map's outcome law gives the mass of every event in the actual
     exported tagged return after checked decoding. -/

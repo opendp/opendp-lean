@@ -95,6 +95,7 @@ open OpenDP.Dynamic in
 -- Packed computations are constructed only through the native boundary.
 #check_failure (fun (p : OpenDP.Dynamic.Packed) => {p with value := p.value})
 #check_failure (fun (p : OpenDP.Dynamic.PackedMeasurement) => {p with value := p.value})
+#check_failure (fun (p : OpenDP.Dynamic.PackedMeasurement) => {p with observation := .uncheckedInteractive})
 
 -- Finite maps have unique keys, regardless of input order.
 def counts : MapDomain (IntDomain Nat) (IntDomain Int) := ⟨{}, {}⟩

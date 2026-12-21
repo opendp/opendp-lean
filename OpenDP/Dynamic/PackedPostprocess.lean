@@ -109,7 +109,7 @@ theorem ffiMeasurementPostprocess_consume_sound {B : Type} (p r : PackedMeasurem
   unfold ffiMeasurementPostprocess at made
   cases hi : p.interactive <;> simp [hi,Bind.bind,Except.bind,throw,Pure.pure,Except.pure,Except.mapError] at made
   subst r
-  have sound := Contextual.postprocessWithSound (p.measurement.checked g parent) finish
+  have sound := Contextual.postprocessWithSound (p.valid g parent).2 finish
     (fun a => hostPostprocessStep f a >>= consume) (fun a => NativeSession.of_local (callback a))
   change Contextual.Sound g ({p.value with eval := fun x => (p.value.eval x >>= hostPostprocessStep f) >>= consume} :
     Contextual.EvalMeasurement p.input.D p.input.M B)
