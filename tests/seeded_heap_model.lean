@@ -238,6 +238,16 @@ private theorem transitionFrame (w : World) (cell : Nat) (f : Slot → Slot) (j 
   · simp only [setLock,setRef,Array.getElem?_setIfInBounds_ne apart.symm,and_self]
   · exact ⟨rfl,rfl⟩
 
+private theorem transitionTarget (w : World) (cell : Nat) (f : Slot → Slot) (s : Slot)
+    (present : w.refs[cell]? = some s) (unlocked : w.locks[cell]? = some false) :
+    (transition w cell f).refs[cell]? = some (f s) ∧
+      (transition w cell f).locks[cell]? = some false := by
+  simp only [transition,present,unlocked,setRef,setLock]
+  obtain ⟨refBound,_⟩ := Array.getElem?_eq_some_iff.mp present
+  obtain ⟨lockBound,_⟩ := Array.getElem?_eq_some_iff.mp unlocked
+  exact ⟨Array.getElem?_setIfInBounds_self_of_lt refBound,
+    Array.getElem?_setIfInBounds_self_of_lt (by simpa using lockBound)⟩
+
 private def admittedTurn (w : World) (cell : Nat) (ω : Entropy.Stream) : Option (ByteArray × World) := do
   if w.tokens cell = 0 then none else do
     let s ← w.refs[cell]?
@@ -257,7 +267,8 @@ private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream) 
      ∃ ticket, source.openSource reserved () start ∧
        source.read () (USize.ofNat (min 4096 1048576)) start bytes (advance start bytes.size) ∧
        byteView bytes = Entropy.slice ω 0 4096 ∧ u = finish (advance start bytes.size) cell ticket) ∧
-    u.tokens = w.tokens ∧ (∀ j s, j ≠ cell → idle () j s w → idle () j s u) := by
+    u.tokens = w.tokens ∧ (∀ j s, j ≠ cell → idle () j s w → idle () j s u) ∧
+      (∃ s, idle () cell s u ∧ s.busy = false) := by
   have tokens (w : World) (cell : Nat) (f : Slot → Slot) : (transition w cell f).tokens = w.tokens := by
     unfold transition
     split <;> rfl
@@ -278,24 +289,40 @@ private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream) 
           have stream : (reserve (seed w ω) cell).stream = ω := by
             unfold reserve transition
             split <;> rfl
-          refine ⟨⟨ticket,rfl,?_,?_,?_⟩,(tokens _ _ _).trans (tokens _ _ _),?_⟩
+          rename_i unlocked
+          have unlocked' : w.locks[cell]? = some false := Decidable.not_not.mp unlocked
+          have reserved := transitionTarget (seed w ω) cell
+            (fun s => (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).1) s h unlocked'
+          have final := transitionTarget (advance (opened (reserve (seed w ω) cell)) 4096) cell
+            (fun s => finishBudgetSlot s ticket) _ reserved.1 reserved.2
+          refine ⟨⟨ticket,rfl,?_,?_,?_⟩,(tokens _ _ _).trans (tokens _ _ _),?_,?_⟩
           · rw [readBytes_size]
             exact read4096 _ rfl
           · change (Compact.cursor _).view = _
             rw [Compact.view_cursor]
             exact congrArg (fun τ => Entropy.slice τ 0 4096) stream
           · rw [readBytes_size]
-          intro j slot apart ⟨oldRef,oldLock⟩
-          have finalFrame := transitionFrame (advance (opened (reserve (seed w ω) cell)) 4096)
-            cell (fun s => finishBudgetSlot s ticket) j apart
-          have reservedFrame := transitionFrame (seed w ω) cell
-            (fun s => (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).1) j apart
-          change view.value Slot ⟨j,rfl⟩ w = some slot at oldRef
-          rw [view_slot] at oldRef
-          constructor
-          · rw [view_slot]
-            exact finalFrame.1.trans (reservedFrame.1.trans oldRef)
-          · exact finalFrame.2.trans (reservedFrame.2.trans oldLock)
+          · intro j slot apart ⟨oldRef,oldLock⟩
+            have finalFrame := transitionFrame (advance (opened (reserve (seed w ω) cell)) 4096)
+              cell (fun s => finishBudgetSlot s ticket) j apart
+            have reservedFrame := transitionFrame (seed w ω) cell
+              (fun s => (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).1) j apart
+            change view.value Slot ⟨j,rfl⟩ w = some slot at oldRef
+            rw [view_slot] at oldRef
+            constructor
+            · rw [view_slot]
+              exact finalFrame.1.trans (reservedFrame.1.trans oldRef)
+            · exact finalFrame.2.trans (reservedFrame.2.trans oldLock)
+          · refine ⟨_,⟨by rw [view_slot]; exact final.1,final.2⟩,?_⟩
+            simp only [reserveBudgetSlot] at grant ⊢
+            split at grant
+            · cases grant
+            · unfold commitBudgetSlot at grant ⊢
+              split at grant <;> rename_i enabled
+              · have eq := Option.some.inj grant
+                subst ticket
+                simp [enabled,finishBudgetSlot]
+              · cases grant
 
 -- The first cell exists before the ordinary release; the second is
 -- allocated after it. Both tokens are issued in the returned world.
@@ -348,12 +375,86 @@ private theorem reachedPort {w : World} (reached : Reached w) :
     change w.tokens cell = 0 at empty
     simp [admittedTurn,empty]
   · intro cell ω bytes u h
-    obtain ⟨⟨_,_,_,observed,_⟩,counts,frame⟩ := admittedSource w u cell ω bytes h
+    obtain ⟨⟨_,_,_,observed,_⟩,counts,frame,_⟩ := admittedSource w u cell ω bytes h
     exact ⟨reached.submit h,observed,counts,frame⟩
+
+private theorem ownedIdle {w : World} (reached : Reached w) (j : Nat) (owned : 0 < w.tokens j) :
+    ∃ s, idle () j s w ∧ s.busy = false := by
+  induction reached with
+  | startup ω =>
+    change 0 < (if j < 2 then 1 else 0) at owned
+    obtain ⟨_,_,_,first,second,_,_⟩ := startupReturn ω
+    split at owned <;> rename_i bound
+    · have index : j = 0 ∨ j = 1 := by omega
+      obtain rfl | rfl := index
+      · exact ⟨initial,first,rfl⟩
+      · exact ⟨initial,second,rfl⟩
+    · omega
+  | @reference w u cell action reached step ih =>
+    have frame := referenceFrame action cell w u step
+    have before : 0 < w.tokens j := by
+      by_cases same : j = cell
+      · subst cell
+        by_cases empty : w.tokens j = 0
+        · simp [referenceTurn,empty] at step
+        · omega
+      · rwa [frame.2 j same] at owned
+    obtain ⟨s,live,free⟩ := ih before
+    exact ⟨s,frame.1 j s live,free⟩
+  | @submit w u cell ω bytes reached step ih =>
+    obtain ⟨_,counts,frame,target⟩ := admittedSource w u cell ω bytes step
+    by_cases same : j = cell
+    · exact same.symm ▸ target
+    · rw [counts] at owned
+      obtain ⟨s,live,free⟩ := ih owned
+      exact ⟨s,frame j s same live,free⟩
+
+-- A public read returns with the original world. Vacancy is checked before
+-- the heap can be read, even though the model never reclaims the cell.
+private def reportTurn (w : World) (cell : Nat) : Option Nat × World :=
+  (if w.tokens cell = 0 then none else w.refs[cell]?.bind BudgetSlot.ready,w)
+
+private theorem reportOwned {w : World} (reached : Reached w) (j : Nat) (owned : 0 < w.tokens j) :
+    ∃ s, idle () j s w ∧ reportTurn w j = (some s.budget,w) := by
+  obtain ⟨s,live,free⟩ := ownedIdle reached j owned
+  have present := live.1
+  change view.value Slot ⟨j,rfl⟩ w = some s at present
+  rw [view_slot] at present
+  exact ⟨s,live,by simp [reportTurn,show w.tokens j ≠ 0 by omega,present,BudgetSlot.ready,free]⟩
+
+/-- `none` is a refusal to execute a draw: it keeps the original world,
+    including its unopened source or unused suffix. -/
+private def submitTurn (w : World) (cell : Nat) (ω : Entropy.Stream) : Option ByteArray × World :=
+  match admittedTurn w cell ω with
+  | none => (none,w)
+  | some (bytes,u) => (some bytes,u)
+
+private theorem deniedOrVacant {w : World} (j : Nat)
+    (denied : w.tokens j = 0 ∨ (w.refs[j]?.map BudgetSlot.budget) = some 0) :
+    ∀ ω, submitTurn w j ω = (none,w) := by
+  intro ω
+  have refuse : admittedTurn w j ω = none := by
+    rcases denied with vacant | spent
+    · simp [admittedTurn,vacant]
+    · cases found : w.refs[j]? with
+      | none => simp [found] at spent
+      | some s =>
+        have budget : s.budget = 0 := by simpa [found] using spent
+        cases busy : s.busy <;>
+          simp [admittedTurn,found,reserveBudgetSlot,BudgetSlot.ready,busy,charge,budget]
+  simp [submitTurn,refuse]
 
 /-- info: '_private.tests.seeded_heap_model.0.reachedPort' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms reachedPort
+
+/-- info: '_private.tests.seeded_heap_model.0.reportOwned' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms reportOwned
+
+/-- info: '_private.tests.seeded_heap_model.0.deniedOrVacant' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms deniedOrVacant
 
 -- Drop the original token, submit through the survivor, then drop the
 -- last token. Also drop the other cell's token while its budget is
@@ -367,8 +468,9 @@ example (ω τ : Entropy.Stream) :
       let stale ← referenceTurn .release 1 dropped
       pure (survivor.tokens 0, used.refs[0]?.map BudgetSlot.budget,
         dropped.tokens 1, stale.refs[1]?.map BudgetSlot.budget,
-        (admittedTurn dropped 0 τ).isNone, (admittedTurn stale 1 τ).isNone)) =
-    some (1,some 0,1,some 1,true,true) := by
+        (admittedTurn dropped 0 τ).isNone, (admittedTurn stale 1 τ).isNone,
+        (reportTurn stale 1).1.isNone)) =
+    some (1,some 0,1,some 1,true,true,true) := by
   rfl
 
 -- Two different slots admit in sequence. The second call takes the first
@@ -395,7 +497,11 @@ private theorem adjacentReturns {w u v : World} {a b : ByteArray} {i j : Nat}
   let (ordinary,initialWorld) := startupTurn (fun _ => 7)
   let some (a,w) := admittedTurn initialWorld 0 (fun _ => 11)
     | throw (IO.userError "first seeded admission failed")
-  let some (b,u) := admittedTurn w 1 (fun _ => 42)
+  let (denied,afterDenial) := submitTurn w 0 (fun _ => 99)
+  unless denied.isNone && (reportTurn afterDenial 0).1 == some 0 &&
+      (reportTurn afterDenial 1).1 == some 1 do
+    throw (IO.userError "denial or between-call budget reports changed")
+  let some (b,u) := admittedTurn afterDenial 1 (fun _ => 42)
     | throw (IO.userError "second seeded admission failed")
   unless byteView ordinary == List.replicate 4096 7 &&
       byteView a == List.replicate 4096 11 && byteView b == List.replicate 4096 42 &&

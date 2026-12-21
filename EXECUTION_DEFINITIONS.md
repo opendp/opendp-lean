@@ -468,9 +468,12 @@ ordinary refill between the two allocations and returns those bytes. An
 admitted call returns bytes from the read after reservation and the world
 following finalization; a second call uses exactly that return world. The
 reached port preserves live cells during reference operations and preserves
-token counts across admitted calls. The fixture retains a token, drops the original,
-submits through the survivor using a fresh stream, then drops the last token
-without reclaiming the cell. It leaves the other slot and its token intact.
+token counts across admitted calls. Every owned cell is unlocked and ready
+between reached calls. A budget report reads that cell without changing the
+world; denial and vacancy return the entry world without opening a source.
+The fixture retains a token, submits through it after dropping the original,
+and then drops the last token without reclaiming the cell. The stale cell
+cannot be submitted to or reported on, even with unspent budget.
 This covers a two-cell model, not the complete mixed-roster contract.
 The native specializations still leave runtime correspondence and ABI handle
 ownership as deployment premises. Separately, the mixed-roster C ABI test
