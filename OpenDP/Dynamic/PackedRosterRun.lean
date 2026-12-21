@@ -288,31 +288,6 @@ theorem LiveRegistry.RosterCallPlan.discrete_ofFrameObservation {I H X Q A R : T
     rw [release] at call
     exact ⟨u,returned ω (finish n) (some a) u call world⟩
 
-theorem LiveRegistry.RosterCallPlan.discrete_frame {I H X Q A R : Type} {Slot : I → Type}
-    {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
-    {child : I → Protocol X Q A} {project : ∀ j, Slot j → (child j).State} {x : X} {q : Q}
-    (plan : cs.RosterCallPlan k i s b child project x q) (entry : cs[k]? = some ⟨i,⟨s,some b⟩⟩)
-    (grant : Option R) (finish : R → Slot i) (action : Release Value) (p : Compact.Sampler Value)
-    (refines : action.Refines p) (normalized : p.Normalized) (session : Entropy.Session)
-    (source : ∀ n, grant = some n → ∀ᵐ ω ∂Entropy.iid,
-      Entropy.Opens ω (session.before ω) (session.handle ω) (session.after ω) (session.atOffset ω))
-    (frame : SubmissionFrame (b.mutex.withFrame _ plan.read plan.write) (b.queryable.submit plan.request)
-      plan.before s grant finish action session) : Entropy.DiscreteObservation (fun ω z => ∃ u, plan.Returns ω z u) :=
-  plan.discrete_ofFrameObservation entry grant finish action session
-    (fun n hn => Entropy.runRelease_discrete refines normalized session (source n hn)) frame
-
-theorem LiveRegistry.RosterCallPlan.discrete_frameWithin {I H X Q A R : Type} {Slot : I → Type}
-    {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
-    {child : I → Protocol X Q A} {project : ∀ j, Slot j → (child j).State} {x : X} {q : Q}
-    (plan : cs.RosterCallPlan k i s b child project x q) (entry : cs[k]? = some ⟨i,⟨s,some b⟩⟩)
-    (grant : Option R) (finish : R → Slot i) (action : Release Value) (p : Compact.Sampler Value)
-    {cap : Nat} (follows : Entropy.FollowsWithin action p.logical cap) (normalized : p.Normalized)
-    (session : Entropy.Session) (source : ∀ n, grant = some n → session.OpensFor p.logical cap)
-    (frame : SubmissionFrame (b.mutex.withFrame _ plan.read plan.write) (b.queryable.submit plan.request)
-      plan.before s grant finish action session) : Entropy.DiscreteObservation (fun ω z => ∃ u, plan.Returns ω z u) :=
-  plan.discrete_ofFrameObservation entry grant finish action session
-    (fun n hn => Entropy.runRelease_discreteWithin follows normalized session (source n hn)) frame
-
 /-- A primitive budget experiment determines all proof-side evidence
     for its call: exact input closure, finalized-slot law, countable
     fibers and preservation of the idle/closure invariant. -/
@@ -341,7 +316,8 @@ noncomputable def LiveRegistry.RosterCallPlan.ofBudgetFrame
   let plan := built.val
   refine ⟨plan,built.property,rfl,rfl,rfl,?_,?_⟩
   · exact (plan.raw_eq xs entry aligned).2.trans law
-  · exact plan.discrete_frame entry grant finish action sampler refines norm e.entropy source frame
+  · exact plan.discrete_ofFrameObservation entry grant finish action e.entropy
+      (fun n hn => Entropy.runRelease_discrete refines norm e.entropy (source n hn)) frame
 
 noncomputable def LiveRegistry.RosterCallPlan.ofBudgetFrameWithin
     {I H X Q R : Type} {Slot : I → Type} {cs : LiveRegistry H Slot} {k : Nat} {i : I}
@@ -368,7 +344,8 @@ noncomputable def LiveRegistry.RosterCallPlan.ofBudgetFrameWithin
     cost project_finish budget_step good old new
   let plan := built.val
   exact ⟨plan,built.property,rfl,rfl,rfl,(plan.raw_eq xs entry aligned).2.trans law,
-    plan.discrete_frameWithin entry grant finish action sampler follows norm e.entropy source frame⟩
+    plan.discrete_ofFrameObservation entry grant finish action e.entropy
+      (fun n hn => Entropy.runRelease_discreteWithin follows norm e.entropy (source n hn)) frame⟩
 
 /-- A coupling that fixes the *entire* entry token cannot account for
     two different answers: the ABI call is a function of the complete

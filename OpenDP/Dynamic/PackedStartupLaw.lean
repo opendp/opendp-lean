@@ -1570,14 +1570,6 @@ theorem SerialChildRequest.startupRosterStep {I H X Q A : Type} {Slot : I → Ty
   q.startupRosterStep_owned x h ω offset hide state good (fun cs => (alloc cs).restrict fun _ h => h.1)
     (fun cs n w u cell _ => preserve cs n w u cell) certify
 
-/-- Effects of successful entropy I/O on the budget heap, independent
-    of the byte law and of a particular startup or reservation session. -/
-structure NativeEntropyHeap (Slot : I → Type) (view : NativeHeapView) : Prop where
-  openMutex : ∀ i (cell : Std.Mutex (Slot i)) s w h u, Entropy.openSource w = .ok h u →
-    view.atMutex cell false s w → view.atMutex cell false s u
-  readMutex : ∀ i (cell : Std.Mutex (Slot i)) s (h : IO.FS.Handle) req w bytes u,
-    h.read req w = .ok bytes u → view.atMutex cell false s w → view.atMutex cell false s u
-
 /-- Heap startup with a trace-dependent source prefix. Allocation must
     preserve the physical offset, even after an earlier leaf prefetched. -/
 structure LiveRegistry.HeapStartupWithin {I A : Type} (Slot : I → Type) (p : Sampling.Tape A) (cap : Nat) where

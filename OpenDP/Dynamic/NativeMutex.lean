@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Dynamic.StateDefinitions
+public import OpenDP.Samplers.Entropy
 import all Std.Sync.Mutex
 import all Init.Control.Except
 import all Init.Control.StateRef
@@ -224,15 +225,27 @@ def FramedChildAllocation.ofReference {H : Type} [DecidableEq H]
 
 /-- The observable part of the primitive heap. `none` denotes a reference
     or lock not present in the world. A lock value of `true` means held. -/
-structure NativeHeapView where
-  value : (S : Type) → IO.Ref S → Void IO.RealWorld → Option S
-  locked : Std.BaseMutex → Void IO.RealWorld → Option Bool
+structure HeapView (World : Type) (Ref : Type → Type) (Lock : Type) where
+  value : (S : Type) → Ref S → World → Option S
+  locked : Lock → World → Option Bool
+
+abbrev NativeHeapView := HeapView (Void IO.RealWorld) IO.Ref Std.BaseMutex
 
 /-- Observe the budget value together with the lock state of that exact
     native wrapper. This predicate does not export its private reference. -/
 @[no_expose] def NativeHeapView.atMutex (view : NativeHeapView) (cell : Std.Mutex S)
     (held : Bool) (s : S) (w : Void IO.RealWorld) : Prop :=
   view.value S (Std.Mutex.ref cell) w = some s ∧ view.locked cell.mutex w = some held
+
+/-- Successful source operations preserve observed idle cells on the same
+    world in which the source is opened and read. -/
+structure EntropyHeap (steps : Entropy.SourceSteps World Handle) {Slot Cell : I → Type}
+    (idle : ∀ i, Cell i → Slot i → World → Prop) : Prop where
+  openMutex : ∀ i cell s w h u, steps.openSource w h u → idle i cell s w → idle i cell s u
+  readMutex : ∀ i cell s h req w bytes u, steps.read h req w bytes u → idle i cell s w → idle i cell s u
+
+abbrev NativeEntropyHeap (Slot : I → Type) (view : NativeHeapView) :=
+  EntropyHeap Entropy.nativeSourceSteps (fun (i : I) (c : Std.Mutex (Slot i)) => view.atMutex c false)
 
 /-- Frames at the boundaries of complete serialized mutex calls. Unlike
     primitive-step frames, they do not observe a lock during the call. -/
@@ -250,36 +263,56 @@ structure NativeHeapScope where
   initial : {S : Type} → S → Prop
   writes : {S : Type} → S → S → Prop
 
-/-- Primitive observations limited to the selected heap. In particular,
-    a write needs an observed old value and an allowed successor. -/
-structure NativeHeapStepsWithin (view : NativeHeapView) (scope : NativeHeapScope) : Prop where
-  lock : ∀ l w u, view.locked l w = some false → l.lock w = .mk () u →
+/-- Successful primitive steps, retaining the input and output worlds. -/
+structure HeapSteps (World : Type) (Ref : Type → Type) (Lock : Type) where
+  lock : Lock → World → World → Prop
+  unlock : Lock → World → World → Prop
+  get : {S : Type} → Ref S → World → S → World → Prop
+  set : {S : Type} → Ref S → S → World → World → Prop
+  mkRef : {S : Type} → S → World → Ref S → World → Prop
+  mkLock : World → Lock → World → Prop
+
+def nativeHeapSteps : HeapSteps (Void IO.RealWorld) IO.Ref Std.BaseMutex where
+  lock l w u := l.lock w = .mk () u
+  unlock l w u := l.unlock w = .mk () u
+  get r w s u := (ST.Ref.get (m := BaseIO) r) w = .mk s u
+  set r t w u := (ST.Ref.set (m := BaseIO) r t) w = .mk () u
+  mkRef s w r u := IO.mkRef s w = .mk r u
+  mkLock w l u := Std.BaseMutex.new w = .mk l u
+
+/-- Primitive observations limited to the selected heap. A write needs an
+    observed old value and an allowed successor. -/
+structure HeapStepsWithin (step : HeapSteps World Ref Lock) (view : HeapView World Ref Lock)
+    (scope : NativeHeapScope) : Prop where
+  lock : ∀ l w u, view.locked l w = some false → step.lock l w u →
     view.locked l u = some true ∧
     (∀ k, k ≠ l → view.locked k u = view.locked k w) ∧
     (∀ S, scope.tracks S → ∀ r, view.value S r u = view.value S r w)
-  unlock : ∀ l w u, view.locked l w = some true → l.unlock w = .mk () u →
+  unlock : ∀ l w u, view.locked l w = some true → step.unlock l w u →
     view.locked l u = some false ∧
     (∀ k, k ≠ l → view.locked k u = view.locked k w) ∧
     (∀ S, scope.tracks S → ∀ r, view.value S r u = view.value S r w)
-  get : ∀ S, scope.tracks S → ∀ (r : IO.Ref S) w s u, (ST.Ref.get (m := BaseIO) r) w = .mk s u →
+  get : ∀ S, scope.tracks S → ∀ (r : Ref S) w s u, step.get r w s u →
     (∀ t, view.value S r w = some t → s = t) ∧
     (∀ T, scope.tracks T → ∀ q, view.value T q u = view.value T q w) ∧
     (∀ k, view.locked k u = view.locked k w)
-  set : ∀ S, scope.tracks S → ∀ (r : IO.Ref S) s t w u,
-    view.value S r w = some s → scope.writes s t → (ST.Ref.set (m := BaseIO) r t) w = .mk () u →
+  set : ∀ S, scope.tracks S → ∀ (r : Ref S) s t w u,
+    view.value S r w = some s → scope.writes s t → step.set r t w u →
     view.value S r u = some t ∧
-    (∀ T, scope.tracks T → ∀ (q : IO.Ref T), (⟨T,q⟩ : (A : Type) × IO.Ref A) ≠ ⟨S,r⟩ →
+    (∀ T, scope.tracks T → ∀ (q : Ref T), (⟨T,q⟩ : (A : Type) × Ref A) ≠ ⟨S,r⟩ →
       view.value T q u = view.value T q w) ∧
     (∀ k, view.locked k u = view.locked k w)
-  mkRef : ∀ S, scope.tracks S → ∀ (s : S), scope.initial s → ∀ r w u, IO.mkRef s w = .mk r u →
+  mkRef : ∀ S, scope.tracks S → ∀ (s : S), scope.initial s → ∀ r w u, step.mkRef s w r u →
     view.value S r w = none ∧ view.value S r u = some s ∧
-    (∀ T, scope.tracks T → ∀ (q : IO.Ref T), (⟨T,q⟩ : (A : Type) × IO.Ref A) ≠ ⟨S,r⟩ →
+    (∀ T, scope.tracks T → ∀ (q : Ref T), (⟨T,q⟩ : (A : Type) × Ref A) ≠ ⟨S,r⟩ →
       view.value T q u = view.value T q w) ∧
     (∀ k, view.locked k u = view.locked k w)
-  mkLock : ∀ l w u, Std.BaseMutex.new w = .mk l u →
+  mkLock : ∀ l w u, step.mkLock w l u →
     view.locked l w = none ∧ view.locked l u = some false ∧
     (∀ k, k ≠ l → view.locked k u = view.locked k w) ∧
     (∀ S, scope.tracks S → ∀ r, view.value S r u = view.value S r w)
+
+abbrev NativeHeapStepsWithin := HeapStepsWithin nativeHeapSteps
 
 /-- Allocation initializes its cell and preserves earlier tracked cells.
     Both native identities are fresh relative to those live cells. -/

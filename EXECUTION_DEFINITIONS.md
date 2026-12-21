@@ -461,8 +461,13 @@ neighbors, with actual open/read paths and the live heap and tokens.
 Its fields refer to the opaque Lean runtime primitives on `Void IO.RealWorld`.
 A joint native inhabitant therefore needs primitive correspondence for a
 single deployment, including seeded entry worlds and actual reference,
-mutex and file-handle steps. Pure compatibility of the reference state and
-cursor transitions establishes the corresponding reference execution only.
+mutex and file-handle steps. The [seeded heap model](tests/seeded_heap_model.lean)
+inhabits the shared primitive heap, entropy frame and finite open/read contracts
+with a single pure world. It allocates two live cells and checks a reservation,
+refill and finalizer with a fresh stream while preserving the other slot.
+The native specializations use the actual Lean primitives, so the pure witness
+leaves native primitive correspondence and ABI handle ownership as deployment
+premises.
 The fixture's four-byte Laplace trace and first-refill injectivity lemmas
 are sanity checks on that premise, not shared driver proofs. The executable
 reference run does not inhabit the native adapter, and neither the adapter

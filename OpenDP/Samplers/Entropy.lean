@@ -25,6 +25,15 @@ theorem slice_append (ω : Stream) (i m n : Nat) :
     slice ω i m ++ slice ω (i + m) n = slice ω i (m + n) := by
   simp only [slice, ← List.map_append, List.range'_append_1]
 
+/-- Successful source calls, with their exact input and output worlds. -/
+structure SourceSteps (World Handle : Type) where
+  openSource : World → Handle → World → Prop
+  read : Handle → USize → World → ByteArray → World → Prop
+
+def nativeSourceSteps : SourceSteps (Void IO.RealWorld) IO.FS.Handle where
+  openSource w h u := Entropy.openSource w = .ok h u
+  read h req w bytes u := h.read req w = .ok bytes u
+
 /-- Per-read execution contract. `atOffset` relates the external IO world
     to the number of bytes already fetched in this session. A positive read
     returns a nonempty, possibly short, consecutive slice and advances only
@@ -58,14 +67,19 @@ def ReadsWithin (h : IO.FS.Handle) (ω : Stream) (atOffset : Nat → Void IO.Rea
 /-- Exact successful primitive path for one native refill. A short read
     causes another request for the remaining bytes. In particular this
     does not require a one-byte probe when the driver requests a block. -/
-inductive RefillPath (h : IO.FS.Handle) : Nat → Void IO.RealWorld → List Sampling.Byte → Void IO.RealWorld → Prop
-  | done (w) : RefillPath h 0 w [] w
+inductive SourceSteps.RefillPath (steps : SourceSteps World Handle) (h : Handle) :
+    Nat → World → List Sampling.Byte → World → Prop
+  | done (w) : SourceSteps.RefillPath steps h 0 w [] w
   | read {n w u v} {bytes : ByteArray} {tail : List Sampling.Byte}
-      (call : h.read (USize.ofNat (min n 1048576)) w = .ok bytes u)
+      (call : steps.read h (USize.ofNat (min n 1048576)) w bytes u)
       (positive : 0 < bytes.size) (fits : bytes.size ≤ min n 1048576)
-      (next : RefillPath h (n - bytes.size) u tail v) :
-      RefillPath h n w
+      (next : SourceSteps.RefillPath steps h (n - bytes.size) u tail v) :
+      SourceSteps.RefillPath steps h n w
         ((⟨bytes, 0, Nat.zero_le _⟩ : Compact.Cursor).view ++ tail) v
+
+abbrev RefillPath := nativeSourceSteps.RefillPath
+
+abbrev RefillPath.read := @SourceSteps.RefillPath.read _ _ nativeSourceSteps
 
 /-- Successful paths only for the refill sizes this buffered driver can
     use. Intermediate worlds need not satisfy the source's offset predicate;
@@ -87,11 +101,21 @@ theorem refillsWithin_4096_iff {h ω offset limit} :
 /-- A finite, linear sequence of actual 4096-byte refills. Unlike
 `RefillsWithin`, it mentions only the worlds on the supplied path. Each
 refill may consist of several short primitive reads. -/
-inductive RefillChain4096 (h : IO.FS.Handle) (ω : Stream) :
-    Nat → Nat → Void IO.RealWorld → Prop
-  | done (k w) : RefillChain4096 h ω 0 k w
-  | next {n k w u} (read : RefillPath h 4096 w (slice ω k 4096) u)
-      (rest : RefillChain4096 h ω n (k+4096) u) : RefillChain4096 h ω (n+1) k w
+inductive SourceSteps.RefillChain4096 (steps : SourceSteps World Handle) (h : Handle) (ω : Stream) :
+    Nat → Nat → World → Prop
+  | done (k w) : SourceSteps.RefillChain4096 steps h ω 0 k w
+  | next {n k w u} (read : steps.RefillPath h 4096 w (slice ω k 4096) u)
+      (rest : SourceSteps.RefillChain4096 steps h ω n (k+4096) u) :
+      SourceSteps.RefillChain4096 steps h ω (n+1) k w
+
+abbrev RefillChain4096 := nativeSourceSteps.RefillChain4096
+
+/-- Open a source and supply the refills through the rounded trace length.
+    A startup operation can intervene between opening and the first read. -/
+def SourceSteps.OpenReadChain (steps : SourceSteps World Handle) (w : World) (ω : Stream)
+    (used : Nat) (beforeRead : World → World := id) : Prop :=
+  ∃ h after, steps.openSource w h after ∧
+    steps.RefillChain4096 h ω ((used + 4095) / 4096) 0 (beforeRead after)
 
 /-- A linear primitive schedule supplies an offset predicate without any
 assumption about worlds off that schedule or injectivity of world tokens. -/
