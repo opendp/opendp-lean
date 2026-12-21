@@ -6,6 +6,12 @@ ABI execution. All six budgeted ABI paths below attach a checked serial
 observation to the packed measurement. Generic interactive combinators do
 not transport that evidence.
 
+Packed certification of generic interactive combinators is out of scope for
+the serialized ABI contract. Callers needing a guarantee for a composed
+interaction use the scoped roster theorems below at the exact constructor,
+with the startup, routing and return premises for that experiment. Ordinary
+projected releases have their own contextual laws.
+
 ## Budgeted measurement constructors
 
 The names are Lean ABI entry points in `OpenDP/Dynamic/Core.lean`. The six
@@ -65,9 +71,9 @@ decoder for routed returns.
 | `ffiOdometerInvoke` | `ffiOdometerInvoke_allocated` / `ffiOdometerInvoke_stores` identify startup under actual allocation premises. | No standalone privacy map or StrongMixture for unrestricted future submissions; no full raw-error, ownership or nesting certificate from startup alone. |
 | `ffiNewUserQueryable` | Wraps a foreign transition in a host handle. | Callback correctness and all transcript/privacy coverage unproven. |
 | `ffiMakeExtrinsicQueryableMeasurement` | Wraps a foreign initializer and map. | Interactive startup, submit, errors, reports, ownership, nesting and StrongMixture unproven; callback opt-in is not proof. |
-| `ffiThenMeasurement` | Can carry an interactive output through preprocessing. There is a scoped roster preprocessing bridge (`Packed.thenMeasurement_worldBinaryRoster`). | No general interactive contract transported by the packed combinator. |
-| `ffiMeasurePair` | Scoped binary roster startup/turn refinement via `PackedMeasurement.binaryRoster_nativePrivacy` for certified children and the specified native return/frame premises. | Arbitrary handle combinations, raw errors, ownership, nesting and a general packed StrongMixture contract unproven. |
-| `ffiMeasureCompose` | Scoped flat roster startup/turn refinement via `PackedMeasurement.flatRoster_nativePrivacyWithin` under the supplied roster, native heap, source and return premises. | Same gaps as pair; not a proof for arbitrary schedules or mixed host handles. |
+| `ffiThenMeasurement` | `Packed.thenMeasurement_worldRoster` and `Packed.thenMeasurement_worldBinaryRoster` carry a scoped roster observation through verified deterministic preprocessing. | General interactive policy transport is out of scope. |
+| `ffiMeasurePair` | `PackedMeasurement.binaryRoster_nativePrivacy` covers scoped binary startup and turns under its native premises. `ffiMeasurePair_projected_sound` covers pure payload observations of ordinary releases given contextual payload laws for both operands. | Arbitrary handle combinations, raw errors, ownership, nesting and a general packed StrongMixture contract remain outside this scope. |
+| `ffiMeasureCompose` | `PackedMeasurement.flatRoster_nativePrivacyWithin` covers scoped flat startup and turns under its native premises. `ffiMeasureCompose_projected_sound` covers a pure elementwise payload observation in execution order, including repeated occurrences. | The roster guarantee is limited to the represented serialized schedule and its checked child contracts. |
 
 `ffiMeasureInvoke` and the eval/report/retain/release entry points execute
 existing objects rather than constructing a new protocol. Ordinary host

@@ -25,6 +25,19 @@ private def g : Guard := fun _ _ => True
 private def k : SpaceKey := ⟨.natList, .symmetric⟩
 private def kBool : SpaceKey := ⟨.bool, .discrete⟩
 
+private def hostSpace : PackedSpace := ⟨⟨.host, .host⟩,
+  ⟨(0, fun _ => 0), fun _ => true, fun x y => x.1 = y.1⟩,
+  ⟨(0, fun _ => 0), fun _ _ => some true, fun _ _ radius => radius.2 () = 0⟩,
+  trivial⟩
+
+-- Successful runtime comparison alone cannot weaken the selected relation.
+example : ¬ hostSpace.CoverageSound := by
+  intro sound
+  let zero : HostObject := (0, fun _ => 0)
+  let one : HostObject := (0, fun _ => 1)
+  have invalid := sound zero one rfl zero zero ⟨rfl,rfl⟩
+  exact (by decide : ¬ (1 : UInt64) = 0) invalid.2
+
 private def d (n : Nat) : VectorDomain (IntDomain Nat) := ⟨{}, some n⟩
 private def variableDomain : VectorDomain (IntDomain Nat) := ⟨{}, none⟩
 private def space (n : Nat) : PackedSpace := ⟨k, d n, .unit, trivial⟩
@@ -397,6 +410,14 @@ example (p rendered paired : PackedMeasurement) (f : ForeignIOCallback)
   intro a b
   cases a <;> cases b <;> rfl
 
+private def observeMockList : Value → List Value
+  | .list vs => vs.toList.map readMockPayload
+  | _ => []
+
+/-- info: 'OpenDP.Dynamic.ffiMeasureCompose_projected_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMeasureCompose_projected_sound
+
 -- Execute the actual packed pair. Its two renderers emit different tokens;
 -- the pure observation after both draws reads only the represented payload.
 -- This fixture does not establish Local for a real host token registry.
@@ -413,6 +434,12 @@ example (p rendered paired : PackedMeasurement) (f : ForeignIOCallback)
   unless (← issued.get) == [2,1] && !sameRawToken raw &&
       first.as .nat == some 17 && second.as .nat == some 17 do
     throw (IO.userError "paired fresh host tokens did not reach the same payload observation")
+
+  issued.set []
+  let composed ← fromExcept (ffiMeasureCompose #[rendered, native, rendered])
+  let raw ← fromExcept (← (ffiMeasureInvoke composed (.mk .natList [42])).toBaseIO)
+  unless (← issued.get) == [2,1] && (observeMockList raw).map (·.as .nat) == [some 17, some 0, some 17] do
+    throw (IO.userError "flat composition did not preserve the repeated payload observations")
 
 private def checkContextualSlot : IO Unit := do
   let calls ← IO.mkRef 0

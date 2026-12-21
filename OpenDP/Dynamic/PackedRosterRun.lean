@@ -263,19 +263,6 @@ theorem LiveRegistry.RosterCallPlan.discrete_ofReleasedObservation {I H X Q A : 
   · rintro ⟨a,⟨u,ok⟩,rfl⟩
     exact h a u ok
 
-theorem LiveRegistry.RosterCallPlan.discrete_released {I H X Q A : Type} {Slot : I → Type}
-    {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
-    {child : I → Protocol X Q A} {project : ∀ j, Slot j → (child j).State} {x : X} {q : Q}
-    (plan : cs.RosterCallPlan k i s b child project x q) (entry : cs[k]? = some ⟨i,⟨s,some b⟩⟩)
-    (finish : Slot i) (action : Release Value) (p : Compact.Sampler Value)
-    (refines : action.Refines p) (normalized : p.Normalized) (session : Entropy.Session)
-    (source : ∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (session.before ω) (session.handle ω) (session.after ω) (session.atOffset ω))
-    (wrapper : ∀ᵐ ω ∂Entropy.iid, ∀ a u, runRelease action (session.before ω) = .ok a u →
-      ∃ v, plan.Returns ω (finish,some a) v) :
-    Entropy.DiscreteObservation (fun ω z => ∃ u, plan.Returns ω z u) :=
-  plan.discrete_ofReleasedObservation entry finish action session
-    (Entropy.runRelease_discrete refines normalized session source) wrapper
-
 /-- Countable fibers are inherited from the same primitive experiment
     that proves the finalized-slot law. No ABI measurability premise is
     needed from a bounded constructor. -/
@@ -417,20 +404,6 @@ theorem LiveRegistry.RosterCallPlan.ready {I H X Q A : Type} {Slot : I → Type}
     LiveRegistry.RosterReady (cs.set k ⟨i,⟨t,some b⟩⟩) xs := by
   obtain ⟨_,_,_,u,_,_,atWorld,_⟩ := plan.supportedCall entry prior.1 t a support (fun _ => True) (by simp)
   exact ⟨prior.1.setSlot entry t,(cs.names_setSlot k i s t (some b) entry).symm ▸ prior.2.1,u,atWorld⟩
-
-/-- A supported call leaves the roster ready for the reference-based
-    backend again, with the same returned handles and reference names. -/
-theorem LiveRegistry.RosterCallPlan.refNamed_ready {I H X Q A : Type} {Slot : I → Type}
-    {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
-    {child : I → Protocol X Q A} {project : ∀ j, Slot j → (child j).State} {x : X} {q : Q}
-    (plan : cs.RosterCallPlan k i s b child project x q) {xs : List Value}
-    (entry : cs[k]? = some ⟨i,⟨s,some b⟩⟩) (prior : cs.RosterReady xs)
-    (name : (U : Type) → IO.Ref U → H)
-    (named : StartupRoster.LiveRegistrySlots (fun _ => LiveEntry.RefNamed name) cs)
-    (t : Slot i) (a : Option Value) (support : plan.raw (t,a) ≠ 0) :
-    LiveRegistry.RosterReady (cs.set k ⟨i,⟨t,some b⟩⟩) xs ∧
-      StartupRoster.LiveRegistrySlots (fun _ => LiveEntry.RefNamed name) (cs.set k ⟨i,⟨t,some b⟩⟩) :=
-  ⟨plan.ready entry prior t a support,cs.refNamed_setSlot name named entry⟩
 
 /-- Local semantics for an already allocated flat roster. A call plan
     receives the entire public history and raw registry (including the

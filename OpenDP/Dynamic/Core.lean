@@ -995,6 +995,13 @@ private def PackedMeasurement.rekey (k : SpaceKey) (p : PackedMeasurement) :
     Except Error (k.Meas Value) :=
   if h : p.input = k then .ok (h ▸ p.value) else .error (p.input.mismatch k)
 
+private theorem PackedMeasurement.rekey_ok {k : SpaceKey} {p : PackedMeasurement} {r : k.Meas Value}
+    (h : p.rekey k = .ok r) : ∃ key : p.input = k, r = key ▸ p.value := by
+  unfold PackedMeasurement.rekey at h
+  split at h
+  next key => exact ⟨key,(Except.ok.inj h).symm⟩
+  next => contradiction
+
 private theorem mapError_ok {r : Except E A} {a : A} {f : E → F}
     (h : r.mapError f = .ok a) : r = .ok a := by
   cases r with
@@ -1023,18 +1030,14 @@ private theorem PackedMeasurement.rekey_refines (k : SpaceKey) (p : PackedMeasur
     (hp : p.certified) {r : k.Meas Value} (hr : p.rekey k = .ok r) :
     ∃ t : k.SamplerMeas Value, k.MeasurementRefines r t := by
   obtain ⟨_,_,t,ht⟩ := p.sound hp
-  unfold PackedMeasurement.rekey at hr
-  split at hr
-  next h => cases h; cases hr; exact ⟨t,ht⟩
-  next => contradiction
+  obtain ⟨key,rfl⟩ := PackedMeasurement.rekey_ok hr
+  exact ⟨key ▸ t,ht.rekey key⟩
 
 private theorem PackedMeasurement.rekey_contextual (k : SpaceKey) (p : PackedMeasurement)
     {g : NativeSession.Guard} (hp : p.assumptions g) {r : k.Meas Value} (hr : p.rekey k = .ok r) :
     Contextual.Sound g r := by
-  unfold PackedMeasurement.rekey at hr
-  split at hr
-  next h => cases hr; exact contextual_rekey h (p.valid g hp).2
-  next => contradiction
+  obtain ⟨key,rfl⟩ := PackedMeasurement.rekey_ok hr
+  exact contextual_rekey key (p.valid g hp).2
 
 private theorem composeMaps (k : SpaceKey) (d : Metric.Distance k.M)
     (rs : List (k.Meas Value)) (ts : List (k.SamplerMeas Value))
@@ -1289,16 +1292,16 @@ theorem PackedMeasurement.compose_execution (p : PackedMeasurement) (ps : List P
     | nil => intro ms e; cases e; exact .nil
     | cons q qs ih =>
       intro ms e
-      simp only [List.mapM_cons, PackedMeasurement.rekey] at e
-      split at e
-      next key =>
+      simp only [List.mapM_cons] at e
+      cases head : q.rekey p.input with
+      | error err => simp [head,Bind.bind,Except.bind] at e
+      | ok m =>
         cases tail : qs.mapM (PackedMeasurement.rekey p.input) with
-        | error err => simp [tail,Bind.bind,Except.bind] at e
+        | error err => simp [head,tail,Bind.bind,Except.bind] at e
         | ok rest =>
-          simp [tail,Bind.bind,Except.bind,Pure.pure,Except.pure] at e
+          simp [head,tail,Bind.bind,Except.bind,Pure.pure,Except.pure] at e
           subst ms
-          exact .cons ⟨key,rfl⟩ (ih _ tail)
-      next => contradiction
+          exact .cons (PackedMeasurement.rekey_ok head) (ih _ tail)
   unfold PackedMeasurement.compose at h
   dsimp only at h
   split at h <;> try contradiction
@@ -1343,11 +1346,8 @@ def ffiUserQueryableEval (v q : Value) : EIO UInt64 Value :=
 /-- Built-in runtime coverage is the existing proof-bearing weakening test.
     No claim is made about the foreign comparator. -/
 theorem PackedSpace.covers_sound (s : PackedSpace)
-    (hd : s.kind.domain ≠ .host) (hm : s.kind.metric ≠ .host)
-    (a b : Metric.Distance s.kind.M) (h : s.covers a b = true)
-    (x y : Domain.Carrier s.kind.D)
-    (hc : MetricSpace.close s.domain s.metric x y a) :
-    MetricSpace.close s.domain s.metric x y b := by
+    (hd : s.kind.domain ≠ .host) (hm : s.kind.metric ≠ .host) : s.CoverageSound := by
+  intro a b h x y hc
   have h' : (s.kind.spaceInst.covers a b).val = true := by
     simpa [PackedSpace.covers, hd, hm] using h
   exact (s.kind.spaceInst.covers a b).property h' _ _ _ _ hc
@@ -1369,7 +1369,10 @@ theorem PackedSpace.compareDistance_sound (s : PackedSpace)
 @[no_expose, export odp_lean_user_domain]
 def ffiUserDomain (descriptor : Value) (member : ForeignCallback) : Option PackedDomain := do
   let d ← descriptor.as .host
-  return ⟨.host,⟨d,fun x => ((member (.mk .host x)).bind (fun v => v.as .bool)).getD false⟩⟩
+  return ⟨.host,{
+    descriptor := d
+    accepts := fun x => ((member (.mk .host x)).bind (fun v => v.as .bool)).getD false
+    adjacent := fun _ _ => True }⟩
 
 @[export odp_lean_user_domain_descriptor]
 def ffiUserDomainDescriptor (d : PackedDomain) : Option Value :=
@@ -1386,8 +1389,10 @@ def ffiDomainEqual (a b : PackedDomain) : Option UInt64 :=
 @[no_expose, export odp_lean_user_metric]
 def ffiUserMetric (descriptor : Value) (le : ForeignCallback) : Option Value := do
   let d ← descriptor.as .host
-  return .mk .hostMetric ⟨d,fun a b =>
-    (le (Value.pair (.mk .host a) (.mk .host b))).bind (fun v => v.as .bool)⟩
+  return .mk .hostMetric {
+    descriptor := d
+    le := fun a b => (le (Value.pair (.mk .host a) (.mk .host b))).bind (fun v => v.as .bool)
+    adjacent := fun _ _ _ => True }
 
 @[export odp_lean_user_metric_descriptor]
 def ffiUserMetricDescriptor (v : Value) : Option Value := do

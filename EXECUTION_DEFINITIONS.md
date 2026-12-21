@@ -458,6 +458,11 @@ these premises; it is not a joint witness for the native contracts.
 `SeededDeployment` is one sufficient **assumed** adapter for the fixture.
 It couples startup and each reached admission to a stream, on both
 neighbors, with actual open/read paths and the live heap and tokens.
+Its fields refer to the opaque Lean runtime primitives on `Void IO.RealWorld`.
+A joint native inhabitant therefore needs primitive correspondence for a
+single deployment, including seeded entry worlds and actual reference,
+mutex and file-handle steps. Pure compatibility of the reference state and
+cursor transitions establishes the corresponding reference execution only.
 The fixture's four-byte Laplace trace and first-refill injectivity lemmas
 are sanity checks on that premise, not shared driver proofs. The executable
 reference run does not inhabit the native adapter, and neither the adapter
@@ -589,6 +594,11 @@ raw allocations by decoding the pair value.
   checks distinct live tokens and identical decoded payloads, including
   after dropping the pair handle; it is not a proof of the Python registry
   or a claim of a leak through decoded payloads.
+  `ffiMeasurePair_projected_sound` and `ffiMeasureCompose_projected_sound`
+  apply the ordinary contextual privacy law to pure payload observations
+  of the actual pair and list returns. Each operand supplies a contextual
+  law for its payload on the shared entropy session. The list law visits
+  every occurrence in the execution and map order.
   For the Poisson candidate selectors, `ffiSelectPrivateCandidateBest_poisson_projected_sound`
   and `ffiSelectPrivateCandidateAtLeast_poisson_projected_sound` use a checked
   law of projected scored draws and prove privacy of the projected output at

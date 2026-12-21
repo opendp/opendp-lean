@@ -56,6 +56,8 @@ def HostObject.same (a b : HostObject) : Bool :=
 structure HostDomain where
   descriptor : HostObject
   accepts : HostObject → Bool
+  /-- A distance-independent bound on adjacency for the foreign carrier. -/
+  adjacent : HostObject → HostObject → Prop
 
 @[reducible] instance : Domain HostDomain :=
   ⟨HostObject, fun d x => d.accepts x = true⟩
@@ -63,20 +65,25 @@ structure HostDomain where
 structure HostMetric where
   descriptor : HostObject
   le : HostObject → HostObject → Option Bool
+  /-- Adjacency at a foreign distance on a foreign carrier. -/
+  adjacent : HostObject → HostObject → HostObject → Prop
 
 @[reducible] instance : Metric HostMetric := ⟨HostObject⟩
 
-/-- The typed model makes no verified claim about a foreign metric.
-    Runtime weakening tests use the explicitly trusted comparator below
-    the proof-bearing interface. No native noise constructor uses this
-    conservative relation. -/
+/-- A foreign distance has no typed interpretation for a built-in carrier.
+    Conservatively relate every pair of members at every foreign distance. -/
 instance [Domain D] : MetricSpace D HostMetric where
-  close _ _ _ _ _ := True
+  close d _ x y _ := Domain.member d x ∧ Domain.member d y
 
-/-- A foreign carrier may use a standard distance representation under
-    the user's asserted relation; it is not a registered numerical carrier. -/
+/-- A standard distance representation on a foreign carrier uses the
+    domain's distance-independent relation. -/
 instance (priority := low) [Metric M] : MetricSpace HostDomain M where
-  close _ _ _ _ _ := True
+  close d _ x y _ := d.adjacent x y
+
+/-- Two foreign descriptors can supply distance-indexed adjacency on the
+    actual host carrier. The executable comparator needs its own weakening proof. -/
+instance (priority := high) : MetricSpace HostDomain HostMetric where
+  close d m x y r := d.adjacent x y ∧ m.adjacent x y r
 
 /-- Reified interchange types; no registry or Cartesian product of types. -/
 inductive Code where

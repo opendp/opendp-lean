@@ -37,6 +37,15 @@ The existing `OpenDP.Core`, `OpenDP.Domains`, `OpenDP.Metrics` and
 and derived results for compatibility. Elementary checked combinators
 and accountant-dependent composition live in separate modules.
 
+Lean host descriptors can supply adjacency on the host carrier. `HostDomain`
+supplies a distance-independent relation. A host metric adds a
+distance-indexed relation when paired with that domain. A host metric on a
+built-in carrier conservatively relates all pairs of members. The existing
+foreign ABI constructors supply universal host relations. A caller using a
+specific host relation can express the weakening obligation for the exact
+packed comparator with `PackedSpace.CoverageSound`. Descriptor identity
+and successful runtime comparison alone do not establish that obligation.
+
 ## Native constructor and entropy boundary
 
 The private native handle definitions in

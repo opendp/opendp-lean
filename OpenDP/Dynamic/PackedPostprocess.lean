@@ -15,6 +15,12 @@ local instance postDomain (k : SpaceKey) : Domain k.D := k.domainInst
 local instance postMetric (k : SpaceKey) : Metric k.M := k.metricInst
 local instance postSpace (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
 
+private theorem projected_rekey {k l : SpaceKey} (key : k = l) {m : k.Meas Value}
+    {g : NativeSession.Guard} {observe : Value → A} (h : Contextual.Sound g (m.postprocess observe)) :
+    Contextual.Sound g ((show l.Meas Value from key ▸ m).postprocess observe) := by
+  cases key
+  exact h
+
 /-- Two uses of a raw one-shot contract at the same input must assign
     positive mass to a diagonal hit. An ABI pair that always returns
     observably distinct representations cannot satisfy that contract,
@@ -76,11 +82,7 @@ theorem ffiMeasurePair_projected_sound {A B : Type} (p q r : PackedMeasurement)
   split at built <;> cases built
   rename_i checked
   obtain ⟨hd,hm⟩ := q.input.checkDescriptors_sound builtin.1 builtin.2 _ _ _ _ checked
-  have leftSound {k : SpaceKey} (h : p.input = k) :
-      Contextual.Sound g ((p.rekeyLive h).toProgram.postprocess left) := by
-    cases h
-    exact hp
-  refine Contextual.transferSound (Contextual.pairSound (leftSound key) hq hd hm) rfl rfl ?_ ?_
+  refine Contextual.transferSound (Contextual.pairSound (projected_rekey key hp) hq hd hm) rfl rfl ?_ ?_
   · funext x
     have := NativeSession.releaseLawfulMonad
     simp only [Contextual.postprocess,Contextual.pair,Internal.MeasurementProgram.postprocess,
@@ -88,6 +90,61 @@ theorem ffiMeasurePair_projected_sound {A B : Type} (p q r : PackedMeasurement)
       pure_bind,observes]
   · intro d b h
     exact ⟨b,h,fun _ _ => id⟩
+
+private theorem projectTraversal (run : X → Release Value) (observe : Value → A) (xs : List X) :
+    (xs.mapM run >>= fun values => pure (values.map observe)) =
+      xs.mapM (fun x => run x >>= fun a => pure (observe a)) := by
+  have := NativeSession.releaseLawfulMonad
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.mapM_cons, NativeSession.release_bind_assoc, pure_bind, List.map_cons, ← ih]
+
+/-- A positional payload observation of the actual flat ABI result has the
+    composed law when every operand contextually realizes its payload.
+    Repeated operands are observed at every occurrence in execution order. -/
+theorem ffiMeasureCompose_projected_sound {A : Type} (ps : Array PackedMeasurement) (r : PackedMeasurement)
+    (made : ffiMeasureCompose ps = .ok r) (builtin : r.input.Builtin) {g : NativeSession.Guard}
+    (observe : Value → A) (observeList : Value → List A)
+    (observes : ∀ values, observeList (.list values) = values.toList.map observe)
+    (sound : ∀ p ∈ ps.toList, Contextual.Sound g (p.value.postprocess observe)) :
+    Contextual.Sound g (r.value.postprocess observeList) := by
+  have built : PackedMeasurement.compose ps.toList = .ok r := mapError_ok made
+  generalize ps.toList = operands at built sound
+  cases operands with
+  | nil => contradiction
+  | cons first rest =>
+    unfold PackedMeasurement.compose at built
+    dsimp only at built
+    split at built <;> try contradiction
+    rename_i ms collected
+    split at built <;> try contradiction
+    rename_i sameDomain
+    split at built <;> cases built
+    rename_i sameMetric
+    let project (m : first.input.Meas Value) := m.postprocess observe
+    have projected : Contextual.Sound g (Internal.MeasurementProgram.composeUnchecked first.value.inputDomain
+        first.value.inputMetric first.value.inputCompatible (ms.map project) id) := by
+      apply Contextual.composeSound
+      intro m hm
+      obtain ⟨child,hchild,rfl⟩ := List.mem_map.mp hm
+      obtain ⟨operand,hoperand,rekeyed⟩ := mapM_ok_mem collected hchild
+      obtain ⟨key,heq⟩ := PackedMeasurement.rekey_ok rekeyed
+      refine ⟨first.input.sameDomain_sound builtin.1 _ _ (List.all_eq_true.mp sameDomain _ hchild),
+        first.input.sameMetric_sound builtin.2 _ _ (List.all_eq_true.mp sameMetric _ hchild),?_⟩
+      rw [heq]
+      exact projected_rekey key (sound operand hoperand)
+    refine Contextual.transferSound projected rfl rfl ?_ ?_
+    · funext x
+      have := NativeSession.releaseLawfulMonad
+      simp only [Internal.MeasurementProgram.composeUnchecked, Internal.MeasurementProgram.postprocess,
+        NativeSession.release_bind_assoc, pure_bind, observes, List.mapM_map, id_eq]
+      exact projectTraversal (fun m => (m : first.input.Meas Value).eval x) observe ms
+    · intro d bound h
+      refine ⟨bound,?_,fun _ _ => id⟩
+      change compositionGuaranteeM (fun m : first.input.Meas A => m.map d) (ms.map project) = .ok bound
+      rw [compositionGuaranteeM_map]
+      exact h
 
 /-- The actual one-shot return admits discrete integration. A privacy
     bound on point masses alone is not an observation certificate. -/

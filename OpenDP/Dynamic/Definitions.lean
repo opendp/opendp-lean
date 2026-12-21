@@ -211,6 +211,12 @@ def PackedSpace.covers (s : PackedSpace) (a b : Metric.Distance s.kind.M) : Bool
       (.mk s.kind.distance (cast s.kind.distance_eq b))).getD false
   else (s.kind.spaceInst.covers a b).val
 
+/-- A caller using a host descriptor must justify weakening for the actual
+    packed comparator and the adjacency of this space. -/
+def PackedSpace.CoverageSound (s : PackedSpace) : Prop :=
+  ∀ (a b : Metric.Distance s.kind.M), s.covers a b = true →
+    ∀ x y, MetricSpace.close s.domain s.metric x y a → MetricSpace.close s.domain s.metric x y b
+
 /-- Public maps are stored in the ledger, not their private results. -/
 abbrev PackedOdometer.ChildMap (o : PackedOdometer) :=
   Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee
