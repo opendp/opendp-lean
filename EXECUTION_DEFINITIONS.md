@@ -461,14 +461,16 @@ executions, not code inserted between ABI calls. Lean's opaque runtime
 primitives still provide no deployment evidence for those finite paths or
 for the joint heap and ownership effects.
 
+The mixed regression proves that `[255, 128, 255, 128]` consumes exactly four
+bytes and returns the input for its scale-one discrete Laplace sampler. The
+same trace serves both admitted request renderers. On that basis,
 `ExperimentBackend.not_constant_startup` and `TurnBackend.not_constant_reservation`
-rule out a fixed startup or reservation world whenever the sampler has a
-nonempty successful trace shorter than the first refill. The trace cylinder
-has mass `256⁻ˡ` for trace length `l`, but a fixed full world can realize at
-most one first 4096-byte refill, of mass `256⁻⁴⁰⁹⁶`. This also holds when the
-first read follows a deterministic allocation or when the source opens after
-a deterministic reservation. This is a constraint on the coupling, not a
-claim about OS entropy.
+rule out even an almost-surely fixed startup or reservation world, without
+assuming the existence of a short trace. The trace cylinder has mass `256⁻⁴`,
+but a fixed full world can realize at most one first 4096-byte refill, of mass
+`256⁻⁴⁰⁹⁶`. This accounts for the deterministic first allocation and the
+actual admission reservation. It constrains a candidate deployment coupling;
+it does not construct one or establish anything about OS entropy.
 `NativeHeapStepsWithin` supplies the primitive effects of
 `Std.Mutex.new`, lock/unlock and reference get/set. `fixedAliasCalls` checks
 two successive exported submissions through aliases under those premises;

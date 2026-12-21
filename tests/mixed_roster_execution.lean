@@ -1150,7 +1150,104 @@ private def requestTrace (q : Request) (x : Input) (a : Int)
     rw [trace.property]
     rfl⟩
 
-private def tape := Compact.cursor (List.replicate 6 ([255,128,255,128] : List Sampling.Byte)).flatten
+private def shortTape : List Sampling.Byte := [255,128,255,128]
+
+section ShortTrace
+open Compact Compact.Sampler
+open Sampling (Byte)
+
+private theorem proposalTwo (b : Byte) (c d : Cursor) (h : c.read = some (b,d)) :
+    (uniformProposal 2).run c = some (.inl ⟨b.val % 2,Nat.mod_lt _ (by decide)⟩,d) := by
+  change (map (acceptBelow 2) (uniformBlock 1)).run c = _
+  simp only [uniformBlock,map,pair,run_bind,run_pure,Option.bind_eq_bind,Option.bind_some,run_byte,h]
+  change (some (acceptBelow 2 (appendByte ((0 : Fin 1),b)),d) : Option (Sum (Fin 2) Unit × Cursor)) = _
+  unfold acceptBelow
+  have accepted : 0 < 2 ∧ (appendByte ((0 : Fin 1),b)).val / 2 < 256 / 2 := by
+    change 0 < 2 ∧ (b.val + 256 * 0) / 2 < 256 / 2
+    have := b.isLt
+    omega
+  rw [dite_eq_left accepted]
+  rfl
+
+private theorem belowTwo (b : Byte) (c d : Cursor) (h : c.read = some (b,d)) :
+    (uniformBelowRetry 2 (by decide)).run c = some (⟨b.val % 2,Nat.mod_lt _ (by decide)⟩,d) := by
+  change loopRun (fun _ : Unit => uniformProposal 2) (uniformProposal_progress 2) () c = _
+  rw [loopRun_eq (fun _ : Unit => uniformProposal 2) (uniformProposal_progress 2) () c, proposalTwo b c d h]
+
+private theorem expUnitStops (c d : Cursor) (h : c.read = some (255,d)) :
+    (expUnit 1 1 (by decide) (by decide)).run c = some (false,d) := by
+  change loopRun (expUnitBody 1 1 (by decide)) (expUnitProgress 1 1 (by decide)) 1 c = _
+  rw [loopRun_eq]
+  have trial : (expTrial 1 1 (by decide) 1).run c = some (false,d) := by
+    change (threshold 1 (uniformBelowRetry 2 (by decide))).run c = _
+    simp only [threshold,map,run_bind,belowTwo _ _ _ h,Option.bind_eq_bind,Option.bind_some,run_pure]
+    rfl
+  simp only [expUnitBody,map,run_bind,trial,Option.bind_eq_bind,Option.bind_some,run_pure]
+  rfl
+
+private theorem geomStops (c d : Cursor) (h : c.read = some (255,d)) :
+    (geometricExp 2 1 (by decide) (by decide)).run c = some (0,d) := by
+  unfold geometricExp geometric geometricFrom
+  change loopRun _ _ 0 c = _
+  rw [loopRun_eq]
+  have coin : (expCoin 2 1 (by decide)).run c = some (false,d) := by
+    change ((expUnit 1 1 (by decide) (by decide)).bind _).run c = _
+    simp only [run_bind,expUnitStops _ _ h,Option.bind_eq_bind,Option.bind_some]
+    rfl
+  simp only [geometricBody,map,run_bind,coin,Option.bind_eq_bind,Option.bind_some,run_pure]
+  rfl
+
+private theorem zeroResidue (c d : Cursor) (h : c.read = some (128,d)) :
+    (laplaceResidue 2 1 1 (by decide) (by decide)).run c = some (0,d) := by
+  change loopRun (fun _ : Unit => residueProposal 2 1 1 (by decide) (by decide))
+    (residueProposal_progress 2 1 1 (by decide) (by decide)) () c = _
+  rw [loopRun_eq]
+  simp only [residueProposal,gate,map,run_bind,belowTwo _ _ _ h,Option.bind_eq_bind,Option.bind_some]
+  rfl
+
+private theorem zeroMagnitude (c d e : Cursor) (h : c.read = some (255,d)) (j : d.read = some (128,e)) :
+    (laplaceMagnitude 1 1 (by decide) (by decide)).run c = some (0,e) := by
+  change (map (fun ((k,u) : Nat × Fin 2) => k*2+u.val)
+    (pair (geometricExp 2 1 (by decide) (by decide)) (laplaceResidue 2 1 1 (by decide) (by decide)))).run c = _
+  simp only [map,pair,run_bind,geomStops _ _ h,zeroResidue _ _ j,Option.bind_eq_bind,Option.bind_some,run_pure]
+  rfl
+
+-- Each 255 stops the geometric block at zero; each 128 selects residue zero.
+-- Replay the actual sampler's step equations, not a native_decide computation.
+private theorem shortNoise : (discreteLaplace 1 1 (by decide) (by decide)).logical shortTape = some (0,[]) := by
+  let c := cursor shortTape
+  let d : Cursor := { c with pos := 1, valid := by decide }
+  let e : Cursor := { c with pos := 2, valid := by decide }
+  let f : Cursor := { c with pos := 3, valid := by decide }
+  let g : Cursor := { c with pos := 4, valid := by decide }
+  have h := zeroMagnitude c d e rfl rfl
+  have j := zeroMagnitude e f g rfl rfl
+  change viewResult ((discreteLaplace 1 1 (by decide) (by decide)).run c) = _
+  simp only [discreteLaplace,pair,map,run_bind,h,j,Option.bind_eq_bind,Option.bind_some,run_pure]
+  rfl
+
+private def shortLaplaceTrace (x : Input) : Sampling.Trace (laplace.eval x.val).logical x.val :=
+  ⟨shortTape,by
+    let a : Int := x.val
+    have shifted : (laplaceAt 1 1 (by decide) (by decide) a).logical shortTape = some (a,[]) := by
+      change (map (fun z => a+z) (discreteLaplace 1 1 (by decide) (by decide))).logical shortTape = _
+      rw [map,logical_bind]
+      change ((discreteLaplace 1 1 (by decide) (by decide)).logical shortTape >>= fun (z,tail) =>
+        (Sampler.pure (a+z)).logical tail) = _
+      rw [shortNoise]
+      change some (a+0,[]) = _
+      rw [Int.add_zero]
+    change (map (IntegerCarrier.release space.domain.carrierBounds)
+      (laplaceAt 1 1 (by decide) (by decide) a)).logical shortTape = _
+    rw [map,logical_bind]
+    change ((laplaceAt 1 1 (by decide) (by decide) a).logical shortTape >>= fun (z,tail) =>
+      (Sampler.pure (IntegerCarrier.release space.domain.carrierBounds z)).logical tail) = _
+    rw [shifted]
+    rfl⟩
+
+end ShortTrace
+
+private def tape := Compact.cursor (List.replicate 6 shortTape).flatten
 private def witnessTape := Compact.cursor (tape.view ++ [3,5])
 
 private def showStartup : Start → Option Nat × Option Int
@@ -2046,19 +2143,18 @@ private theorem TurnBackend.not_constant_reservation (cells : NativeCells) (view
     (reached : NativeReached cells x refs analyst link initial start s h w)
     (decision : analyst h = some (.submit token q)) (route : s.resolve token = some i)
     (grant : charge i (s.owners.get i).budget q = some next)
-    (live : cells.Live view s w) (owns : cells.Owns x refs s w) (reservedWorld : World)
-    (a : Int) (trace : Sampling.Trace (laplace.eval x.val).logical a)
-    (positive : 0 < trace.val.length) (short : trace.val.length < 4096) :
-    ¬ (∀ ω u, link w ω u → admitWorld cells i q u = reservedWorld) := by
+    (live : cells.Live view s w) (owns : cells.Owns x refs s w) (reservedWorld : World) :
+    ¬ (∀ᵐ ω ∂Entropy.iid, ∀ u, link w ω u → admitWorld cells i q u = reservedWorld) := by
   intro constant
   have planned : plan s (.submit token q) = .draw i q (s.spend i next) := by
     simp [plan,route,grant]
+  let trace := requestTrace q x x.val (shortLaplaceTrace x)
   apply SourceAt.not_ae_fixedWorld (w := reservedWorld) (beforeRead := id)
-    (requestTrace q x a trace).val positive short
-  filter_upwards [backend.source s h w (.submit token q) i q (s.spend i next) reached decision planned live owns]
-    with ω ⟨⟨entry,linked⟩,valid⟩ onTrace
-  have source := (valid entry linked).2.2 i route next grant (render q a) (requestTrace q x a trace) onTrace
-  exact constant ω entry linked ▸ source
+    trace.val (by change 0 < 4; decide) (by change 4 < 4096; decide)
+  filter_upwards [backend.source s h w (.submit token q) i q (s.spend i next) reached decision planned live owns,
+    constant] with ω ⟨⟨entry,linked⟩,valid⟩ same onTrace
+  have source := (valid entry linked).2.2 i route next grant (render q x.val) trace onTrace
+  exact same entry linked ▸ source
 
 private abbrev TurnReturn := Entropy.TurnReturn State Reply World
 
@@ -2369,17 +2465,22 @@ private theorem SeededDeployment.backend {r view x v root refs analyst seed}
     deterministic allocation before the first read does not change the
     prefix bound. -/
 private theorem ExperimentBackend.not_constant_startup (r : PackedMeasurement) (view : NativeHeapView)
-    (x : Input) (v : Value) (w : World) (refs : NativeReferences (Owner × Value))
-    (analyst : AnalystWithStartup) (link : TurnLink)
-    (a : Int) (trace : Sampling.Trace (laplace.eval x.val).logical a)
-    (positive : 0 < trace.val.length) (short : trace.val.length < 4096) :
-    ¬ ExperimentBackend r view x v (fun _ => w) refs analyst link := by
-  intro backend
+    (x : Input) (v : Value) (before : Entropy.Stream → World) (refs : NativeReferences (Owner × Value))
+    (analyst : AnalystWithStartup) (link : TurnLink) (backend : ExperimentBackend r view x v before refs analyst link)
+    (w : World) : ¬ (∀ᵐ ω ∂Entropy.iid, before ω = w) := by
+  intro constant
   apply SourceAt.not_ae_fixedWorld (w := w)
     (beforeRead := fun z => (Std.Mutex.new fixedStart.initial z).state)
-    trace.val positive short
-  filter_upwards [backend.source] with ω source ht
-  exact source a trace ht
+    (shortLaplaceTrace x).val (by change 0 < 4; decide) (by change 4 < 4096; decide)
+  filter_upwards [backend.source,constant] with ω source same ht
+  exact same ▸ source x.val (shortLaplaceTrace x) ht
+
+/-- An actual deployment seed must vary the full startup world with the
+    stream; heap framing alone cannot supply the source coupling. -/
+private theorem SeededDeployment.not_constant_root {r view x v root refs analyst seed}
+    (deployment : SeededDeployment r view x v root refs analyst seed) (w : World) :
+    ¬ (∀ᵐ ω ∂Entropy.iid, seed root ω = w) :=
+  deployment.backend.not_constant_startup r view x v (seed root) refs analyst (seedLink seed) w
 
 private noncomputable def nativeExperiment (r : PackedMeasurement) (view : NativeHeapView)
     (x : Input) (v : Value) (before : Entropy.Stream → World) (refs : NativeReferences (Owner × Value))
