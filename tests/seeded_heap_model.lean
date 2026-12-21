@@ -2,8 +2,10 @@ module
 
 import OpenDP.Dynamic.NativeMutex
 import OpenDP.Dynamic.OwnershipDefinitions
+import OpenDP.QueryableRefinement
 import OpenDP.Samplers
 meta import OpenDP.Queryable
+meta import OpenDP.QueryableRefinement
 meta import OpenDP.Dynamic.OwnershipDefinitions
 meta import OpenDP.Samplers
 
@@ -26,6 +28,8 @@ private def root : World := ⟨#[],#[],fun _ => 0,0,false,fun _ => 0⟩
 private def initial : Slot := BudgetSlot.initial 1
 private def charge (remaining : Nat) : Option Nat :=
   if remaining = 0 then none else some (remaining - 1)
+
+private def chargeUnit (n : Nat) (_ : Unit) : Option Nat := charge n
 
 private def seed (w : World) (ω : Entropy.Stream) : World :=
   { w with stream := ω, sourceOpen := false }
@@ -268,7 +272,10 @@ private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream) 
        source.read () (USize.ofNat (min 4096 1048576)) start bytes (advance start bytes.size) ∧
        byteView bytes = Entropy.slice ω 0 4096 ∧ u = finish (advance start bytes.size) cell ticket) ∧
     u.tokens = w.tokens ∧ (∀ j s, j ≠ cell → idle () j s w → idle () j s u) ∧
-      (∃ s, idle () cell s u ∧ s.busy = false) := by
+      (∃ s, idle () cell s u ∧ s.busy = false) ∧
+      ∃ before current ticket, w.refs[cell]? = some before ∧
+        reserveBudgetSlot chargeUnit before () = (current,some ticket) ∧
+        idle () cell (finishBudgetSlot current ticket) u := by
   have tokens (w : World) (cell : Nat) (f : Slot → Slot) : (transition w cell f).tokens = w.tokens := by
     unfold transition
     split <;> rfl
@@ -295,7 +302,7 @@ private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream) 
             (fun s => (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).1) s h unlocked'
           have final := transitionTarget (advance (opened (reserve (seed w ω) cell)) 4096) cell
             (fun s => finishBudgetSlot s ticket) _ reserved.1 reserved.2
-          refine ⟨⟨ticket,rfl,?_,?_,?_⟩,(tokens _ _ _).trans (tokens _ _ _),?_,?_⟩
+          refine ⟨⟨ticket,rfl,?_,?_,?_⟩,(tokens _ _ _).trans (tokens _ _ _),?_,?_,?_⟩
           · rw [readBytes_size]
             exact read4096 _ rfl
           · change (Compact.cursor _).view = _
@@ -323,6 +330,27 @@ private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream) 
                 subst ticket
                 simp [enabled,finishBudgetSlot]
               · cases grant
+          · refine ⟨s,(reserveBudgetSlot chargeUnit s ()).1,ticket,rfl,?_,?_⟩
+            · exact Prod.ext rfl grant
+            · exact ⟨by rw [view_slot]; exact final.1,final.2⟩
+
+-- The buffer that the source returned, not a rebuilt tape or a second
+-- draw, supplies the shared reservation driver.
+private def inputCursor (bytes : ByteArray) : Compact.Cursor := ⟨bytes,0,Nat.zero_le _⟩
+
+private theorem driverFromRead {w u : World} {cell : Nat} {ω : Entropy.Stream} {bytes : ByteArray}
+    (admitted : admittedTurn w cell ω = some (bytes,u))
+    (release : Compact.Sampler (Except E A)) :
+    ∃ before after, w.refs[cell]? = some before ∧ idle () cell after u ∧
+      runBudgetCursor chargeUnit () release before (inputCursor bytes) =
+        (release.run (inputCursor bytes)).map (fun (result,residual) => ((result.map some,after),residual)) := by
+  obtain ⟨_,_,_,_,before,current,ticket,entry,reserved,finalized⟩ := admittedSource w u cell ω bytes admitted
+  refine ⟨before,finishBudgetSlot current ticket,entry,finalized,?_⟩
+  rw [runBudgetCursor_eq,reserved]
+
+/-- info: '_private.tests.seeded_heap_model.0.driverFromRead' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms driverFromRead
 
 -- The first cell exists before the ordinary release; the second is
 -- allocated after it. Both tokens are issued in the returned world.
@@ -375,7 +403,7 @@ private theorem reachedPort {w : World} (reached : Reached w) :
     change w.tokens cell = 0 at empty
     simp [admittedTurn,empty]
   · intro cell ω bytes u h
-    obtain ⟨⟨_,_,_,observed,_⟩,counts,frame,_⟩ := admittedSource w u cell ω bytes h
+    obtain ⟨⟨_,_,_,observed,_⟩,counts,frame,_,_⟩ := admittedSource w u cell ω bytes h
     exact ⟨reached.submit h,observed,counts,frame⟩
 
 private theorem ownedIdle {w : World} (reached : Reached w) (j : Nat) (owned : 0 < w.tokens j) :
@@ -402,7 +430,7 @@ private theorem ownedIdle {w : World} (reached : Reached w) (j : Nat) (owned : 0
     obtain ⟨s,live,free⟩ := ih before
     exact ⟨s,frame.1 j s live,free⟩
   | @submit w u cell ω bytes reached step ih =>
-    obtain ⟨_,counts,frame,target⟩ := admittedSource w u cell ω bytes step
+    obtain ⟨_,counts,frame,target,_⟩ := admittedSource w u cell ω bytes step
     by_cases same : j = cell
     · exact same.symm ▸ target
     · rw [counts] at owned
@@ -632,11 +660,28 @@ private theorem TokenBook.stale_stays_stale {b : TokenBook} {j k : Nat}
     throw (IO.userError "released token must not resolve through its surviving alias")
   let some (book,w) := addressReference .retain book w 0 1
     | throw (IO.userError "retain through the surviving alias failed")
+  let some entry := w.refs[0]? | throw (IO.userError "live alias has no entry slot")
   let (some bytes,w) := addressSubmit book w 0 2 (fun _ => 11)
     | throw (IO.userError "submission through the newest alias failed")
-  unless byteView bytes == List.replicate 4096 11 && (addressReport book w 0 1).1 == some 0 &&
+  let draw : Compact.Sampler (Except Unit Sampling.Byte) := do
+    let b ← Compact.Sampler.byte
+    pure (.ok b)
+  let some ((.ok (some drawn),finalized),residual) :=
+      runBudgetCursor chargeUnit () draw entry (inputCursor bytes)
+    | throw (IO.userError "the shared driver did not complete the draw")
+  let some returned := w.refs[0]? | throw (IO.userError "admitted call lost its slot")
+  unless drawn == 11 && residual.view == List.replicate 4095 11 &&
+      finalized.generation == returned.generation && finalized.busy == returned.busy &&
+      finalized.budget == returned.budget && (addressReport book w 0 1).1 == some 0 &&
       (addressReport book w 0 0).1.isNone && (addressReport book w 1 0).1 == some 1 do
-    throw (IO.userError "alias submission changed the wrong cell")
+    throw (IO.userError "alias submission changed the wrong slot or cursor")
+  let failing : Compact.Sampler (Except Unit Sampling.Byte) := do
+    let _ ← Compact.Sampler.byte
+    pure (.error ())
+  let some ((.error (),finalized),residual) := runBudgetCursor chargeUnit () failing entry (inputCursor bytes)
+    | throw (IO.userError "driver did not distinguish the completed failure from exhaustion")
+  unless !finalized.busy && finalized.budget == returned.budget && residual.view == List.replicate 4095 11 do
+    throw (IO.userError "completed failure lost its charge or residual cursor")
 
 #eval show IO Unit from do
   let (ordinary,initialWorld) := startupTurn (fun _ => 7)

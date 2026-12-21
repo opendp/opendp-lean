@@ -466,11 +466,15 @@ inhabits the shared primitive heap, entropy frame, finite open/read and
 `ReferenceSteps` contracts with a single pure world. Its startup reads the
 ordinary refill between the two allocations and returns those bytes. An
 admitted call returns bytes from the read after reservation and the world
-following finalization; a second call uses exactly that return world. The
-reached port preserves live cells during reference operations and preserves
-token counts across admitted calls. Every owned cell is unlocked and ready
-between reached calls. A budget report reads that cell without changing the
-world; denial and vacancy return the entry world without opening a source.
+following finalization; a second call uses exactly that return world.
+`driverFromRead` relates a sampler run on those exact bytes to the shared
+`runBudgetCursor`: on success or completed sampler error, it returns the
+same finalized slot and the sampler's residual cursor. It still returns
+`none` on buffer exhaustion; a raw refill is not evidence of a completed
+sampler run. The reached port preserves live cells during reference
+operations and token counts across admitted calls. Every owned cell is
+unlocked and ready between reached calls. A budget report reads it without
+changing the world; denial and vacancy return the entry world without opening a source.
 An explicit token table agrees with the world's ownership counts and
 resolves token IDs before submission or reporting. Dropping an ID leaves
 other aliases live, but later retains cannot reissue the dropped ID. The
