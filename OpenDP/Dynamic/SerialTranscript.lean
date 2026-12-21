@@ -42,6 +42,29 @@ noncomputable def SerialOdometerRuntime.step {o : PackedOdometer}
   (submissionStepLaw (run.mutex x) (handle.submit q.packed) (run.before x s q)).push
     (fun (slot,a) => ((slot.generation,slot.budget),a))
 
+/-- At a single linked entry, either deny without a source or finalize
+    the actual reserved map into the ledger. -/
+theorem serial_submission_frameAt {o : PackedOdometer}
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (x : ValidInput o.input.domain) (s : SerialBudgetState o R) (q : SerialRequest o prepare)
+    (cell : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (rt : SerialMutex cell)
+    (before releaseWorld : Void IO.RealWorld) (entry : rt.atState (serialSlot s) before)
+    (source : ∀ next, charge s.2.1 q.cost = some next →
+      releaseWorld = resultWorld (o.reserve prepare charge cell q.publicMap before))
+    (frame : ∀ next, charge s.2.1 q.cost = some next →
+      rt.atState ⟨s.1+1,true,(next,q.publicMap::s.2.2)⟩
+        (resultWorld (runRelease ((q.key ▸ q.packed.value : o.input.kind.Meas Value).eval x.val) releaseWorld))) :
+    SubmissionFrameAt rt ((o.bindState x.val x.property prepare charge cell).submit q.packed) before
+      (serialSlot s) (charge s.2.1 q.cost) (fun n => serialSlot (s.1+1,n,q.publicMap::s.2.2))
+      ((q.key ▸ q.packed.value : o.input.kind.Meas Value).eval x.val) releaseWorld := by
+  cases hc : charge s.2.1 q.cost with
+  | none =>
+    exact o.serial_deny x.val x.property prepare charge cell rt q.packed q.key q.checked
+      (serialSlot s) rfl q.cost q.prepared hc before entry
+  | some next =>
+    exact o.serial_release_frameAt x.val x.property prepare charge cell rt q.packed q.key q.checked
+      (serialSlot s) rfl q.cost next q.prepared hc before releaseWorld entry (source next hc) (frame next hc)
+
 /-- The actual joint law retains the full finalized slot, including the
     generation and exact ledger. A routed caller can use it before choosing
     a projection of the child's state. -/
@@ -60,14 +83,17 @@ theorem serial_submission_frame {o : PackedOdometer} {ready : Entropy.Stream →
     SubmissionFrame rt (handle.submit q.packed) before (serialSlot s) (charge s.2.1 q.cost)
       (fun n => serialSlot (s.1+1,n,q.publicMap::s.2.2))
       ((q.key ▸ q.packed.value : o.input.kind.Meas Value).eval x.val) entropy := by
-  let handle := o.bindState x.val x.property prepare charge cell
+  apply submissionFrameOn_iff_ae_at.mpr
   cases hc : charge s.2.1 q.cost with
   | none =>
-    exact entry.mono (fun ω h => o.serial_deny x.val x.property prepare charge
-      cell rt q.packed q.key q.checked (serialSlot s) rfl q.cost q.prepared hc (before ω) h)
+    filter_upwards [entry] with ω hentry
+    simpa only [hc] using serial_submission_frameAt prepare charge x s q cell rt (before ω) (entropy.before ω)
+      hentry (fun _ he => by rw [hc] at he; cases he) (fun _ he => by rw [hc] at he; cases he)
   | some next =>
-    exact o.serial_release_frame x.val x.property prepare charge cell rt q.packed q.key q.checked
-      (serialSlot s) rfl q.cost next q.prepared hc before entropy entry ((source next hc).mono fun _ h => h.1) (frame next hc)
+    filter_upwards [entry,source next hc,frame next hc] with ω hentry hs hf
+    simpa only [hc] using serial_submission_frameAt prepare charge x s q cell rt (before ω) (entropy.before ω)
+      hentry (fun _ he => by rw [hc] at he; cases he; exact hs.1)
+      (fun _ he => by rw [hc] at he; cases he; exact hf)
 
 theorem serial_submission_step_eq {o : PackedOdometer}
     (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)

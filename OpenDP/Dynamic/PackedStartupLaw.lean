@@ -2088,6 +2088,28 @@ def PrimitiveEntropy.reserved {S : Type} {cell : Std.Mutex S} {rt : SerialMutex 
 /-- At an admitted reservation, successful open and reads preserve the
     pending slot and the other handles through release completion. Only
     requests inside the terminating trace's physical budget are required. -/
+theorem FramedCallEntry.releaseFrameWithinAt {S : Type} {cell : Std.Mutex S} {rt : SerialMutex cell}
+    (ambient : Void IO.RealWorld → Prop) (pending : S)
+    {action : Release Value} {p : Compact.Sampler Value} {cap : Nat}
+    (follows : Entropy.FollowsWithin action p.logical cap) (session : Entropy.Session) {ω : Entropy.Stream}
+    (entry : rt.atState pending (session.before ω) ∧ ambient (session.before ω))
+    (source : session.OpensForAt p.logical cap ω) {a : Value} (t : Sampling.Trace p.logical a)
+    (ht : ω ∈ Entropy.cylinder t.val)
+    (openFrame : ∀ h u, Entropy.openSource (session.before ω) = .ok h u →
+      rt.atState pending (session.before ω) → ambient (session.before ω) → rt.atState pending u ∧ ambient u)
+    (readFrame : ∀ req w bytes u, (session.handle ω).read req w = .ok bytes u →
+      rt.atState pending w → ambient w → rt.atState pending u ∧ ambient u) :
+    rt.atState pending (resultWorld (runRelease action (session.before ω))) ∧
+      ambient (resultWorld (runRelease action (session.before ω))) := by
+  obtain ⟨opened,zero,reads⟩ := source
+  let P (w : Void IO.RealWorld) := rt.atState pending w ∧ ambient w
+  have ready : P (session.after ω) := openFrame _ _ opened entry.1 entry.2
+  obtain ⟨d,u,_,call,_,_,_,_,kept⟩ := follows _ _ _ _ ((reads a t ht).frame P
+    (fun req w bytes u call prior => readFrame req w bytes u call prior.1 prior.2))
+    0 0 (Compact.cursor []) (session.after ω) ⟨le_rfl,by simp⟩ ⟨zero,ready⟩ a t ht (by simp)
+  rw [runRelease_open _ _ _ _ opened,call]
+  exact kept
+
 theorem FramedCallEntry.releaseFrameWithin {S : Type} {cell : Std.Mutex S} {rt : SerialMutex cell}
     (ambient : Void IO.RealWorld → Prop) (before : Entropy.Stream → Void IO.RealWorld) (pending : S)
     {action : Release Value} {p : Compact.Sampler Value} {cap : Nat}
@@ -2102,15 +2124,10 @@ theorem FramedCallEntry.releaseFrameWithin {S : Type} {cell : Std.Mutex S} {rt :
     ∀ᵐ ω ∂Entropy.iid, let w := resultWorld (runRelease action (session.before ω))
       rt.atState pending w ∧ ambient w := by
   filter_upwards [entry,source,openFrame,readFrame,Entropy.ae_trace p.logical p.logical_causal norm] with
-    ω ⟨same,slot,amb⟩ ⟨opened,zero,reads⟩ hf hr ⟨a,t,ht⟩
-  let P (w : Void IO.RealWorld) := rt.atState pending w ∧ ambient w
-  have ready : P (session.after ω) := hf _ _ (same ▸ opened) slot amb
-  obtain ⟨d,u,_,call,_,_,_,_,kept⟩ := follows _ _ _ _ ((reads a t ht).frame P
-    (fun req w bytes u call prior => hr req w bytes u call prior.1 prior.2))
-    0 0 (Compact.cursor []) (session.after ω) ⟨le_rfl,by simp⟩ ⟨zero,ready⟩ a t ht (by simp)
-  dsimp only
-  rw [runRelease_open _ _ _ _ opened,call]
-  exact kept
+    ω ⟨same,slot,amb⟩ opened hf hr ⟨a,t,ht⟩
+  apply releaseFrameWithinAt ambient pending follows session (same ▸ ⟨slot,amb⟩) opened t ht _ hr
+  intro h u call hs ha
+  exact hf h u (same ▸ call) (same ▸ hs) (same ▸ ha)
 
 noncomputable def FramedCallEntry.experimentWithin {S R : Type} {cell : Std.Mutex S} {rt : SerialMutex cell}
     {ambient s anchor} (entry : FramedCallEntry rt ambient s anchor)
@@ -2145,6 +2162,28 @@ noncomputable def FramedCallEntry.experimentWithin {S R : Type} {cell : Std.Mute
     (Filter.Eventually.of_forall fun _ => openFrame n _)
     (Filter.Eventually.of_forall fun _ => readFrame n _)
 
+/-- Replay the actual reservation path under the roster frame. The
+    selected slot becomes pending and the other bindings remain live at
+    the exact reservation return. -/
+theorem LiveRegistry.heapReservedAt {I H T : Type} {Slot : I → Type}
+    {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
+    (read : snapshotFrame b.cell (cs.forget k).atWorld)
+    (write : transitionFrame b.cell (cs.forget k).atWorld)
+    (commit : Slot i → Slot i × T) {w u : Void IO.RealWorld}
+    (live : b.mutex.atState s w ∧ (cs.forget k).atWorld w)
+    (path : ∃ v token, mutexSnapshot b.cell id w = .mk s v ∧
+      mutexTransition b.cell commit v = .mk token u) :
+    b.mutex.atState (commit s).1 u ∧ (cs.forget k).atWorld u := by
+  let rt := b.mutex.withFrame (cs.forget k).atWorld read write
+  obtain ⟨v,token,snapshot,transition⟩ := path
+  obtain ⟨v',snap,atV⟩ := rt.snapshot id s w live
+  rw [snapshot] at snap
+  cases snap
+  obtain ⟨u',step,atU⟩ := rt.transition commit s v atV
+  rw [transition] at step
+  cases step
+  exact atU
+
 /-- Construct the finite-prefix call experiment from the shared heap
     primitives, an anchored entry, and the actual reservation path. The
     source is asked only about the sampler of this admitted request. -/
@@ -2173,16 +2212,9 @@ noncomputable def LiveRegistry.heapExperimentWithin {I H R T : Type} {Slot : I �
     (fun n hn => source n hn (entry.entry.mono fun ω h => path n hn (entry.before ω) h.1)) ?_ ?_ ?_
   · intro n hn
     filter_upwards [entry.entry] with ω ⟨slot,ambient,_⟩
-    let rt := b.mutex.withFrame (cs.forget k).atWorld entry.read entry.write
-    obtain ⟨v,token,read,write⟩ := path n hn (entry.before ω) slot
-    obtain ⟨u,snap,atV⟩ := rt.snapshot id s (entry.before ω) ⟨slot,ambient⟩
-    rw [read] at snap
-    cases snap
-    obtain ⟨u,step,atU⟩ := rt.transition (commit n) s v atV
-    rw [write] at step
-    cases step
-    rw [committed n hn] at atU
-    exact atU
+    have atU := LiveRegistry.heapReservedAt entry.read entry.write (commit n) ⟨slot,ambient⟩
+      (path n hn (entry.before ω) slot)
+    rwa [committed n hn] at atU
   · intro n w h u call
     exact cs.heapFrame_selected owned hit (fun j cell t => io.openMutex j cell t w h u call) (pending n)
   · intro n h req w bytes u call

@@ -509,10 +509,13 @@ theorem WorldCall.linkedFinalization_of_frameWithin {cs : LiveRegistry H Slot} {
     {action : Release Value} {sampler : Compact.Sampler Value} {cap : Nat}
     (follows : Entropy.FollowsWithin action sampler.logical cap) (norm : sampler.Normalized)
     (anchor : ∀ᵐ ω ∂Entropy.iid, link w ω (plan.before ω))
-    (linked : ∀ᵐ ω ∂Entropy.iid, ∀ v, link w ω v → ∃ session : Entropy.Session,
-      (∀ n, grant = some n → session.OpensForAt sampler.logical cap ω) ∧
-      SubmissionFrameAt (b.mutex.withFrame _ plan.read plan.write) (b.queryable.submit plan.request)
-        v s grant finish action (session.before ω)) :
+    (linked : ∀ᵐ ω ∂Entropy.iid, ∀ v, link w ω v →
+      match grant with
+      | none => SubmissionFrameAt (b.mutex.withFrame _ plan.read plan.write) (b.queryable.submit plan.request)
+          v s none finish action v
+      | some n => ∃ session : Entropy.Session, session.OpensForAt sampler.logical cap ω ∧
+          SubmissionFrameAt (b.mutex.withFrame _ plan.read plan.write) (b.queryable.submit plan.request)
+            v s (some n) finish action (session.before ω)) :
     WorldCall.LinkedFinalization plan link w := by
   let complete (v : Void IO.RealWorld) (z : Slot i × Option Value) (u : Void IO.RealWorld) :=
     LiveRegistry.atWorld (cs.set k ⟨i,⟨z.1,some b⟩⟩) u ∧
@@ -525,8 +528,7 @@ theorem WorldCall.linkedFinalization_of_frameWithin {cs : LiveRegistry H Slot} {
   | none =>
     filter_upwards [anchor,linked] with ω selected all v resumed
     have returns (v' : Void IO.RealWorld) (hv : link w ω v') : ∃ u, complete v' (s,none) u := by
-      obtain ⟨_,_,frame⟩ := all v' hv
-      obtain ⟨u,call,state⟩ := frame
+      obtain ⟨u,call,state⟩ := all v' hv
       exact ⟨u,assemble v' s none u state call⟩
     obtain ⟨u₀,h₀⟩ := returns (plan.before ω) selected
     obtain ⟨u,h⟩ := returns v resumed
@@ -536,13 +538,61 @@ theorem WorldCall.linkedFinalization_of_frameWithin {cs : LiveRegistry H Slot} {
       ω selected all ⟨a,t,onTrace⟩ v resumed
     have returns (v' : Void IO.RealWorld) (hv : link w ω v') : ∃ u, complete v' (finish n,some a) u := by
       obtain ⟨session,source,frame⟩ := all v' hv
-      obtain ⟨u₀,ran⟩ := runRelease_realizesWithin_at follows session (source n rfl) t onTrace
+      obtain ⟨u₀,ran⟩ := runRelease_realizesWithin_at follows session source t onTrace
       obtain ⟨u,call,state⟩ := frame
       rw [ran] at call
       exact ⟨u,assemble v' (finish n) (some a) u state call⟩
     obtain ⟨u₀,h₀⟩ := returns (plan.before ω) selected
     obtain ⟨u,h⟩ := returns v resumed
     exact ⟨(finish n,some a),u,⟨u₀,h₀⟩,h⟩
+
+omit [DecidableEq I] in
+/-- Discharge linked finalization from scoped primitive frames and a
+    finite-prefix source at each actual reservation. The call-specific
+    equations identify the reservation and finalizer, not a draw law. -/
+theorem WorldCall.linkedFinalization_of_heapWithin {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i}
+    {b : LiveBinding H (Slot i)} {x : X} {q : Q} {R T : Type} {view : NativeHeapView}
+    (plan : cs.RosterCallPlan k i s b child project x q) (entry : cs[k]? = some ⟨i,⟨s,some b⟩⟩)
+    (io : NativeEntropyHeap Slot view)
+    (owned : StartupRoster.LiveRegistrySlots (fun _ => LiveEntry.HeapObserved view) cs)
+    {link : WorldLink} {w : Void IO.RealWorld} {grant : Option R} {finish : R → Slot i}
+    (commit : R → Slot i → Slot i × T) (reserve : Void IO.RealWorld → Void IO.RealWorld)
+    {action : Release Value} {sampler : Compact.Sampler Value} {cap : Nat}
+    (follows : Entropy.FollowsWithin action sampler.logical cap) (norm : sampler.Normalized)
+    (anchor : ∀ᵐ ω ∂Entropy.iid, link w ω (plan.before ω))
+    (live : ∀ᵐ ω ∂Entropy.iid, ∀ v, link w ω v → b.mutex.atState s v ∧ (cs.forget k).atWorld v)
+    (source : ∀ n, grant = some n → ∀ᵐ ω ∂Entropy.iid, ∀ v, link w ω v →
+      (∃ u token, mutexSnapshot b.cell id v = .mk s u ∧
+        mutexTransition b.cell (commit n) u = .mk token (reserve v)) →
+      ∃ session : Entropy.Session, session.before ω = reserve v ∧ session.OpensForAt sampler.logical cap ω)
+    (path : ∀ n, grant = some n → ∀ v, b.mutex.atState s v → ∃ u token,
+      mutexSnapshot b.cell id v = .mk s u ∧ mutexTransition b.cell (commit n) u = .mk token (reserve v))
+    (wrap : ∀ v releaseWorld, (b.mutex.withFrame _ plan.read plan.write).atState s v →
+      (∀ n, grant = some n → releaseWorld = reserve v ∧
+        (b.mutex.withFrame _ plan.read plan.write).atState (commit n s).1
+          (resultWorld (runRelease action releaseWorld))) →
+      SubmissionFrameAt (b.mutex.withFrame _ plan.read plan.write) (b.queryable.submit plan.request)
+        v s grant finish action releaseWorld) :
+    WorldCall.LinkedFinalization plan link w := by
+  apply linkedFinalization_of_frameWithin plan entry (grant := grant) (finish := finish) follows norm anchor
+  cases grant with
+  | none =>
+    filter_upwards [live] with ω hlive v resumed
+    exact wrap v v (hlive v resumed) (fun _ he => by cases he)
+  | some n =>
+    filter_upwards [live,source n rfl,Entropy.ae_trace sampler.logical sampler.logical_causal norm] with
+      ω hlive coupled ⟨a,t,onTrace⟩ v resumed
+    have atEntry := hlive v resumed
+    have reserved := path n rfl v atEntry.1
+    obtain ⟨session,same,opened⟩ := coupled v resumed reserved
+    have pending := LiveRegistry.heapReservedAt plan.read plan.write (commit n) atEntry reserved
+    have frame := FramedCallEntry.releaseFrameWithinAt (rt := b.mutex) (cs.forget k).atWorld (commit n s).1
+      follows session (same ▸ pending) opened t onTrace
+      (fun h u call => cs.heapFrame_selected owned entry
+        (fun j cell slot => io.openMutex j cell slot _ h u call) _)
+      (fun req v bytes u call => cs.heapFrame_selected owned entry
+        (fun j cell slot => io.readMutex j cell slot _ req v bytes u call) _)
+    exact ⟨session,opened,wrap v _ atEntry (fun _ he => by cases he; exact ⟨same,frame⟩)⟩
 
 /-- The actual-world experiment may depend on the whole return token.
     It uses the same request, decoder, and raw kernel as its reference
