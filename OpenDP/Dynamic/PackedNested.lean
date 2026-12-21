@@ -92,25 +92,23 @@ def scalarDPFilterStart (o : PackedOdometer) (d : Metric.Distance o.input.kind.M
     SerialChildRequest o (BudgetSlot ((Rat × Rat) × List o.ChildMap)) :=
   let cap := approxDPBudgetMap (fun e => o.input.covers e d) budget
   let h := packOdometerFilter_inputSpace o d (budget.1,1) (scalarDPFilterCharge budget.2) cap
-    (o.input.ScalarDPPolicy d budget) (o.input.scalarDPPolicy d budget)
   .filter o d (budget.1,1) (scalarDPFilterCharge budget.2) cap (congrArg PackedSpace.kind h)
     (checked_rekey _ _ h _ checked)
 
 theorem scalarDPFilterStart_inputSpace (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (budget : Rat × Rat) (checked) : (scalarDPFilterStart o d budget checked).packed.inputSpace = o.input :=
-  packOdometerFilter_inputSpace _ _ _ _ _ (o.input.ScalarDPPolicy d budget) (o.input.scalarDPPolicy d budget)
+  packOdometerFilter_inputSpace _ _ _ _ _
 
 def fixedDPStart (o : PackedOdometer) (d : Metric.Distance o.input.kind.M) (slots : List (Rat × Rat))
     (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
     SerialChildRequest o (BudgetSlot (List (Rat × Rat))) :=
   let cap := fixedApproxDPMap (fun e => o.input.covers e d) slots
   let h := packBudgetComposition_inputSpace o.input d slots fixedDPCharge cap
-    (o.input.FixedDPPolicy d slots) (o.input.fixedDPPolicy d slots)
   .fixed o d slots fixedDPCharge cap (congrArg PackedSpace.kind h) (checked_rekey _ _ h _ checked)
 
 theorem fixedDPStart_inputSpace (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (slots : List (Rat × Rat)) (checked) : (fixedDPStart o d slots checked).packed.inputSpace = o.input :=
-  packBudgetComposition_inputSpace _ _ _ _ _ (o.input.FixedDPPolicy d slots) (o.input.fixedDPPolicy d slots)
+  packBudgetComposition_inputSpace _ _ _ _ _
 
 theorem scalarDPFilterStart_map (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (budget : Rat × Rat) (checked) (e : Metric.Distance o.input.kind.M) :

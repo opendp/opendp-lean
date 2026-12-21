@@ -17,9 +17,9 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
-/-- info: 'OpenDP.Dynamic.scalarDPFilterStart_protocolMapSound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'OpenDP.Dynamic.scalarDPFilterStart_observationSound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
-#print axioms scalarDPFilterStart_protocolMapSound
+#print axioms scalarDPFilterStart_observationSound
 
 /-- info: 'OpenDP.Dynamic.ffiMakeScalarPrivacyFilter_approxDP_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
@@ -125,40 +125,36 @@ example (r : PackedMeasurement) (made : ffiMeasureCompose #[checkedRender,p,chec
 
 private abbrev o : PackedOdometer := ⟨s,none⟩
 private def d : Metric.Distance o.input.kind.M := by exact (1 : Nat)
+private theorem serialBuiltin : o.input.kind.Builtin := by constructor <;> decide
 
--- The ABI result, rather than an independently proved transcript, is
--- the source of the checked policy for this filter.
+-- The checked submission observation is for the exact successful ABI result.
 example (bits deltaBits : UInt64) (budget : Rat × Rat)
     (cost : decodeFloat (Float.ofBits bits) = some budget.1)
     (slack : decodeFloat (Float.ofBits deltaBits) = some budget.2)
     (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (r : PackedMeasurement)
     (made : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits 0 = .ok r) :
-    o.input.ScalarDPPolicy d budget := by
-  have claim := ffiMakeScalarPrivacyFilter_approxDP_claim o (.mk .nat 1) d (by rfl)
-    bits deltaBits budget cost slack valid (by rfl) r made
-  exact claim ▸ r.protocolChecked
+    r.SerialObservationSound o (BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)) d := by
+  have built : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits 0 =
+      .ok (packScalarDPFilter o d budget) :=
+    scalarFilterStart_builder o (.mk .nat 1) d (by rfl) bits deltaBits budget cost slack valid (by rfl) 0
+  exact ⟨_,Except.ok.inj (built.symm.trans made),scalarDPFilterStart_observationSound budget valid serialBuiltin (by rfl)⟩
 
--- The proof-requiring packer establishes privacy for the real return,
--- without a separate assumption that this descriptor is built-in.
--- The nonzero scalar filter's actual return carries retained-mass zCDP accounting.
+-- The nonzero scalar filter observes retained-mass zCDP accounting.
 example (bits deltaBits : UInt64) (budget : Rat × Rat)
     (cost : decodeFloat (Float.ofBits bits) = some budget.1)
     (slack : decodeFloat (Float.ofBits deltaBits) = some budget.2)
     (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (mode : UInt8) (nonzero : (mode != 0) = true) (r : PackedMeasurement)
     (made : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits mode = .ok r) :
-    o.input.ScalarZCDPPolicy d budget := by
+    r.SerialObservationSound o (BudgetChildMode.filter o (budget.1,1) (zCDPFilterCharge budget.2)) d := by
   have built : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits mode =
       .ok (packScalarZCDPFilter o d budget) := by
     have start := scalarFilterStart_builder o (.mk .nat 1) d (by rfl)
       bits deltaBits budget cost slack valid (by rfl) mode
     simp only [nonzero,ite_true] at start
     exact start
-  have claim : r.protocolClaim = _ :=
-    (congrArg PackedMeasurement.protocolClaim (Except.ok.inj (made.symm.trans built))).trans
-      (packScalarZCDPFilter_claim _ _ _)
-  exact claim ▸ r.protocolChecked
+  exact ⟨_,Except.ok.inj (built.symm.trans made),scalarZCDPFilterStart_observationSound budget valid serialBuiltin (by rfl)⟩
 
 -- The mode-zero builder's actual return carries checked fixed-slot accounting.
 example (distance : Value) (raw : o.input.kind.distance.denote)
@@ -169,16 +165,14 @@ example (distance : Value) (raw : o.input.kind.distance.denote)
     (valid : ∀ b ∈ costs.zip slacks, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
     (r : PackedMeasurement)
     (made : ffiMakeAdaptiveComposition o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) 0 = .ok r) :
-    o.input.FixedDPPolicy (cast o.input.kind.distance_eq.symm raw) (costs.zip slacks) := by
+    r.SerialObservationSound o (BudgetChildMode.fixed (costs.zip slacks) fixedDPCharge)
+      (cast o.input.kind.distance_eq.symm raw) := by
   have built : ffiMakeAdaptiveComposition o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) 0 =
       .ok (packFixedDP o.input (cast o.input.kind.distance_eq.symm raw) (costs.zip slacks)) :=
     fixedScalarStart_builder o distance raw decoded xs ys costs slacks cost slack len valid (by rfl) 0
-  have claim : r.protocolClaim = _ :=
-    (congrArg PackedMeasurement.protocolClaim (Except.ok.inj (made.symm.trans built))).trans
-      (packFixedDP_claim _ _ _)
-  exact claim ▸ r.protocolChecked
+  exact ⟨_,Except.ok.inj (built.symm.trans made),fixedDPStart_observationSound _ valid serialBuiltin (by rfl)⟩
 
--- Nonzero modes attach the zCDP policy, not the approximate-DP policy.
+-- Nonzero modes use the zCDP accountant, not the approximate-DP accountant.
 example (distance : Value) (raw : o.input.kind.distance.denote)
     (decoded : distance.readDistance o.input.kind = .ok raw)
     (xs ys : Array Float) (costs slacks : List Rat)
@@ -187,16 +181,14 @@ example (distance : Value) (raw : o.input.kind.distance.denote)
     (valid : ∀ b ∈ costs.zip slacks, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
     (mode : UInt8) (nonzero : (mode != 0) = true) (r : PackedMeasurement)
     (made : ffiMakeAdaptiveComposition o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) mode = .ok r) :
-    o.input.FixedZCDPPolicy (cast o.input.kind.distance_eq.symm raw) (costs.zip slacks) := by
+    r.SerialObservationSound o (BudgetChildMode.fixed (costs.zip slacks) fixedZCDPCharge)
+      (cast o.input.kind.distance_eq.symm raw) := by
   have built : ffiMakeAdaptiveComposition o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) mode =
       .ok (packFixedZCDP o.input (cast o.input.kind.distance_eq.symm raw) (costs.zip slacks)) := by
     have start := fixedScalarStart_builder o distance raw decoded xs ys costs slacks cost slack len valid (by rfl) mode
     simp only [nonzero,ite_true] at start
     exact start
-  have claim : r.protocolClaim = _ :=
-    (congrArg PackedMeasurement.protocolClaim (Except.ok.inj (made.symm.trans built))).trans
-      (packFixedZCDP_claim _ _ _)
-  exact claim ▸ r.protocolChecked
+  exact ⟨_,Except.ok.inj (built.symm.trans made),fixedZCDPStart_observationSound _ valid serialBuiltin (by rfl)⟩
 
 -- The checked fixed Rényi policy is indexed by the order passed to the ABI.
 example (distance : Value) (raw : o.input.kind.distance.denote)
@@ -207,16 +199,14 @@ example (distance : Value) (raw : o.input.kind.distance.denote)
     (ha : Model.toRat? (Numerics.ofFloat (Float.ofBits bits)) = some alpha) (above : 1 < alpha)
     (valid : ∀ b ∈ costs.zip slacks, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) (r : PackedMeasurement)
     (made : ffiMakeAdaptiveRenyi o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits = .ok r) :
-    o.input.FixedRenyiPolicy (cast o.input.kind.distance_eq.symm raw) (Numerics.ofFloat (Float.ofBits bits))
-      (costs.zip slacks) := by
+    r.SerialObservationSound o
+      (BudgetChildMode.fixed (costs.zip slacks) (fixedSlotCharge (fixedApproxRenyiAllows (Numerics.ofFloat (Float.ofBits bits)))))
+      (cast o.input.kind.distance_eq.symm raw) := by
   have built : ffiMakeAdaptiveRenyi o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits =
       .ok (packFixedRenyi o.input (cast o.input.kind.distance_eq.symm raw) (Numerics.ofFloat (Float.ofBits bits))
         (costs.zip slacks)) :=
     fixedRDPStart_builder o distance raw decoded xs ys costs slacks cost slack len bits alpha ha above valid (by rfl)
-  have claim : r.protocolClaim = _ :=
-    (congrArg PackedMeasurement.protocolClaim (Except.ok.inj (made.symm.trans built))).trans
-      (packFixedRenyi_claim _ _ _ _)
-  exact claim ▸ r.protocolChecked
+  exact ⟨_,Except.ok.inj (built.symm.trans made),fixedRDPStart_observationSound _ alpha ha above _ valid serialBuiltin (by rfl)⟩
 
 -- The actual grid-filter return carries the policy for the entire decoded table.
 example (xs ys : Array Float) (rs : List Rat) (bounds : ys.toList.mapM decodeFloat = some rs)
@@ -226,14 +216,12 @@ example (xs ys : Array Float) (rs : List Rat) (bounds : ys.toList.mapM decodeFlo
     (validated : exactRDPInitial (xs.map Numerics.ofFloat) ⟨rs.toArray,size⟩ delta = some initial)
     (r : PackedMeasurement)
     (made : ffiMakeExactRDPFilter (.odometer o) (.mk .nat 1) (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits = .ok r) :
-    o.input.ExactRDPPolicy d ⟨rs.toArray,size⟩ delta initial := by
+    r.SerialObservationSound o
+      (BudgetChildMode.filter o initial (fun state g => state.addRDPWithin g ⟨rs.toArray,size⟩ delta)) d := by
   have built : ffiMakeExactRDPFilter (.odometer o) (.mk .nat 1) (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits =
       .ok (packExactRDPFilter o d ⟨rs.toArray,size⟩ delta initial) :=
     exactRDPFilterStart_builder o (.mk .nat 1) d (by rfl) xs ys rs bounds size bits delta slack initial validated (by rfl)
-  have claim : r.protocolClaim = _ :=
-    (congrArg PackedMeasurement.protocolClaim (Except.ok.inj (made.symm.trans built))).trans
-      (packExactRDPFilter_claim _ _ _ _ _)
-  exact claim ▸ r.protocolChecked
+  exact ⟨_,Except.ok.inj (built.symm.trans made),exactRDPFilterStart_observationSound _ _ _ validated serialBuiltin (by rfl)⟩
 
 example : p.NativeReleaseContract := by
   unfold p packMeasurement

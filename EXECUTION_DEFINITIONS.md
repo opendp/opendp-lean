@@ -294,27 +294,23 @@ require the enclosing frame in the child's return world. The mixed-root and
 flat-roster results use their native call premises. Concurrent calls and
 races through aliases remain deployment concerns.
 
-For built-in scalar approximate-DP and approximate-zCDP filters and
-fixed allocations, `ProtocolMapSound` separates the proof about the
-actual partial map and a fixed serial protocol from the proof about a
-runtime view. The ABI builders attach erased `ScalarDPPolicy` or
-`ScalarZCDPPolicy` for filters, and `FixedDPPolicy` or `FixedZCDPPolicy`
-for fixed allocations. The corresponding `*_protocolMapSound` theorems
-read those proofs back and instantiate them with checked one-shot
-requests and the actual map. The `_approxDP_view` and `_approxZCDP_view`
-theorems for `ffiMakeScalarPrivacyFilter` and `ffiMakeAdaptiveComposition`
-connect each ABI startup to the cell used by its serial runtime and
-supply `ViewRefines`. `ffiMakeAdaptiveRenyi_view` does the same for fixed
-single-order Rényi allocations, using their erased `FixedRenyiPolicy`
-evidence at the exact decoded order and advertised table.
-`ffiMakeExactRDPFilter_view` uses the adaptive filter's erased
-`ExactRDPPolicy` at the entire decoded grid and the validated initial
-state. Its output guarantee is a joint table, not separate per-order
-bounds. Allocation and runtime coupling are separate premises; neither
-asserts transcript privacy.
-These endpoints exclude reports and nesting. Other interactive constructors
-still use their separate proofs; a default `True` claim is not a protocol
-certificate.
+The packed ABI value no longer stores an arbitrary `Prop` as a protocol
+certificate. `SerialChildRequest.ObservationSound` ties the exact executable
+initializer to its initial slot, actual partial map, and checked one-shot
+submission observation. `BudgetChildMode.Binds` checks that the returned
+closure uses the certified charge and preparation radius on that cell. `SerialObservationSound` identifies
+a successful packed result with such an initializer. The six checked scalar
+approximate-DP/approximate-zCDP and Rényi starts prove this typed obligation;
+`protocolMap` specializes their shared policy to the checked request catalogue.
+The `_approxDP_view` and `_approxZCDP_view` theorems for
+`ffiMakeScalarPrivacyFilter` and `ffiMakeAdaptiveComposition` use this
+obligation and connect the ABI startup to the cell used by the serial runtime.
+`ffiMakeAdaptiveRenyi_view` uses the exact decoded order;
+`ffiMakeExactRDPFilter_view` uses the validated initial state and a joint
+privacy table for the entire decoded grid. Allocation and runtime coupling
+remain separate premises. These certificates cover checked submissions, not
+reports, nesting, or overlap, and the raw packed type alone does not certify
+these or other interactive observations.
 
 ### Fixed-roster proof boundary
 

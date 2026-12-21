@@ -27,6 +27,52 @@ abbrev PackedMeasurement.ProtocolMapSound (p : PackedMeasurement) (s : PackedSpa
     (p.onSpace s space).map d = .ok g →
     MetricSpace.close s.domain s.metric x.val y.val d → spec.TranscriptPrivate x y g
 
+/-- A certified serial mode must be installed on the actual returned
+    cell, at the same preparation radius and with the same charge. -/
+inductive BudgetChildMode.Binds (o : PackedOdometer) (d : Metric.Distance o.input.kind.M) :
+    (m : BudgetChildMode) → ((x : ValidInput o.input.domain) → Std.Mutex m.Slot → PackedQueryable) → Prop where
+  | fixed (initial : R) (charge : R → PrivacyGuarantee → Option R) :
+      Binds o d (BudgetChildMode.fixed initial charge) (fun x => bindBudgetState o.input d charge x.val x.property)
+  | filter (initial : R) (charge : R → PrivacyGuarantee → Option R) :
+      Binds o d (BudgetChildMode.filter o initial charge) (fun x => o.bindFilterState d x.val x.property charge)
+
+/-- Correctness of the checked serial submission observation for this
+    exact initializer and admission mode. The initializer already proves
+    which cell and queryable the executable returns. Native call/source
+    correspondence is a separate obligation. -/
+structure SerialChildRequest.ObservationSound {o : PackedOdometer} (m : BudgetChildMode)
+    (d : Metric.Distance o.input.kind.M) (start : SerialChildRequest o m.Slot) : Prop where
+  initialized : start.initial = BudgetSlot.initial m.initial
+  binding : m.Binds o d start.bind
+  policy : o.input.SerialPolicySound start.publicMap d (m.remaining m.initial) m.charge
+
+/-- The ABI can erase the typed initializer. A successful return is
+    certified by identifying that exact packed value with one that has a
+    checked submission observation. -/
+def PackedMeasurement.SerialObservationSound (p : PackedMeasurement) (o : PackedOdometer)
+    (m : BudgetChildMode) (d : Metric.Distance o.input.kind.M) : Prop :=
+  ∃ start : SerialChildRequest o m.Slot, start.packed = p ∧ start.ObservationSound m d
+
+/-- Transport a policy at the constructor's advertised map to the map at
+    the executable start. The map equation is needed at every radius. -/
+theorem SerialChildRequest.ObservationSound.ofPolicy {o : PackedOdometer} {m : BudgetChildMode}
+    {d : Metric.Distance o.input.kind.M} {start : SerialChildRequest o m.Slot}
+    {map : o.ChildMap} (initialized : start.initial = BudgetSlot.initial m.initial)
+    (binding : m.Binds o d start.bind) (same : ∀ e, start.publicMap e = map e)
+    (policy : o.input.SerialPolicySound map d (m.remaining m.initial) m.charge) :
+    start.ObservationSound m d :=
+  ⟨initialized,binding,fun e g x y mapped => policy e g x y ((same e).symm.trans mapped)⟩
+
+theorem SerialChildRequest.ObservationSound.protocolMap {o : PackedOdometer} {m : BudgetChildMode}
+    {d : Metric.Distance o.input.kind.M} {start : SerialChildRequest o m.Slot}
+    (sound : start.ObservationSound m d) (space : start.packed.inputSpace = o.input) :
+    start.packed.ProtocolMapSound o.input space (m.protocol (d := d) id) := by
+  intro e g x y mapped close
+  change start.publicMap e = .ok g at mapped
+  exact sound.policy e g x y mapped close (SerialRequest o (· d))
+    (fun z q => (q.sampler z).law) (fun z q => q.normalized z) SerialRequest.cost
+    (fun a b related q => q.map_holds d a b related)
+
 /-- Proof-only bridge for a selected observation of a packed measurement.
     `observe` is constructed from the native entry point and call plans,
     not stored on the packed value. The specification protocol remains an
@@ -410,22 +456,14 @@ theorem RecursiveBranch.packed_scalarApproxDP {o : PackedOdometer}
     exact ⟨r,next,by simpa only [charge,scalarDPFilterCharge,hc,Option.bind_some] using started⟩
   · simp [approxDPBudgetMap,covered] at mapped
 
-theorem fixedDPStart_protocolMapSound {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+theorem fixedDPStart_observationSound {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
     (slots : List (Rat × Rat)) (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
     (builtin : o.input.kind.Builtin) (checked :
       o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
-    (fixedDPStart o d slots checked).packed.ProtocolMapSound o.input
-      (fixedDPStart_inputSpace o d slots checked)
-      ((BudgetChildMode.fixed slots fixedDPCharge).protocol (d := d) id) := by
-  have law : o.input.FixedDPPolicy d slots :=
-    packFixedDP_claim o.input d slots ▸ (fixedDPStart o d slots checked).packed.protocolChecked
-  intro e g x y mapped close
-  have map := packBudgetComposition_map o.input d slots fixedDPCharge
-    (fixedApproxDPMap (fun e => o.input.covers e d) slots) (fixedDPStart o d slots checked).key e
-  change (fixedDPStart o d slots checked).publicMap e = .ok g at mapped
-  exact law valid builtin e g x y (map.symm.trans mapped) close (SerialRequest o (· d))
-    (fun z q => (q.sampler z).law) (fun z q => q.normalized z) SerialRequest.cost
-    (fun a b related q => q.map_holds d a b related)
+    (fixedDPStart o d slots checked).ObservationSound (BudgetChildMode.fixed slots fixedDPCharge) d :=
+  .ofPolicy rfl (.fixed _ _) (packBudgetComposition_map o.input d slots fixedDPCharge
+    (fixedApproxDPMap (fun e => o.input.covers e d) slots) (fixedDPStart o d slots checked).key)
+    (o.input.fixedDPPolicy d slots valid builtin)
 
 /-- Fixed scalar allocations on a built-in space. Only the checked
     one-shot requests in the serial catalogue are covered by this view. -/
@@ -435,26 +473,20 @@ theorem FixedBudgetRuntime.packed_approxDP {o : PackedOdometer} {d : Metric.Dist
     (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
     (fixedDPStart o d slots checked).packed.ViewRefines o.input
       ((BudgetChildMode.fixed slots fixedDPCharge).protocol id) (run.protocol slots |>.view) :=
-  ⟨_,builtin,fixedDPStart_protocolMapSound slots valid builtin checked,run.view_eq slots⟩
+  ⟨_,builtin,(fixedDPStart_observationSound slots valid builtin checked).protocolMap
+    (fixedDPStart_inputSpace o d slots checked),run.view_eq slots⟩
 
 /-- The scalar filter's constructor-level mathematical guarantee is
     independent of how the live cell and its source are implemented. -/
-theorem scalarDPFilterStart_protocolMapSound {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+theorem scalarDPFilterStart_observationSound {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
     (budget : Rat × Rat) (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (builtin : o.input.kind.Builtin) (checked :
       o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
-    (scalarDPFilterStart o d budget checked).packed.ProtocolMapSound o.input
-      (scalarDPFilterStart_inputSpace o d budget checked)
-      ((BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)).protocol (d := d) id) := by
-  have law : o.input.ScalarDPPolicy d budget :=
-    packScalarDPFilter_claim o d budget ▸ (scalarDPFilterStart o d budget checked).packed.protocolChecked
-  intro e g x y mapped close
-  have map := packOdometerFilter_map o d (budget.1,1) (scalarDPFilterCharge budget.2)
-    (approxDPBudgetMap (fun e => o.input.covers e d) budget) (scalarDPFilterStart o d budget checked).key e
-  change (scalarDPFilterStart o d budget checked).publicMap e = .ok g at mapped
-  exact law valid builtin e g x y (map.symm.trans mapped) close (SerialRequest o (· d))
-    (fun z q => (q.sampler z).law) (fun z q => q.normalized z) SerialRequest.cost
-    (fun a b related q => q.map_holds d a b related)
+    (scalarDPFilterStart o d budget checked).ObservationSound
+      (BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)) d :=
+  .ofPolicy rfl (.filter _ _) (packOdometerFilter_map o d (budget.1,1) (scalarDPFilterCharge budget.2)
+    (approxDPBudgetMap (fun e => o.input.covers e d) budget) (scalarDPFilterStart o d budget checked).key)
+    (o.input.scalarDPPolicy d budget valid builtin)
 
 /-- The scalar capped filter, with the native product-of-good-mass state.
     The read-only ledger is not part of this view; report-aware registry
@@ -466,7 +498,8 @@ theorem SerialOdometerRuntime.packed_approxDP {o : PackedOdometer} {d : Metric.D
     (scalarDPFilterStart o d budget checked).packed.ViewRefines o.input
       ((BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)).protocol id)
       (run.protocol (budget.1,1) |>.view) :=
-  ⟨_,builtin,scalarDPFilterStart_protocolMapSound budget valid builtin checked,run.view_eq (budget.1,1)⟩
+  ⟨_,builtin,(scalarDPFilterStart_observationSound budget valid builtin checked).protocolMap
+    (scalarDPFilterStart_inputSpace o d budget checked),run.view_eq (budget.1,1)⟩
 
 /-- Checked deterministic preprocessing calls the child's executable
     release on the transformed input. It preserves the entire result,

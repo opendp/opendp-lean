@@ -264,18 +264,17 @@ def SerialChildRequest.publicMap {o : PackedOdometer} {T : Type} (q : SerialChil
 def SerialChildRequest.filter (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (initial : R) (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
-    {claim : Prop} {checked : claim}
-    (key : (packOdometerFilter o d initial charge privacy claim checked).input = o.input.kind)
-    (compatible : let m : o.input.kind.Meas Value := key ▸ (packOdometerFilter o d initial charge privacy claim checked).value
+    (key : (packOdometerFilter o d initial charge privacy).input = o.input.kind)
+    (compatible : let m : o.input.kind.Meas Value := key ▸ (packOdometerFilter o d initial charge privacy).value
       o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ()) :
     SerialChildRequest o (BudgetSlot (R × List o.ChildMap)) where
-  packed := packOdometerFilter o d initial charge privacy claim checked
+  packed := packOdometerFilter o d initial charge privacy
   key := key
   compatible := compatible
   initial := BudgetSlot.initial (initial,[])
   bind x := o.bindFilterState d x.val x.property charge
   eval_allocated x h c w := by
-    obtain ⟨_,hr⟩ := packOdometerFilter_eval_allocated o d initial charge privacy x.val x.property h c w claim checked
+    obtain ⟨_,hr⟩ := packOdometerFilter_eval_allocated o d initial charge privacy x.val x.property h c w
     exact hr
 
 /-- Fixed-budget children use the same registration boundary, but the
@@ -283,18 +282,17 @@ def SerialChildRequest.filter (o : PackedOdometer) (d : Metric.Distance o.input.
 def SerialChildRequest.fixed (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (initial : R) (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
-    {claim : Prop} {checked : claim}
-    (key : (packBudgetComposition o.input d initial charge privacy claim checked).input = o.input.kind)
-    (compatible : let m : o.input.kind.Meas Value := key ▸ (packBudgetComposition o.input d initial charge privacy claim checked).value
+    (key : (packBudgetComposition o.input d initial charge privacy).input = o.input.kind)
+    (compatible : let m : o.input.kind.Meas Value := key ▸ (packBudgetComposition o.input d initial charge privacy).value
       o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ()) :
     SerialChildRequest o (BudgetSlot R) where
-  packed := packBudgetComposition o.input d initial charge privacy claim checked
+  packed := packBudgetComposition o.input d initial charge privacy
   key := key
   compatible := compatible
   initial := BudgetSlot.initial initial
   bind x := bindBudgetState o.input d charge x.val x.property
   eval_allocated x h c w := by
-    obtain ⟨_,hr⟩ := packBudgetComposition_eval_allocated o.input d initial charge privacy x.val x.property h c w claim checked
+    obtain ⟨_,hr⟩ := packBudgetComposition_eval_allocated o.input d initial charge privacy x.val x.property h c w
     exact hr
 
 /-- Frame the old registry through each actual primitive of an admitted
