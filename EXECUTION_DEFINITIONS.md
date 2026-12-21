@@ -414,9 +414,12 @@ at horizon zero. `nativeExperiment_eq_driver` compares the scoped native run
 to that same joint law, without identifying physical cursors or world tokens.
 
 The difference between the two runs remains explicit: `StartupSource` supplies
-the actual open/read schedule and its frames across allocations;
-`ExperimentBackend.owns` relates the three returned closures to the initial
-native token store. The startup integral first takes the raw ABI result and
+the actual open, the offset after the first allocation, and finite read paths.
+It does not supply a heap frame. The first actual allocation establishes the
+cell, and the same `NativeEntropyHeap` contract used for later admitted calls
+carries it through the ordinary draw. The later allocations preserve it via
+`NativeHeapStepsWithin`. `ExperimentBackend.owns` relates the three returned
+closures to the initial native token store. The startup integral first takes the raw ABI result and
 only then interprets its handles using a certificate for that exact value and
 return world. The trace proof and determinism of `ffiMeasureInvoke` establish
 almost-sure success and coverage for every raw completion; the raw relation
@@ -425,7 +428,10 @@ permitted retain/release return to preserve its frame, and submissions and
 reports to preserve tokens.
 For reached admitted draws, `TurnBackend.source` requires at least one linked
 entry and couples **every** linked entry to the fresh stream, relative to the
-preceding ABI return. `actualTurnReturns` records completed calls at these
+preceding ABI return. The source contract gives reads at the actual reservation
+world, not an already-framed release result. The reservation establishes the
+charged frame; successful opens and reads preserve it via `NativeEntropyHeap`.
+Denial needs no source. `actualTurnReturns` records completed calls at these
 entries without filtering on ideal replies or return frames.
 `turnReturns_ae_eq` derives the planned reply and frame for every such return
 almost surely. The roster supplies a one-turn `Entropy.TurnRefines` proof at

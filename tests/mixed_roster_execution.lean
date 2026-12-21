@@ -1296,26 +1296,40 @@ private theorem NativeCells.updated (cells : NativeCells) (heap : NativeHeapStep
   · rw [Owners.get_set_other _ _ _ eq]
     exact after.2 j ⟨eq,live⟩
 
--- A single logical view of the opened source. Each native release starts
--- with an empty physical cursor and has its own read head.
-private structure SourceAt (w : World) (ω : Entropy.Stream) (used : Nat) (keep : World → Prop) where
+-- A finite prefix of the opened source. The first read may start after
+-- a deterministic startup allocation, but is still at offset zero.
+private structure SourceAt (w : World) (ω : Entropy.Stream) (used : Nat) (beforeRead : World → World := id) where
   handle : IO.FS.Handle
   after : World
   offset : Nat → World → Prop
   opened : Entropy.openSource w = .ok handle after
-  zero : offset 0 after
+  zero : offset 0 (beforeRead after)
   reads : Entropy.RefillsWithin handle ω offset 4096 (Entropy.roundedRefill4096 used)
-  frame : ∀ k u, offset k u → keep u
+
+private def EntropyFrame (P : World → Prop) : Prop :=
+  (∀ w h u, Entropy.openSource w = .ok h u → P w → P u) ∧
+  (∀ h req w bytes u, IO.FS.Handle.read h req w = .ok bytes u → P w → P u)
+
+private theorem NativeCells.entropyFrame (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope)
+    (io : NativeEntropyHeap (fun i => BudgetSlot (Budget i)) view) (s : State) (i : Owner)
+    (slot : BudgetSlot (Budget i)) : EntropyFrame ((cells.mutex heap s i).atState slot) := by
+  constructor
+  · intro w h u opened prior
+    exact ⟨io.openMutex i _ _ w h u opened prior.1,
+      fun j named => io.openMutex j _ _ w h u opened (prior.2 j named)⟩
+  · intro h req w bytes u read prior
+    exact ⟨io.readMutex i _ _ h req w bytes u read prior.1,
+      fun j named => io.readMutex j _ _ h req w bytes u read (prior.2 j named)⟩
 
 private theorem SourceAt.release {r : Release A} {p : Compact.Sampler A} {w : World}
     {ω : Entropy.Stream} {keep : World → Prop} (a : A) (t : Sampling.Trace p.logical a)
-    (src : SourceAt w ω t.val.length keep)
+    (src : SourceAt w ω t.val.length) (entry : keep w) (preserve : EntropyFrame keep)
     (follows : Entropy.FollowsWithin r p.logical 4096) (onTrace : ω ∈ Entropy.cylinder t.val) :
     ∃ u, runRelease r w = .ok a u ∧ keep u := by
-  have finite := src.reads.ofRounded4096
-  obtain ⟨d,u,k,run,_,_,_,atK⟩ := follows src.handle ω _ _ finite
-    0 0 (Compact.cursor []) src.after ⟨le_rfl,by simp⟩ ⟨src.zero,rfl⟩ a t onTrace (by simp)
-  exact ⟨u,by rw [runRelease_open _ _ _ _ src.opened,run],src.frame k u atK.1⟩
+  have finite := (src.reads.frame keep (preserve.2 src.handle)).ofRounded4096
+  obtain ⟨d,u,k,run,_,_,_,atK⟩ := follows src.handle ω _ _ finite 0 0 (Compact.cursor []) src.after
+    ⟨le_rfl,by simp⟩ ⟨⟨src.zero,preserve.1 w _ _ src.opened entry⟩,rfl⟩ a t onTrace (by simp)
+  exact ⟨u,by rw [runRelease_open _ _ _ _ src.opened,run],atK.1.2⟩
 
 private theorem laplaceBound (x : Input) : (laplace.eval x.val).RefillBound 4096 :=
   makeDiscreteLaplace_eval_refillBound space.domain space.metric 1 1 (by decide) (by decide) x.val
@@ -1331,9 +1345,6 @@ private def admitWorld (cells : NativeCells) (i : Owner) (q : Request) (w : Worl
   | .second => (reserveBudgetQuery (cells.cell .second) fixedDPCharge (request q).cost w).state
   | .filter => resultWorld (odometer.reserve (· radius) (scalarDPFilterCharge (1/4))
       (cells.cell .filter) (request q).publicMap w)
-
-private def chargedSlot (s : State) (i : Owner) (next : Budget i) : BudgetSlot (Budget i) :=
-  ⟨(s.owners.get i).generation+1,true,next⟩
 
 private def submittedResult (val : Option Value) (w : World) : EST.Out UInt64 IO.RealWorld Value :=
   match val with
@@ -1364,17 +1375,17 @@ private theorem fixedAdmitted (x : Input) (cell : Std.Mutex FixedSlot) (rt : Ser
     (next : List (Rat × Rat)) (accepted : fixedDPCharge slot.budget (request q).cost = some next)
     (w : World) (entry : rt.atState slot w) (ω : Entropy.Stream)
     (a : Value) (t : Sampling.Trace ((request q).sampler x).logical a) (onTrace : ω ∈ Entropy.cylinder t.val)
-    (src : SourceAt (reserveBudgetQuery cell fixedDPCharge (request q).cost w).state ω t.val.length
-      (rt.atState ⟨slot.generation+1,true,next⟩)) :
+    (src : SourceAt (reserveBudgetQuery cell fixedDPCharge (request q).cost w).state ω t.val.length)
+    (preserve : EntropyFrame (rt.atState ⟨slot.generation+1,true,next⟩)) :
     ∃ u, ffiQueryableEval (.queryable (fixedStart.bind x cell)) (request q).packed w =
       submittedResult (some a) u ∧ rt.atState ⟨slot.generation+1,false,next⟩ u := by
   let p := request q
   obtain ⟨v,hr⟩ := rt.reserve fixedDPCharge p.cost slot idle w entry
     (fun next grant => commitAllowed .first slot idle q next grant)
   rw [accepted] at hr
-  obtain ⟨res,_⟩ := hr
+  obtain ⟨res,pending⟩ := hr
   have atReserve : (reserveBudgetQuery cell fixedDPCharge p.cost w).state = v := congrArg ST.Out.state res
-  obtain ⟨z,draw,after⟩ := SourceAt.release a t (atReserve ▸ src) (requestFollows x q) onTrace
+  obtain ⟨z,draw,after⟩ := SourceAt.release a t (atReserve ▸ src) pending preserve (requestFollows x q) onTrace
   obtain ⟨u,finish,done⟩ := rt.finish (slot.generation+1) next z after (finishAllowed .first _ _)
   refine ⟨u,?_,done⟩
   rw [ffiQueryableEval_bound]
@@ -1415,7 +1426,8 @@ private theorem filterAdmitted (x : Input) (cell : Std.Mutex (BudgetSlot FilterB
     (w : World) (entry : rt.atState slot w) (ω : Entropy.Stream)
     (a : Value) (t : Sampling.Trace ((request q).sampler x).logical a) (onTrace : ω ∈ Entropy.cylinder t.val)
     (src : SourceAt (resultWorld (odometer.reserve (· radius) (scalarDPFilterCharge (1/4))
-      cell (request q).publicMap w)) ω t.val.length (rt.atState ⟨slot.generation+1,true,next⟩)) :
+      cell (request q).publicMap w)) ω t.val.length)
+    (preserve : EntropyFrame (rt.atState ⟨slot.generation+1,true,next⟩)) :
     ∃ u, ffiQueryableEval (.queryable (filterStart.bind x cell)) (request q).packed w =
       submittedResult (some a) u ∧ rt.atState ⟨slot.generation+1,false,next⟩ u := by
   let p := request q
@@ -1431,12 +1443,12 @@ private theorem filterAdmitted (x : Input) (cell : Std.Mutex (BudgetSlot FilterB
       change (pay slot.budget.1 p.cost).map (fun n => (n,p.publicMap :: slot.budget.2)) = _
       rw [granted]
       rfl
-    obtain ⟨v,res,_,finish⟩ := odometer.serial_admitWithWrites x.val x.property (· radius) pay cell rt p.packed p.key
+    obtain ⟨v,res,pending,finish⟩ := odometer.serial_admitWithWrites x.val x.property (· radius) pay cell rt p.packed p.key
       p.checked slot idle p.cost rem p.prepared granted w entry
       (commitAllowed .filter slot idle q _ acceptedRequest) (finishAllowed .filter _ _)
     have atReserve : resultWorld (odometer.reserve (· radius) pay cell p.publicMap w) = v :=
       congrArg resultWorld res
-    obtain ⟨z,draw,after⟩ := SourceAt.release a t (atReserve ▸ src) (requestFollows x q) onTrace
+    obtain ⟨z,draw,after⟩ := SourceAt.release a t (atReserve ▸ src) pending preserve (requestFollows x q) onTrace
     have framed : rt.atState ⟨slot.generation+1,true,(rem,p.publicMap :: slot.budget.2)⟩
         (resultWorld (runRelease ((p.key ▸ p.packed.value : odometer.input.kind.Meas Value).eval x.val) v)) := by
       rw [draw]
@@ -1468,22 +1480,22 @@ private theorem nativeDenied (cells : NativeCells) (heap : NativeHeapStepsWithin
   exact ⟨u,ret,unchanged ▸ cells.updated heap s i u (s.owners.get i) done⟩
 
 private theorem nativeAdmitted (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope)
-    (x : Input) (s : State) (q : Request) (i : Owner) (live : some i ∈ s.tokens)
+    (io : NativeEntropyHeap (fun i => BudgetSlot (Budget i)) view) (x : Input) (s : State) (q : Request) (i : Owner) (live : some i ∈ s.tokens)
     (idle : s.idle) (next : Budget i) (accepted : charge i (s.owners.get i).budget q = some next)
     (w : World) (entry : cells.Live view s w) (ω : Entropy.Stream)
     (a : Value) (t : Sampling.Trace ((request q).sampler x).logical a) (onTrace : ω ∈ Entropy.cylinder t.val)
-    (src : SourceAt (admitWorld cells i q w) ω t.val.length
-      ((cells.mutex heap s i).atState (chargedSlot s i next))) :
+    (src : SourceAt (admitWorld cells i q w) ω t.val.length) :
     ∃ u, ffiQueryableEval (cells.handle x i) (request q).packed w = submittedResult (some a) u ∧
       cells.Live view (s.spend i next) u := by
   have rtEntry := cells.entry heap s i w live entry
   obtain ⟨u,ret,done⟩ : ∃ u, ffiQueryableEval (cells.handle x i) (request q).packed w =
       submittedResult (some a) u ∧
       (cells.mutex heap s i).atState ⟨(s.owners.get i).generation+1,false,next⟩ u := by
+    have preserve := cells.entropyFrame heap io s i ⟨(s.owners.get i).generation+1,true,next⟩
     cases i
-    · exact fixedAdmitted x _ _ q _ (idle _) next accepted w rtEntry ω a t onTrace src
-    · exact fixedAdmitted x _ _ q _ (idle _) next accepted w rtEntry ω a t onTrace src
-    · exact filterAdmitted x _ _ q _ (idle _) next accepted w rtEntry ω a t onTrace src
+    · exact fixedAdmitted x _ _ q _ (idle _) next accepted w rtEntry ω a t onTrace src preserve
+    · exact fixedAdmitted x _ _ q _ (idle _) next accepted w rtEntry ω a t onTrace src preserve
+    · exact filterAdmitted x _ _ q _ (idle _) next accepted w rtEntry ω a t onTrace src preserve
   exact ⟨u,ret,cells.updated heap s i u _ done⟩
 
 private theorem nativeReport (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope)
@@ -1636,23 +1648,22 @@ private inductive Pick (x : Input) (ω : Entropy.Stream) : Plan → State → Re
 -- Each source obligation is limited to one reached admitted turn and its
 -- rounded refill horizon. The supplied stream is associated with this
 -- session, including bytes fetched and then discarded by runRelease.
-private def TurnSource (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope) (x : Input)
+private def TurnSource (cells : NativeCells) (x : Input)
     (s : State) (call : Call) (w : World) (ω : Entropy.Stream) : Prop :=
   match call with
   | .submit token q => ∀ i, s.resolve token = some i → ∀ next,
       charge i (s.owners.get i).budget q = some next →
       ∀ a (t : Sampling.Trace ((request q).sampler x).logical a), ω ∈ Entropy.cylinder t.val →
-      Nonempty (SourceAt (admitWorld cells i q w) ω t.val.length
-        ((cells.mutex heap s i).atState (chargedSlot s i next)))
+      Nonempty (SourceAt (admitWorld cells i q w) ω t.val.length)
   | _ => True
 
 set_option maxHeartbeats 1100000 in
 private theorem nativeTurn (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope)
-    (x : Input) (refs : NativeReferences (Owner × Value)) (port : NativePort cells view x refs reachable)
+    (io : NativeEntropyHeap (fun i => BudgetSlot (Budget i)) view) (x : Input) (refs : NativeReferences (Owner × Value)) (port : NativePort cells view x refs reachable)
     (s t : State) (call : Call) (a : Reply) (w : World)
     (atEntry : reachable s w) (entry : cells.Live view s w) (own : cells.Owns x refs s w)
     (idle : s.idle) (ω : Entropy.Stream) (picked : Pick x ω (plan s call) t a)
-    (source : TurnSource cells heap x s call w ω) :
+    (source : TurnSource cells x s call w ω) :
     ∃ u, NativeCall cells x refs s call a w u ∧ cells.Live view t u ∧ cells.Owns x refs t u := by
   cases call with
   | submit token q =>
@@ -1675,7 +1686,7 @@ private theorem nativeTurn (cells : NativeCells) (heap : NativeHeapStepsWithin v
         cases picked with
         | draw _ _ _ v t onTrace =>
           obtain ⟨src⟩ := source i route next grant v t onTrace
-          obtain ⟨u,done,after⟩ := nativeAdmitted cells heap x s q i live idle next grant w entry ω v t onTrace src
+          obtain ⟨u,done,after⟩ := nativeAdmitted cells heap io x s q i live idle next grant w entry ω v t onTrace src
           exact ⟨u,by simpa only [NativeCall,route] using ⟨some v,rfl,done⟩,
             after,port.submitTokens s q i (some v) w u atEntry live done own⟩
   | retain token =>
@@ -1943,7 +1954,7 @@ private abbrev NativeReached.callEntry (cells : NativeCells) (view : NativeHeapV
     analyst h = some call ∧ turnEntry link (plan s call) w ω entry ∧
     cells.Live view s entry ∧ cells.Owns x refs s entry
 
-private structure TurnBackend (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope) (x : Input)
+private structure TurnBackend (cells : NativeCells) (view : NativeHeapView) (x : Input)
     (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink)
     (initial : State) (start : World) : Prop where
   port : NativePort cells view x refs (NativeReached.callEntry cells view x refs analyst link initial start)
@@ -1951,7 +1962,7 @@ private structure TurnBackend (cells : NativeCells) (heap : NativeHeapStepsWithi
     analyst h = some call → plan s call = .draw i q t →
     cells.Live view s w → cells.Owns x refs s w →
     ∀ᵐ ω ∂Entropy.iid, (∃ entry, link w ω entry) ∧ ∀ entry, link w ω entry →
-      cells.Live view s entry ∧ cells.Owns x refs s entry ∧ TurnSource cells heap x s call entry ω
+      cells.Live view s entry ∧ cells.Owns x refs s entry ∧ TurnSource cells x s call entry ω
 
 private abbrev TurnReturn := Entropy.TurnReturn State Reply World
 
@@ -1962,18 +1973,18 @@ private def turnReturns (cells : NativeCells) (view : NativeHeapView) (x : Input
     NativeCall cells x refs s call ret.observed.2 entry ret.world ∧
     cells.Live view ret.observed.1 ret.world ∧ cells.Owns x refs ret.observed.1 ret.world
 
-private theorem turnEntries (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope) (x : Input)
+private theorem turnEntries (cells : NativeCells) (view : NativeHeapView) (x : Input)
     (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink)
-    (initial : State) (start : World) (backend : TurnBackend cells heap x refs analyst link initial start)
+    (initial : State) (start : World) (backend : TurnBackend cells view x refs analyst link initial start)
     (s : State) (h : Log) (w : World) (call : Call)
     (reached : NativeReached cells x refs analyst link initial start s h w) (decision : analyst h = some call)
     (live : cells.Live view s w) (owns : cells.Owns x refs s w) :
     ∀ᵐ ω ∂Entropy.iid, (∃ entry, turnEntry link (plan s call) w ω entry) ∧
       ∀ entry, turnEntry link (plan s call) w ω entry →
-        cells.Live view s entry ∧ cells.Owns x refs s entry ∧ TurnSource cells heap x s call entry ω := by
+        cells.Live view s entry ∧ cells.Owns x refs s entry ∧ TurnSource cells x s call entry ω := by
   cases planned : plan s call with
   | answer t a =>
-    have noDraw (ω : Entropy.Stream) : TurnSource cells heap x s call w ω := by
+    have noDraw (ω : Entropy.Stream) : TurnSource cells x s call w ω := by
       cases call with
       | submit token q =>
         intro i route next grant
@@ -1983,18 +1994,19 @@ private theorem turnEntries (cells : NativeCells) (heap : NativeHeapStepsWithin 
   | draw i q t =>
     simpa only [turnEntry,planned] using backend.source s h w call i q t reached decision planned live owns
 
-private theorem turnReturns_total (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope) (x : Input)
+private theorem turnReturns_total (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope)
+    (io : NativeEntropyHeap (fun i => BudgetSlot (Budget i)) view) (x : Input)
     (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink)
-    (initial : State) (start : World) (backend : TurnBackend cells heap x refs analyst link initial start)
+    (initial : State) (start : World) (backend : TurnBackend cells view x refs analyst link initial start)
     (s : State) (h : Log) (w : World) (call : Call)
     (reached : NativeReached cells x refs analyst link initial start s h w) (decision : analyst h = some call)
     (live : cells.Live view s w) (owns : cells.Owns x refs s w) (idle : s.idle) :
     ∀ᵐ ω ∂Entropy.iid, ∃ ret, turnReturns cells view x refs link s call w ω ret := by
   obtain ⟨_,_,total⟩ := (pickDiscrete x (plan s call)).countablyTotal
-  filter_upwards [turnEntries cells heap x refs analyst link initial start backend s h w call reached decision live owns,
+  filter_upwards [turnEntries cells view x refs analyst link initial start backend s h w call reached decision live owns,
     total] with ω ⟨⟨entry,anchor⟩,valid⟩ ⟨z,_,picked⟩
   obtain ⟨liveEntry,ownEntry,source⟩ := valid entry anchor
-  obtain ⟨u,event,after,owned⟩ := nativeTurn cells heap x refs backend.port s z.1 call z.2 entry
+  obtain ⟨u,event,after,owned⟩ := nativeTurn cells heap io x refs backend.port s z.1 call z.2 entry
     ⟨h,w,call,ω,reached,decision,anchor,liveEntry,ownEntry⟩ liveEntry ownEntry idle ω picked source
   exact ⟨⟨z,u⟩,entry,anchor,picked,event,after,owned⟩
 
@@ -2013,16 +2025,17 @@ private def actualTurnReturns (cells : NativeCells) (x : Input)
   ∃ entry, turnEntry link (plan s call) w ω entry ∧ ret.observed.1 = plannedState (plan s call) ∧
     NativeCall cells x refs s call ret.observed.2 entry ret.world
 
-private theorem turnReturns_ae_eq (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope) (x : Input)
+private theorem turnReturns_ae_eq (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope)
+    (io : NativeEntropyHeap (fun i => BudgetSlot (Budget i)) view) (x : Input)
     (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink)
-    (initial : State) (start : World) (backend : TurnBackend cells heap x refs analyst link initial start)
+    (initial : State) (start : World) (backend : TurnBackend cells view x refs analyst link initial start)
     (s : State) (h : Log) (w : World) (call : Call)
     (reached : NativeReached cells x refs analyst link initial start s h w) (decision : analyst h = some call)
     (live : cells.Live view s w) (owns : cells.Owns x refs s w) (idle : s.idle) :
     ∀ᵐ ω ∂Entropy.iid, ∀ ret, actualTurnReturns cells x refs link s call w ω ret ↔
       turnReturns cells view x refs link s call w ω ret := by
   obtain ⟨_,_,total⟩ := (pickDiscrete x (plan s call)).countablyTotal
-  filter_upwards [turnEntries cells heap x refs analyst link initial start backend s h w call reached decision live owns,
+  filter_upwards [turnEntries cells view x refs analyst link initial start backend s h w call reached decision live owns,
     total] with ω ⟨_,valid⟩ ⟨z,_,picked⟩
   intro ret
   constructor
@@ -2030,7 +2043,7 @@ private theorem turnReturns_ae_eq (cells : NativeCells) (heap : NativeHeapStepsW
     obtain ⟨liveEntry,ownEntry,source⟩ := valid entry anchor
     have atEntry : NativeReached.callEntry cells view x refs analyst link initial start s entry :=
       ⟨h,w,call,ω,reached,decision,anchor,liveEntry,ownEntry⟩
-    obtain ⟨u,event,after,owned⟩ := nativeTurn cells heap x refs backend.port s z.1 call z.2 entry
+    obtain ⟨u,event,after,owned⟩ := nativeTurn cells heap io x refs backend.port s z.1 call z.2 entry
       atEntry liveEntry ownEntry idle ω picked source
     obtain ⟨reply,frame,counts⟩ := nativeTurn_sound cells x refs backend.port s z.1 call z.2 ret.observed.2 entry u
       ret.world atEntry ownEntry ω picked event after owned actual
@@ -2043,9 +2056,10 @@ private noncomputable abbrev nativeTurns (cells : NativeCells) (x : Input)
     (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink) :=
   Entropy.runWorldTurns (actualTurnReturns cells x refs link) analyst
 
-private theorem nativeTurns_eq (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope) (x : Input)
+private theorem nativeTurns_eq (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope)
+    (io : NativeEntropyHeap (fun i => BudgetSlot (Budget i)) view) (x : Input)
     (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink)
-    (initial : State) (start : World) (backend : TurnBackend cells heap x refs analyst link initial start)
+    (initial : State) (start : World) (backend : TurnBackend cells view x refs analyst link initial start)
     (n : Nat) (s : State) (h : Log) (w : World)
     (reached : NativeReached cells x refs analyst link initial start s h w)
     (live : cells.Live view s w) (owns : cells.Owns x refs s w) (idle : s.idle) :
@@ -2055,31 +2069,25 @@ private theorem nativeTurns_eq (cells : NativeCells) (heap : NativeHeapStepsWith
   rintro s h w call ⟨reached,live,owns,idle⟩ decision
   refine ⟨fun ω (z : State × Reply) => Pick x ω (plan s call) z.1 z.2,
     turnReturns cells view x refs link s call w, pickDiscrete x (plan s call),
-    turnReturns_ae_eq cells heap x refs analyst link initial start backend s h w call
+    turnReturns_ae_eq cells heap io x refs analyst link initial start backend s h w call
       reached decision live owns idle,
-    turnReturns_total cells heap x refs analyst link initial start backend s h w call
+    turnReturns_total cells heap io x refs analyst link initial start backend s h w call
       reached decision live owns idle, ?_, ?_⟩
   · rintro ⟨t,a⟩
     exact pickLaw x s call idle t a
   · rintro ω ret ⟨entry,anchor,picked,event,after,owned⟩
     exact ⟨picked,.returned reached decision anchor picked event,after,owned,Pick.idle _ _ _ _ _ _ picked idle⟩
 
-private structure StartupSource (view : NativeHeapView) (w : World) (ω : Entropy.Stream) (used : Nat) where
-  handle : IO.FS.Handle
-  after : World
-  offset : Nat → World → Prop
-  opened : Entropy.openSource w = .ok handle after
-  zero : offset 0 (Std.Mutex.new fixedStart.initial after).state
-  reads : Entropy.RefillsWithin handle ω offset 4096 (Entropy.roundedRefill4096 used)
-  frame : ∀ k u, offset k u →
-    view.atMutex (Std.Mutex.new fixedStart.initial after).val false fixedStart.initial u
+private abbrev StartupSource (w : World) (ω : Entropy.Stream) (used : Nat) :=
+  SourceAt w ω used (fun after => (Std.Mutex.new fixedStart.initial after).state)
 
 private theorem startupOnTrace (r : PackedMeasurement) (made : PackedMeasurement.compose roster = .ok r)
-    (heap : NativeHeapStepsWithin view heapScope) (x : Input) (v : Value) (w : World)
+    (heap : NativeHeapStepsWithin view heapScope) (io : NativeEntropyHeap (fun i => BudgetSlot (Budget i)) view)
+    (x : Input) (v : Value) (w : World)
     (decoded : ∀ inputKey : r.input = key, r.inputSpace.readMember v =
       .ok (show Domain.Carrier r.input.D from inputKey.symm ▸ x.val))
     (ω : Entropy.Stream) (a : Int) (t : Sampling.Trace (laplace.eval x.val).logical a)
-    (onTrace : ω ∈ Entropy.cylinder t.val) (source : StartupSource view w ω t.val.length) :
+    (onTrace : ω ∈ Entropy.cylinder t.val) (source : StartupSource w ω t.val.length) :
     ∃ (cells : NativeCells) (u : World),
       ffiMeasureInvoke r v w =
         .ok (.list #[cells.handle x .first,.mk .int a,cells.handle x .second,cells.handle x .filter]) u ∧
@@ -2092,8 +2100,12 @@ private theorem startupOnTrace (r : PackedMeasurement) (made : PackedMeasurement
       .ok (.queryable (fixedStart.bind x l),c) v₀ := by
     rw [fixedStart.eval_allocated]
   obtain ⟨hk,follows⟩ := packMeasurement_eval_followsWithin key .int laplace x.val (laplaceBound x)
-  have finite := source.reads.ofRounded4096
-  have zero : (fun k u => source.offset k u ∧ k % 4096 = 0) 0 v₀ := ⟨source.zero,rfl⟩
+  have leftAllocated : Std.Mutex.new fixedStart.initial source.after = .mk l v₀ := rfl
+  have leftAtZero := (heap.allocation (heapTracks .first) (heapInitial .first) leftAllocated).1
+  have finite := (source.reads.frame (view.atMutex l false fixedStart.initial)
+    (io.readMutex .first l fixedStart.initial h)).ofRounded4096
+  have zero : (fun k u => (source.offset k u ∧ view.atMutex l false fixedStart.initial u) ∧
+      k % 4096 = 0) 0 v₀ := ⟨⟨source.zero,leftAtZero⟩,rfl⟩
   let mapped : Sampling.Trace ((laplace.eval x.val).map (Value.mk .int)).logical (.mk .int a) :=
     ⟨t.val,by
       rw [Compact.Sampler.map,Compact.Sampler.logical_bind]
@@ -2123,7 +2135,7 @@ private theorem startupOnTrace (r : PackedMeasurement) (made : PackedMeasurement
       have ret : ffiMeasureInvoke r v w = .ok out u :=
         (equation x.val v h w source.after u out (decoded keyEq) source.opened).mpr
           ⟨_,d,.cons leftRun (.cons drawRun (.cons rightRun (.cons filterRun .nil))),rfl⟩
-      have leftAtDraw := source.frame k v₁ atK.1
+      have leftAtDraw := atK.1.2
       have rNew := heap.allocation (heapTracks .second) (heapInitial .second) rightAlloc
       have fNew := heap.allocation (heapTracks .filter) (heapInitial .filter) filterAlloc
       have lr := rNew.2 (heapTracks .first) leftAtDraw
@@ -2172,16 +2184,17 @@ private def startupReturns (r : PackedMeasurement) (view : NativeHeapView) (x : 
   ret.cells.Live view (started ret.ordinary).2 ret.world ∧
   ret.cells.Owns x refs (started ret.ordinary).2 ret.world
 
-private structure ExperimentBackend (r : PackedMeasurement) (heap : NativeHeapStepsWithin view heapScope)
+private structure ExperimentBackend (r : PackedMeasurement) (view : NativeHeapView)
     (x : Input) (v : Value) (before : Entropy.Stream → World) (refs : NativeReferences (Owner × Value))
     (analyst : AnalystWithStartup) (link : TurnLink) : Prop where
+  entropyHeap : NativeEntropyHeap (fun i => BudgetSlot (Budget i)) view
   source : ∀ᵐ ω ∂Entropy.iid, ∀ a (t : Sampling.Trace (laplace.eval x.val).logical a),
-    ω ∈ Entropy.cylinder t.val → Nonempty (StartupSource view (before ω) ω t.val.length)
+    ω ∈ Entropy.cylinder t.val → Nonempty (StartupSource (before ω) ω t.val.length)
   owns : ∀ ω a cells w, traceOutput (laplace.eval x.val) ω a →
     ffiMeasureInvoke r v (before ω) = .ok (startupValue cells x a) w →
     cells.Live view (started a).2 w → cells.Owns x refs (started a).2 w
   turns : ∀ ω ret, startupReturns r view x v before refs ω ret →
-    TurnBackend ret.cells heap x refs (analyst (started ret.ordinary).1) link (started ret.ordinary).2 ret.world
+    TurnBackend ret.cells view x refs (analyst (started ret.ordinary).1) link (started ret.ordinary).2 ret.world
 
 private noncomputable def nativeExperiment (r : PackedMeasurement) (view : NativeHeapView)
     (x : Input) (v : Value) (before : Entropy.Stream → World) (refs : NativeReferences (Owner × Value))
@@ -2197,14 +2210,14 @@ private theorem nativeExperiment_eq (r : PackedMeasurement) (made : PackedMeasur
     (decoded : ∀ inputKey : r.input = key, r.inputSpace.readMember v =
       .ok (show Domain.Carrier r.input.D from inputKey.symm ▸ x.val))
     (refs : NativeReferences (Owner × Value)) (analyst : AnalystWithStartup) (link : TurnLink)
-    (backend : ExperimentBackend r heap x v before refs analyst link) (n : Nat) :
+    (backend : ExperimentBackend r view x v before refs analyst link) (n : Nat) :
     nativeExperiment r view x v before refs analyst link n = (experiment x analyst n).law := by
   let p := laplace.eval x.val
   have normal : p.Normalized := laplace.normalized x.val x.property
   have total : ∀ᵐ ω ∂Entropy.iid, ∃ ret, startupReturns r view x v before refs ω ret := by
     filter_upwards [backend.source,Entropy.ae_trace p.logical p.logical_causal normal] with ω source ⟨a,t,onTrace⟩
     obtain ⟨src⟩ := source a t onTrace
-    obtain ⟨cells,w,ran,live⟩ := startupOnTrace r made heap x v (before ω) decoded ω a t onTrace src
+    obtain ⟨cells,w,ran,live⟩ := startupOnTrace r made heap backend.entropyHeap x v (before ω) decoded ω a t onTrace src
     exact ⟨⟨a,cells,w⟩,⟨t,onTrace⟩,ran,live,backend.owns ω a cells w ⟨t,onTrace⟩ ran live⟩
   have covered : ∀ᵐ ω ∂Entropy.iid, (∃ raw, rawStartupReturns r v before ω raw) ∧
       ∀ raw, rawStartupReturns r v before ω raw → ∃ ret, startupReturns r view x v before refs ω ret ∧
@@ -2223,7 +2236,7 @@ private theorem nativeExperiment_eq (r : PackedMeasurement) (made : PackedMeasur
     (fun a => Law.push (runTurns (step x) (analyst (started a).1) n (started a).2 []).law
       (fun z => ((started a).1,z)) out) (Filter.Eventually.of_forall (by
         intro ω ret returned
-        have law := nativeTurns_eq ret.cells heap x refs _ link _ ret.world (backend.turns ω ret returned)
+        have law := nativeTurns_eq ret.cells heap backend.entropyHeap x refs _ link _ ret.world (backend.turns ω ret returned)
           n _ [] ret.world .started returned.2.2.1 returned.2.2.2 (by intro i; cases i <;> rfl)
         dsimp only
         rw [law]))]
@@ -2239,7 +2252,7 @@ private theorem nativeExperiment_eq_driver (r : PackedMeasurement)
     (decoded : ∀ inputKey : r.input = key, r.inputSpace.readMember v =
       .ok (show Domain.Carrier r.input.D from inputKey.symm ▸ x.val))
     (refs : NativeReferences (Owner × Value)) (analyst : AnalystWithStartup) (link : TurnLink)
-    (backend : ExperimentBackend r heap x v before refs analyst link) (n : Nat) :
+    (backend : ExperimentBackend r view x v before refs analyst link) (n : Nat) :
     nativeExperiment r view x v before refs analyst link n = driverLaw x analyst n := by
   rw [nativeExperiment_eq r made heap x v before decoded refs analyst link backend n,driverLaw_eq]
 
@@ -2258,8 +2271,8 @@ private theorem nativeExportedMap_privacy (r : PackedMeasurement) (same : r.inpu
     (decodeInput : ∀ z (inputKey : r.input = key), r.inputSpace.readMember (input z) =
       .ok (show Domain.Carrier r.input.D from inputKey.symm ▸ z.val))
     (refs : NativeReferences (Owner × Value)) (analyst : AnalystWithStartup) (link : TurnLink)
-    (left : ExperimentBackend r heap x (input x) (before x) refs analyst link)
-    (right : ExperimentBackend r heap y (input y) (before y) refs analyst link) (n : Nat) :
+    (left : ExperimentBackend r view x (input x) (before x) refs analyst link)
+    (right : ExperimentBackend r view y (input y) (before y) refs analyst link) (n : Nat) :
     g.Holds (nativeExperiment r view x (input x) (before x) refs analyst link n)
       (nativeExperiment r view y (input y) (before y) refs analyst link n) := by
   rw [nativeExperiment_eq_driver r made heap x _ _ (decodeInput x) refs analyst link left n,
