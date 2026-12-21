@@ -1,9 +1,11 @@
 module
 
+import OpenDP.Dynamic.Core
 import OpenDP.Dynamic.NativeMutex
 import OpenDP.Dynamic.OwnershipDefinitions
 import OpenDP.QueryableRefinement
 import OpenDP.Samplers
+meta import OpenDP.Dynamic.Core
 meta import OpenDP.Queryable
 meta import OpenDP.QueryableRefinement
 meta import OpenDP.Dynamic.OwnershipDefinitions
@@ -14,6 +16,8 @@ open OpenDP OpenDP.Dynamic
 set_option warningAsError true
 
 private abbrev Slot := BudgetSlot Nat
+private abbrev FilterBudget := (Rat × Rat) × List PrivacyGuarantee
+private abbrev FilterSlot := BudgetSlot FilterBudget
 private abbrev Ref (S : Type) := {_i : Nat // S = Slot}
 
 private structure World where
@@ -23,8 +27,9 @@ private structure World where
   offset : Nat
   sourceOpen : Bool
   tokens : Nat → Nat
+  filter : Option FilterSlot
 
-private def root : World := ⟨#[],#[],fun _ => 0,0,false,fun _ => 0⟩
+private def root : World := ⟨#[],#[],fun _ => 0,0,false,fun _ => 0,none⟩
 private def initial : Slot := BudgetSlot.initial 1
 private def charge (remaining : Nat) : Option Nat :=
   if remaining = 0 then none else some (remaining - 1)
@@ -683,8 +688,130 @@ private theorem TokenBook.stale_stays_stale {b : TokenBook} {j k : Nat}
   unless !finalized.busy && finalized.budget == returned.budget && residual.view == List.replicate 4095 11 do
     throw (IO.userError "completed failure lost its charge or residual cursor")
 
+-- The third cell has the real filter accounting payload, unlike the two
+-- finite-use cells. It shares their entropy, lock array and ownership world.
+private def filterInitial : FilterSlot := BudgetSlot.initial ((3,1),[])
+
+private def mixedStartup (ω : Entropy.Stream) : ByteArray × World :=
+  let (ordinary,w) := startupTurn ω
+  (ordinary,{ (allocateLock w) with
+    filter := some filterInitial
+    tokens := Function.update w.tokens 2 1 })
+
+private def filterCharge : FilterBudget → (PrivacyGuarantee × PrivacyGuarantee) → Option FilterBudget :=
+  recordBudgetCharge (scalarDPFilterCharge (1/4))
+
+private def filterReport (w : World) : Option (Except Error RealizedPrivacyLoss) :=
+  if w.tokens 2 = 0 || w.locks[2]? != some false then none else
+    (w.filter.bind BudgetSlot.ready).map fun budget => reportBudgetLedger budget.2 .ok
+
+-- An unowned or denied filter request keeps the entry world. Exhaustion
+-- in an admitted request is not a completed return from the driver.
+private def filterSubmit (w : World) (ω : Entropy.Stream) (q : PrivacyGuarantee × PrivacyGuarantee)
+    (release : Compact.Sampler (Except E A)) : Option (Except E (Option A) × World × Compact.Cursor) := do
+  let empty := inputCursor ByteArray.empty
+  if w.tokens 2 = 0 || w.locks[2]? != some false then return (.ok none,w,empty)
+  let entry ← w.filter
+  let (current,ticket) := reserveBudgetSlot filterCharge entry q
+  if ticket.isNone then return (.ok none,w,empty)
+  let reserved := { seed w ω with filter := some current }
+  let start := opened reserved
+  let bytes := readBytes start 4096
+  let ((result,after),residual) ← runBudgetCursor filterCharge q release entry (inputCursor bytes)
+  return (result,{ advance start 4096 with filter := some after },residual)
+
+private theorem filterSubmitFrame {w u : World} {ω : Entropy.Stream}
+    {q : PrivacyGuarantee × PrivacyGuarantee} {release : Compact.Sampler (Except E A)}
+    {result : Except E (Option A)} {residual : Compact.Cursor}
+    (returned : filterSubmit w ω q release = some (result,u,residual)) :
+    u.refs = w.refs ∧ u.locks = w.locks ∧ u.tokens = w.tokens := by
+  unfold filterSubmit at returned
+  simp only [Option.bind_eq_bind,Option.pure_def] at returned
+  split at returned
+  · cases returned
+    exact ⟨rfl,rfl,rfl⟩
+  · cases entry : w.filter with
+    | none => simp [entry,Option.bind] at returned
+    | some s =>
+      simp only [entry,Option.bind] at returned
+      split at returned
+      · cases returned
+        exact ⟨rfl,rfl,rfl⟩
+      · split at returned
+        · contradiction
+        · rename_i run wrapped eq
+          obtain ⟨⟨out,next⟩,cursor⟩ := wrapped
+          simp only [Option.some.injEq,Prod.mk.injEq] at returned
+          obtain ⟨_,rfl,_⟩ := returned
+          exact ⟨rfl,rfl,rfl⟩
+
+private theorem filterCommitted {w : World} {entry : FilterSlot} {ω : Entropy.Stream}
+    (owned : w.tokens 2 ≠ 0) (unlocked : w.locks[2]? = some false) (present : w.filter = some entry)
+    (q : PrivacyGuarantee × PrivacyGuarantee) (free : entry.busy = false) (next : Rat × Rat)
+    (allowed : scalarDPFilterCharge (1/4) entry.budget.1 q.1 = some next)
+    (release : Compact.Sampler (Except E A)) :
+    let budget := (next,q.2 :: entry.budget.2)
+    let current : FilterSlot := ⟨entry.generation+1,true,budget⟩
+    let start := opened { seed w ω with filter := some current }
+    filterSubmit w ω q release =
+      (release.run (inputCursor (readBytes start 4096))).map fun (result,residual) =>
+        (result.map some,{ advance start 4096 with
+          filter := some ⟨entry.generation+1,false,budget⟩ },residual) := by
+  have charged : filterCharge entry.budget q = some (next,q.2 :: entry.budget.2) := by
+    simp only [filterCharge,recordBudgetCharge,allowed,Option.map_some]
+  have reserved : reserveBudgetSlot filterCharge entry q =
+      (⟨entry.generation+1,true,(next,q.2 :: entry.budget.2)⟩,some (entry.generation+1)) := by
+    obtain ⟨gen,busy,budget⟩ := entry
+    cases busy <;> first | exact reserveBudgetSlot_accept _ _ _ _ _ charged | contradiction
+  dsimp only
+  simp only [filterSubmit,owned,unlocked,beq_self_eq_true,bne,decide_false,
+    Bool.false_or,Bool.false_eq_true,ite_false,Option.bind_eq_bind,present,Option.bind,reserved,
+    Option.isNone_some,runBudgetCursor_eq,Option.pure_def,finishBudgetSlot,ite_true]
+  cases release.run _ with
+  | none => rfl
+  | some pair => cases pair; rfl
+
+private theorem filterReservedSource (w : World) (ω : Entropy.Stream) (current : FilterSlot) (used : Nat) :
+    source.OpenReadChain { seed w ω with filter := some current } ω used id := by
+  exact seededSource { w with filter := some current } ω used id rfl rfl rfl
+
+private theorem filterDenied {w : World} {entry : FilterSlot} (existsEntry : w.filter = some entry)
+    (q : PrivacyGuarantee × PrivacyGuarantee)
+    (denied : (reserveBudgetSlot filterCharge entry q).2 = none)
+    (ω : Entropy.Stream) (release : Compact.Sampler (Except E A)) :
+    filterSubmit w ω q release = some (.ok none,w,inputCursor ByteArray.empty) := by
+  simp [filterSubmit,existsEntry,denied]
+
+private theorem fixedSubmitFramesFilter {w u : World} {cell : Nat} {ω : Entropy.Stream}
+    {bytes : ByteArray} (returned : admittedTurn w cell ω = some (bytes,u)) : u.filter = w.filter := by
+  obtain ⟨⟨ticket,_,_,_,rfl⟩,_,_,_,_⟩ := admittedSource w u cell ω bytes returned
+  have same (w : World) (f : Slot → Slot) : (transition w cell f).filter = w.filter := by
+    unfold transition
+    split <;> rfl
+  exact (same _ _).trans (same _ _)
+
+/-- info: '_private.tests.seeded_heap_model.0.filterSubmitFrame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms filterSubmitFrame
+
+/-- info: '_private.tests.seeded_heap_model.0.fixedSubmitFramesFilter' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms fixedSubmitFramesFilter
+
+/-- info: '_private.tests.seeded_heap_model.0.filterReservedSource' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms filterReservedSource
+
+/-- info: '_private.tests.seeded_heap_model.0.filterDenied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms filterDenied
+
+/-- info: '_private.tests.seeded_heap_model.0.filterCommitted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms filterCommitted
+
 #eval show IO Unit from do
-  let (ordinary,initialWorld) := startupTurn (fun _ => 7)
+  let (ordinary,initialWorld) := mixedStartup (fun _ => 7)
   let some (a,w) := admittedTurn initialWorld 0 (fun _ => 11)
     | throw (IO.userError "first seeded admission failed")
   let (denied,afterDenial) := submitTurn w 0 (fun _ => 99)
@@ -693,6 +820,22 @@ private theorem TokenBook.stale_stays_stale {b : TokenBook} {j k : Nat}
     throw (IO.userError "denial or between-call budget reports changed")
   let some (b,u) := admittedTurn afterDenial 1 (fun _ => 42)
     | throw (IO.userError "second seeded admission failed")
+  let draw : Compact.Sampler (Except Unit Sampling.Byte) := do
+    let b ← Compact.Sampler.byte
+    pure (.ok b)
+  let loss := PrivacyGuarantee.pureDP (Numerics.ofFloat 1)
+  let excessive := PrivacyGuarantee.pureDP (Numerics.ofFloat 4)
+  let some (.ok (some sampled),v,residual) := filterSubmit u (fun _ => 88) (loss,loss) draw
+    | throw (IO.userError "filter failed to admit")
+  let some (.ok none,after,_) := filterSubmit v (fun _ => 99) (excessive,excessive) draw
+    | throw (IO.userError "filter failed to deny an unaffordable request")
+  let some (.ok report) := filterReport after
+    | throw (IO.userError "filter did not report")
+  unless sampled == 88 && residual.view == List.replicate 4095 88 &&
+      report.approxDP == some (1,0) && after.stream 0 == 88 && after.offset == 4096 &&
+      (after.filter.map fun slot => slot.budget.2.length) == some 1 && after.tokens 2 == 1 &&
+      (after.refs[0]?.map BudgetSlot.budget) == some 0 && (after.refs[1]?.map BudgetSlot.budget) == some 0 do
+    throw (IO.userError "filter ledger, source, or fixed-cell frame changed")
   unless byteView ordinary == List.replicate 4096 7 &&
       byteView a == List.replicate 4096 11 && byteView b == List.replicate 4096 42 &&
       (u.refs[0]?.map BudgetSlot.budget) == some 0 && (u.refs[1]?.map BudgetSlot.budget) == some 0 &&

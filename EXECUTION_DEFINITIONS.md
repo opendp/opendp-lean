@@ -480,7 +480,13 @@ resolves token IDs before submission or reporting. Dropping an ID leaves
 other aliases live, but later retains cannot reissue the dropped ID. The
 fixture checks both a dropped token with surviving aliases and one whose
 cell has no remaining owners, without relying on reclamation or spent budget.
-This covers a two-cell model, not the complete mixed-roster contract.
+An additional mixed fixture allocates a third, typed filter cell after the
+ordinary read and second allocation. It uses `scalarDPFilterCharge`,
+`recordBudgetCharge`, `runBudgetCursor`, and `reportBudgetLedger`: a successful
+charge records the request once, a denial keeps the exact entry world, and
+filter and fixed-cell submissions preserve each other's slots. The two fixed
+cells still use the finite-use model, and the addressed ownership proof does
+not yet cover the filter cell. This is not the complete mixed-roster contract.
 The native specializations still leave runtime correspondence and ABI handle
 ownership as deployment premises. Separately, the mixed-roster C ABI test
 in `tests/ffi.py` exercises startup, admission, aliasing and release on the
