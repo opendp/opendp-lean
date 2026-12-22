@@ -587,11 +587,11 @@ correspondence. They are moved to the kept layer as the migrated case needs
 them; there is no up-front classification, and nothing is deleted until a
 phase passes. Starting list of mathematics already identified:
 
-- the `*_rosterLeaf` theorems in `PackedBudgetLeaves.lean` and
-  `PackedRDPLeaves.lean` (`fixedDPStart_rosterLeaf`,
-  `scalarDPFilterStart_rosterLeaf`, `fixedZCDPStart_rosterLeaf`,
-  `scalarZCDPFilterStart_rosterLeaf`, `fixedRDPStart_rosterLeaf`,
-  `exactRDPFilterStart_rosterLeaf`, `rdpCap_rosterLeaf`);
+- the `*_rosterLeaf` theorems: `fixedDPStart_rosterLeaf`,
+  `scalarDPFilterStart_rosterLeaf`, `fixedZCDPStart_rosterLeaf` and
+  `scalarZCDPFilterStart_rosterLeaf` in `PackedBudgetLeaves.lean`;
+  `fixedRDPStart_rosterLeaf` and `exactRDPFilterStart_rosterLeaf` in
+  `PackedRDPLeaves.lean`; `rdpCap_rosterLeaf` in `RecursiveMixedRDP.lean`;
 - the `*_asChild` and `*_contextualAsChild` selection theorems;
 - the registry results for dynamically growing rosters.
 
