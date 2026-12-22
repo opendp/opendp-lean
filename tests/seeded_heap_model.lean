@@ -4,7 +4,7 @@ import OpenDP.Dynamic.Core
 import OpenDP.Dynamic.NativeMutex
 import OpenDP.Dynamic.ReferenceStartup
 import OpenDP.Dynamic.ReferenceReopen
-import OpenDP.Dynamic.ReferenceNativeStartup
+import OpenDP.Dynamic.ReferenceRouter
 import OpenDP.Dynamic.OwnershipDefinitions
 import OpenDP.Measurements.Laplace
 import OpenDP.QueryableRefinement
@@ -188,6 +188,28 @@ private theorem mixedNativeStartup (z : Entropy.Stream × Entropy.Stream)
   exact ⟨raws,nu,w,first,second,exec,last,apart,roster,firstRoute,secondRoute⟩
 
 #print axioms mixedNativeStartup
+
+open ReferenceModel in
+-- Resolve two different payload types in one reached heap. Neither
+-- operation reindexes the heap or assumes the old startup payloads.
+private theorem mixedReachedResolve
+    {related : Void IO.RealWorld → World referenceSlots → Prop}
+    {named : ∀ i, Std.Mutex (referenceSlots i) → CellName → Prop}
+    {render : ∀ i, Nat → Option (Std.Mutex (referenceSlots i)) → Value}
+    {nw : Void IO.RealWorld} {w : World referenceSlots} {first second : CellName} {a b c : Value}
+    (session : ReachedRoster named render [false,true,false] mixedValues [some first,some second,none] [a,b,c] related nw w)
+    (heldA : w.aliases first.2 ≠ 0) (heldB : w.aliases second.2 ≠ 0)
+    (transport : ∀ i name cell, named i cell name → NativeCell i name cell related) :
+    ∃ (n : Nat) (flag : Bool) (nc : Std.Mutex Nat) (bc : Std.Mutex Bool),
+      NativeCell false first nc related ∧ NativeCell true second bc related ∧
+      atCell false first n w ∧ atCell true second flag w := by
+  obtain ⟨_,n,nc,simN,_,liveN⟩ := session.resolveAt (k := 0) (i := false) rfl rfl rfl heldA
+    (rfl : Nat = referenceSlots false) (transport false first)
+  obtain ⟨_,flag,bc,simB,_,liveB⟩ := session.resolveAt (k := 1) (i := true) rfl rfl rfl heldB
+    (rfl : Bool = referenceSlots true) (transport true second)
+  exact ⟨n,flag,nc,bc,simN,simB,liveN,liveB⟩
+
+#print axioms mixedReachedResolve
 
 -- The analyst stops after a zero, otherwise it requests another geometric
 -- draw. Starting at a physical history exercises reopening with no shared

@@ -217,6 +217,25 @@ theorem NativeCell.snapshot {i c cell related} (sim : NativeCell (Slot := Slot) 
         cases tok
         exact ⟨nu,nativeSnapshot_eq cell f lock read unlock,restore ▸ sim.unlock rv ul unlock⟩
 
+/-- Present a mutex at the caller's payload type in a heterogeneous heap. -/
+abbrev NativeCellAt {S : Type} (i : I) (typed : S = Slot i) (c : Nat × Nat)
+    (cell : Std.Mutex S) (related : Void IO.RealWorld → World Slot → Prop) : Prop :=
+  NativeCell i c (cast (congrArg Std.Mutex typed) cell) related
+
+theorem NativeCellAt.transition {S : Type} {i : I} {typed : S = Slot i} {c cell related}
+    (sim : NativeCellAt i typed c cell related) {nw w s} (start : related nw w)
+    (good : WellNamed w) (live : atCell i c (cast typed s) w) (f : S → S × A) :
+    ∃ nu, mutexTransition cell f nw = .mk (f s).2 nu ∧ related nu (writeCell w i c (cast typed (f s).1)) := by
+  cases typed
+  exact NativeCell.transition sim start good live f
+
+theorem NativeCellAt.snapshot {S : Type} {i : I} {typed : S = Slot i} {c cell related}
+    (sim : NativeCellAt i typed c cell related) {nw w s} (start : related nw w)
+    (live : atCell i c (cast typed s) w) (f : S → A) :
+    ∃ nu, mutexSnapshot cell f nw = .mk (f s) nu ∧ related nu w := by
+  cases typed
+  exact NativeCell.snapshot sim start live f
+
 /-- Deployment correspondence for the two allocations made by a typed
     startup. The lock allocation also publishes the initial logical owner
     name; this does not model physical lifetime or client-side retain. -/
@@ -245,16 +264,11 @@ def NativeOpen (related : Void IO.RealWorld → World Slot → Prop) : Prop :=
   ∀ nw w, related nw w → ∃ handle nu, Entropy.openSource nw = .ok handle nu ∧ related nu w ∧
     NativeReads false (w.head false) handle related
 
-/-- The selected accountant can live alongside arbitrary other slot types. -/
-abbrev AdmissionSlots (other : I → Type) (S : Type) : Option I → Type
-  | none => S
-  | some i => other i
-
 /-- A reference buffered path refines the exact exported submission for
     a sampler-backed declared-outcome evaluator. The privacy map charged is
     the one on the actual submitted value, even when the ABI result is an
     error. Native correspondence uses only the named primitive premises. -/
-theorem ffi_admittedPath (other : I → Type) (o : PackedOdometer)
+theorem ffi_admittedPath (o : PackedOdometer)
     (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
     {R C : Type} (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
     (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (name : Nat × Nat)
@@ -267,16 +281,17 @@ theorem ffi_admittedPath (other : I → Type) (o : PackedOdometer)
     (admitted : charge slot.budget.1 cost = some next)
     (sampler : Compact.Sampler (Except Error Value))
     (eval : (show o.input.kind.Meas Value from hk ▸ p.value).eval x = (samplerRelease sampler).raiseOutcome)
-    {related : Void IO.RealWorld → World (AdmissionSlots other (BudgetSlot (R × List o.ChildMap))) → Prop}
-    (heap : NativeCell none name state related) (opens : NativeOpen related)
-    {nw w} (start : related nw w) (good : WellNamed w) (live : atCell none name slot w)
+    {i : I} (typed : BudgetSlot (R × List o.ChildMap) = Slot i)
+    {related : Void IO.RealWorld → World Slot → Prop}
+    (heap : NativeCellAt i typed name state related) (opens : NativeOpen related)
+    {nw w} (start : related nw w) (good : WellNamed w) (live : atCell i name (cast typed slot) w)
     {h chunks a d drawn} (path : SamplerPath sampler false h sampler.initial (Compact.cursor []) w chunks a d drawn) :
     let m : o.input.kind.Meas Value := hk ▸ p.value
     let out := ffiQueryableEval (.queryable (o.bindState x hx prepare charge state)) p nw
     let closed : BudgetSlot (R × List o.ChildMap) := ⟨slot.generation+1,false,(next,m.map::slot.budget.2)⟩
-    let final := writeCell drawn none name closed
+    let final := writeCell drawn i name (cast typed closed)
     related (resultWorld out) final ∧ resultTag out = a.mapError Error.code ∧
-      atCell none name closed final ∧
+      atCell i name (cast typed closed) final ∧
       WellNamed final ∧ Relation.ReflTransGen Boundary w final ∧ final.aliases = w.aliases ∧
       final.owner = w.owner ∧ final.stream = w.stream ∧
       final.head = drawn.head ∧
@@ -284,13 +299,13 @@ theorem ffi_admittedPath (other : I → Type) (o : PackedOdometer)
   let m : o.input.kind.Meas Value := hk ▸ p.value
   let budget := (next,m.map::slot.budget.2)
   let charged : BudgetSlot (R × List o.ChildMap) := ⟨slot.generation+1,true,budget⟩
-  let reserved := writeCell w none name charged
+  let reserved := writeCell w i name (cast typed charged)
   have chargeEq : recordBudgetCharge charge slot.budget (cost,m.map) = some budget := by
     simp [recordBudgetCharge,admitted,budget]
   have commit : commitBudgetSlot slot slot.generation budget = (charged,some (slot.generation+1)) := by
     simp [commitBudgetSlot,idle,charged]
-  obtain ⟨snap,snapshot,atSnap⟩ := heap.snapshot start live id
-  obtain ⟨nw',write,atReserve⟩ := heap.transition atSnap good live (fun s => commitBudgetSlot s slot.generation budget)
+  obtain ⟨snap,snapshot,atSnap⟩ := NativeCellAt.snapshot heap start live id
+  obtain ⟨nw',write,atReserve⟩ := NativeCellAt.transition heap atSnap good live (fun s => commitBudgetSlot s slot.generation budget)
   rw [commit] at write atReserve
   have reserve : o.reserve prepare charge state m.map nw = .ok
       (some (mutexTransition state (fun s => (finishBudgetSlot s (slot.generation+1),())))) nw' := by
@@ -303,25 +318,25 @@ theorem ffi_admittedPath (other : I → Type) (o : PackedOdometer)
   let returnedWorld := advance reserved false n
   have original : drawn = advance w false n := path.end_eq
   have replayed : SamplerPath sampler false (w.head false) sampler.initial (Compact.cursor [])
-      reserved chunks a d returnedWorld := ((path.reanchor (w.head false) le_rfl).replay (Other := AdmissionSlots other (BudgetSlot (R × List o.ChildMap)))).2
+      reserved chunks a d returnedWorld := ((path.reanchor (w.head false) le_rfl).replay (Other := Slot)).2
         reserved le_rfl rfl
   obtain ⟨returned,call,atDrawn⟩ := replayed.nativeOutcome reads openCall atOpen
-  have goodDrawn : WellNamed returnedWorld := (Boundary.write live charged).preserves good
-  have reserveFrame := transitionPath w none name slot charged live (good.disjoint live)
-  have liveDrawn : atCell none name charged returnedWorld := reserveFrame.2.2.2.2.1
-  obtain ⟨last,finish,atLast⟩ := heap.transition atDrawn goodDrawn liveDrawn
+  have goodDrawn : WellNamed returnedWorld := (Boundary.write live (cast typed charged)).preserves good
+  have reserveFrame := transitionPath w i name _ (cast typed charged) live (good.disjoint live)
+  have liveDrawn : atCell i name (cast typed charged) returnedWorld := reserveFrame.2.2.2.2.1
+  obtain ⟨last,finish,atLast⟩ := NativeCellAt.transition heap atDrawn goodDrawn liveDrawn
     (fun s => (finishBudgetSlot s (slot.generation+1),()))
   let closed : BudgetSlot (R × List o.ChildMap) := ⟨slot.generation+1,false,budget⟩
   have finishEq : finishBudgetSlot charged (slot.generation+1) = closed := by simp [finishBudgetSlot,charged,closed]
   rw [finishEq] at atLast
-  have finalEq : writeCell returnedWorld none name closed = writeCell drawn none name closed := by
+  have finalEq : writeCell returnedWorld i name (cast typed closed) = writeCell drawn i name (cast typed closed) := by
     rw [original]
     simp [returnedWorld,reserved,writeCell,setLock,setRef,advance,Function.update_self,
       Array.setIfInBounds_setIfInBounds]
   rw [finalEq] at atLast
-  have finalFrame := transitionPath returnedWorld none name charged closed liveDrawn (goodDrawn.disjoint liveDrawn)
-  have steps := ((Relation.ReflTransGen.single (.write live charged)).trans replayed.boundaries).tail
-    (Boundary.write liveDrawn closed)
+  have finalFrame := transitionPath returnedWorld i name _ (cast typed closed) liveDrawn (goodDrawn.disjoint liveDrawn)
+  have steps := ((Relation.ReflTransGen.single (.write live (cast typed charged))).trans replayed.boundaries).tail
+    (Boundary.write liveDrawn (cast typed closed))
   have sub : (o.bindState x hx prepare charge state).submit p nw =
       (match a with | .ok y => .ok y last | .error e => .error e last) := by
     rw [o.submit_apply x hx prepare charge state p hk nw,compatible]
@@ -343,7 +358,7 @@ theorem ffi_admittedPath (other : I → Type) (o : PackedOdometer)
     refine (congrArg Prod.snd adapt).trans ?_
     cases a <;> rfl
   · rw [← finalEq]; exact finalFrame.2.2.2.2.1
-  · rw [← finalEq]; exact (Boundary.write liveDrawn closed).preserves goodDrawn
+  · rw [← finalEq]; exact (Boundary.write liveDrawn (cast typed closed)).preserves goodDrawn
   · rw [← finalEq]; exact steps
   · rw [original]; rfl
   · rw [original]; rfl
@@ -357,7 +372,7 @@ open MeasureTheory in
     with the sampler's point mass on any ready physical history. Glue a
     continuation using the actual native return world and the exact
     finalized reference slot, even on declared errors. -/
-theorem ffi_admittedContinue (other : I → Type) (o : PackedOdometer)
+theorem ffi_admittedContinue (o : PackedOdometer)
     (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
     {R C : Type} (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
     (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (name : Nat × Nat)
@@ -369,22 +384,24 @@ theorem ffi_admittedContinue (other : I → Type) (o : PackedOdometer)
     (admitted : charge slot.budget.1 cost = some next)
     (sampler : Compact.Sampler (Except Error Value)) (normal : sampler.Normalized)
     (eval : (show o.input.kind.Meas Value from hk ▸ p.value).eval x = (samplerRelease sampler).raiseOutcome)
-    {related : Void IO.RealWorld → World (AdmissionSlots other (BudgetSlot (R × List o.ChildMap))) → Prop}
-    (heap : NativeCell none name state related) (opens : NativeOpen related)
-    (xs ys : List Sampling.Byte) (w : (Entropy.Stream × Entropy.Stream) → World (AdmissionSlots other (BudgetSlot (R × List o.ChildMap))))
+    {i : I} (typed : BudgetSlot (R × List o.ChildMap) = Slot i)
+    {related : Void IO.RealWorld → World Slot → Prop}
+    (heap : NativeCellAt i typed name state related) (opens : NativeOpen related)
+    (xs ys : List Sampling.Byte) (w : (Entropy.Stream × Entropy.Stream) → World Slot)
     (nw : (Entropy.Stream × Entropy.Stream) → Void IO.RealWorld)
     (ready : ∀ z ∈ history xs ys, (w z).stream false = z.1 ∧ (w z).head false = xs.length ∧
-      related (nw z) (w z) ∧ WellNamed (w z) ∧ atCell none name slot (w z))
+      related (nw z) (w z) ∧ WellNamed (w z) ∧ atCell i name (cast typed slot) (w z))
     (a : Except Error Value)
-    (cont : (Entropy.Stream × Entropy.Stream) → Void IO.RealWorld →
-      World (AdmissionSlots other (BudgetSlot (R × List o.ChildMap))) → Prop)
+    (cont : (Entropy.Stream × Entropy.Stream) → Void IO.RealWorld → World Slot → Prop)
     (laterMass : ENNReal)
     (after : ∀ bs, Fetches sampler bs a →
       let closed : BudgetSlot (R × List o.ChildMap) := ⟨slot.generation+1,false,(next,(show o.input.kind.Meas Value from hk ▸ p.value).map::slot.budget.2)⟩
-      let u := fun z => writeCell (advance (w z) false bs.length) none name closed
+      let u := fun z => writeCell (advance (w z) false bs.length) i name (cast typed closed)
       let abi := fun z => ffiQueryableEval (.queryable (o.bindState x hx prepare charge state)) p (nw z)
       (∀ z ∈ FetchPart xs ys bs, (u z).stream false = z.1 ∧ (u z).head false = (xs ++ bs).length ∧
-        related (resultWorld (abi z)) (u z) ∧ atCell none name closed (u z) ∧ WellNamed (u z)) →
+        related (resultWorld (abi z)) (u z) ∧ resultTag (abi z) = a.mapError Error.code ∧
+        atCell i name (cast typed closed) (u z) ∧ WellNamed (u z) ∧
+        Relation.ReflTransGen Boundary (w z) (u z)) →
       let event := FetchPart xs ys bs ∩ {z | cont z (resultWorld (abi z)) (u z)}
       MeasurableSet event ∧ coins event = coins (FetchPart xs ys bs) * laterMass) :
     let m : o.input.kind.Meas Value := hk ▸ p.value
@@ -392,14 +409,14 @@ theorem ffi_admittedContinue (other : I → Type) (o : PackedOdometer)
     let out z := ffiQueryableEval (.queryable (o.bindState x hx prepare charge state)) p (nw z)
     let event := history xs ys ∩ {z | ∃ chunks d u,
       SamplerPath sampler false 0 sampler.initial (Compact.cursor []) (w z) chunks a d u ∧
-      related (resultWorld (out z)) (writeCell u none name closed) ∧ resultTag (out z) = a.mapError Error.code ∧
-      cont z (resultWorld (out z)) (writeCell u none name closed)}
+      related (resultWorld (out z)) (writeCell u i name (cast typed closed)) ∧ resultTag (out z) = a.mapError Error.code ∧
+      cont z (resultWorld (out z)) (writeCell u i name (cast typed closed))}
     MeasurableSet event ∧ coins event = (coins (history xs ys) * sampler.law a) * laterMass := by
   dsimp only
   have readyEntropy : ∀ z ∈ history xs ys, (w z).stream false = z.1 ∧ (w z).head false = xs.length :=
     fun z h => ⟨(ready z h).1,(ready z h).2.1⟩
   let closed : BudgetSlot (R × List o.ChildMap) := ⟨slot.generation+1,false,(next,(show o.input.kind.Meas Value from hk ▸ p.value).map::slot.budget.2)⟩
-  let carry := fun (_ : Except Error Value) (u : World (AdmissionSlots other (BudgetSlot (R × List o.ChildMap)))) => writeCell u none name closed
+  let carry := fun (_ : Except Error Value) (u : World Slot) => writeCell u i name (cast typed closed)
   let resumeAt := fun z u => cont z (resultWorld (ffiQueryableEval (.queryable (o.bindState x hx prepare charge state)) p (nw z))) u
   rw [show history xs ys ∩ {z | ∃ chunks d u,
       SamplerPath sampler false 0 sampler.initial (Compact.cursor []) (w z) chunks a d u ∧ _} =
@@ -410,20 +427,21 @@ theorem ffi_admittedContinue (other : I → Type) (o : PackedOdometer)
     · rintro ⟨past,chunks,d,u,path,_,_,resume⟩; exact ⟨past,chunks,d,u,path,resume⟩
     · rintro ⟨past,chunks,d,u,path,resume⟩
       obtain ⟨_,_,start,good,live⟩ := ready z past
-      have hit := ffi_admittedPath other o x hx prepare charge state name p hk compatible slot idle cost next
-        prepared admitted sampler eval heap opens start good live path
+      have hit := ffi_admittedPath o x hx prepare charge state name p hk compatible slot idle cost next
+        prepared admitted sampler eval typed heap opens start good live path
       exact ⟨past,chunks,d,u,path,hit.1,hit.2.1,resume⟩]
   exact fresh_continue sampler normal xs ys w readyEntropy carry (fun _ _ => rfl) (fun _ _ => rfl)
     a resumeAt laterMass (fun bs fetch entropyReady => after bs fetch (fun z here => by
       obtain ⟨st,hd,start,good,live⟩ := ready z (mem_fetchPart.mp here).1
       obtain ⟨_,_,path⟩ := fetch.replay (w z) (by rw [st,hd]; exact (mem_fetchPart.mp here).2)
-      have hit := ffi_admittedPath other o x hx prepare charge state name p hk compatible slot idle cost next
-        prepared admitted sampler eval heap opens start good live path
-      exact ⟨(entropyReady z here).1,(entropyReady z here).2,hit.1,hit.2.2.1,hit.2.2.2.1⟩))
+      have hit := ffi_admittedPath o x hx prepare charge state name p hk compatible slot idle cost next
+        prepared admitted sampler eval typed heap opens start good live path
+      obtain ⟨related,tag,live,well,steps,_⟩ := hit
+      exact ⟨(entropyReady z here).1,(entropyReady z here).2,related,tag,live,well,steps⟩))
 
 /-- An unaffordable checked request returns its actual ABI denial without
     opening either source or changing the reference world. -/
-theorem ffi_denied (other : I → Type) (o : PackedOdometer)
+theorem ffi_denied (o : PackedOdometer)
     (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
     {R C : Type} (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
     (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (name : Nat × Nat)
@@ -433,12 +451,13 @@ theorem ffi_denied (other : I → Type) (o : PackedOdometer)
     (slot : BudgetSlot (R × List o.ChildMap)) (cost : C)
     (prepared : prepare (show o.input.kind.Meas Value from hk ▸ p.value).map = .ok cost)
     (denied : charge slot.budget.1 cost = none)
-    {related : Void IO.RealWorld → World (AdmissionSlots other (BudgetSlot (R × List o.ChildMap))) → Prop}
-    (heap : NativeCell none name state related) {nw w} (start : related nw w) (live : atCell none name slot w) :
+    {i : I} (typed : BudgetSlot (R × List o.ChildMap) = Slot i)
+    {related : Void IO.RealWorld → World Slot → Prop}
+    (heap : NativeCellAt i typed name state related) {nw w} (start : related nw w) (live : atCell i name (cast typed slot) w) :
     ∃ nu, ffiQueryableEval (.queryable (o.bindState x hx prepare charge state)) p nw =
       .error Error.failedFunction.code nu ∧ related nu w := by
   let m : o.input.kind.Meas Value := hk ▸ p.value
-  obtain ⟨nu,snapshot,atSnap⟩ := heap.snapshot start live id
+  obtain ⟨nu,snapshot,atSnap⟩ := NativeCellAt.snapshot heap start live id
   have reserve : o.reserve prepare charge state m.map nw = .ok none nu := by
     rw [o.reserve_apply,prepared]
     simp only
@@ -452,19 +471,20 @@ theorem ffi_denied (other : I → Type) (o : PackedOdometer)
 
 /-- Covered reporting uses the same retained ledger without advancing
     either source or changing reference alias state. -/
-theorem ffi_report (other : I → Type) (o : PackedOdometer)
+theorem ffi_report (o : PackedOdometer)
     (radius : Metric.Distance o.input.kind.M) (x : Domain.Carrier o.input.kind.D)
     (hx : Domain.member o.input.domain x) {R : Type} (charge : R → PrivacyGuarantee → Option R)
     (cell : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (name : Nat × Nat)
     (slot : BudgetSlot (R × List o.ChildMap))
     (distance : Value) (raw : o.input.kind.distance.denote) (hd : distance.readDistance o.input.kind = .ok raw)
     (covered : o.input.covers (cast o.input.kind.distance_eq.symm raw) radius = true)
-    {related : Void IO.RealWorld → World (AdmissionSlots other (BudgetSlot (R × List o.ChildMap))) → Prop}
-    (heap : NativeCell none name cell related) {nw w} (start : related nw w) (live : atCell none name slot w) :
+    {i : I} (typed : BudgetSlot (R × List o.ChildMap) = Slot i)
+    {related : Void IO.RealWorld → World Slot → Prop}
+    (heap : NativeCellAt i typed name cell related) {nw w} (start : related nw w) (live : atCell i name (cast typed slot) w) :
     ∃ nu, ffiOdometerPrivacyLoss (.queryable (o.bindFilterState radius x hx charge cell)) distance nw =
       EIO.ofExcept (((reportBudgetLedger slot.budget.2 (· (cast o.input.kind.distance_eq.symm raw))).map
         Value.realizedLoss).mapError Error.code) nu ∧ related nu w := by
-  obtain ⟨nu,snapshot,atSnap⟩ := heap.snapshot start live (fun s => s.budget.2)
+  obtain ⟨nu,snapshot,atSnap⟩ := NativeCellAt.snapshot heap start live (fun s => s.budget.2)
   exact ⟨nu,by rw [o.ffiFilterReport_snapshot radius x hx charge cell distance raw hd covered nw,snapshot],atSnap⟩
 
 #print axioms NativeAllocation.startup

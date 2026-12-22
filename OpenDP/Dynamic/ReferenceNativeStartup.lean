@@ -242,12 +242,13 @@ theorem nativeStartupLeaf_ordinary {related : Void IO.RealWorld → World Slot �
   rfl
 
 private theorem nativeStartupLeaf_allocated {related : Void IO.RealWorld → World Slot → Prop}
-    (alloc : NativeAllocation related named) (i : I) (s : Slot i) (a : A)
-    (sample : init i = Compact.Sampler.pure (a,some s))
+    (alloc : NativeAllocation related named) (i : I) {S : Type} (typed : S = Slot i) (s : S) (a : A)
+    (sample : init i = Compact.Sampler.pure (a,some (cast typed s)))
     (exactEval : ∀ handle c (nw : Void IO.RealWorld), eval i handle c nw =
       match Std.Mutex.new s nw with
-      | .mk cell nu => .ok (render i a (some cell),c) nu) :
+      | .mk cell nu => .ok (render i a (some (cast (congrArg Std.Mutex typed) cell)),c) nu) :
     NativeStartupLeaf related named init render eval i := by
+  cases typed
   intro h handle c w chunks v d u nw _ start run
   revert run
   rw [sample]
@@ -257,27 +258,28 @@ private theorem nativeStartupLeaf_allocated {related : Void IO.RealWorld → Wor
   obtain ⟨result,cursor,_,world⟩ := run.unique base
   subst v d u
   obtain ⟨cell,nu,call,name,finish⟩ := alloc.startup i s start
-  exact ⟨render i a (some cell),nu,by rw [exactEval,call],finish,cell,name,rfl⟩
+  exact ⟨render i a (some cell),nu,by rw [exactEval,call]; rfl,finish,cell,name,rfl⟩
 
 /-- The checked filter initializer is an entropy-free leaf. Its native
     output is the filter closure bound to the very allocated ledger cell. -/
-theorem nativeStartupLeaf_filter {R : Type} (other : I → Type) (o : PackedOdometer)
+theorem nativeStartupLeaf_filter {R : Type} (o : PackedOdometer)
     (radius : Metric.Distance o.input.kind.M) (initial : R)
     (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
     (x : Domain.Carrier o.input.kind.D) (valid : Domain.member o.input.domain x)
-    {related : Void IO.RealWorld → World (AdmissionSlots other (BudgetSlot (R × List o.ChildMap))) → Prop}
-    {named : ∀ i, Std.Mutex (AdmissionSlots other (BudgetSlot (R × List o.ChildMap)) i) → CellName → Prop}
+    {i : I} (typed : BudgetSlot (R × List o.ChildMap) = Slot i)
+    {related : Void IO.RealWorld → World Slot → Prop}
     (alloc : NativeAllocation related named)
-    (init : ∀ i, Compact.Sampler (Unit × Option (AdmissionSlots other (BudgetSlot (R × List o.ChildMap)) i)))
-    (render : ∀ i, Unit → Option (Std.Mutex (AdmissionSlots other (BudgetSlot (R × List o.ChildMap)) i)) → Value)
-    (eval : Option I → Release Value)
-    (sample : init none = Compact.Sampler.pure ((),some (BudgetSlot.initial (initial,[]))))
-    (output : ∀ cell, render none () (some cell) = .queryable (o.bindFilterState radius x valid charge cell))
+    (init : ∀ j, Compact.Sampler (Unit × Option (Slot j)))
+    (render : ∀ j, Unit → Option (Std.Mutex (Slot j)) → Value)
+    (eval : I → Release Value)
+    (sample : init i = Compact.Sampler.pure ((),some (cast typed (BudgetSlot.initial (initial,[])))))
+    (output : ∀ cell, render i () (some (cast (congrArg Std.Mutex typed) cell)) =
+      .queryable (o.bindFilterState radius x valid charge cell))
     (exactEval : ∀ hk : (packOdometerFilter o radius initial charge privacy).input = o.input.kind,
-      eval none = (show o.input.kind.Meas Value from hk ▸ (packOdometerFilter o radius initial charge privacy).value).eval x) :
-    NativeStartupLeaf related named init render eval none := by
-  apply nativeStartupLeaf_allocated alloc none _ () sample
+      eval i = (show o.input.kind.Meas Value from hk ▸ (packOdometerFilter o radius initial charge privacy).value).eval x) :
+    NativeStartupLeaf related named init render eval i := by
+  apply nativeStartupLeaf_allocated alloc i typed _ () sample
   intro handle c nw
   obtain ⟨key,eq⟩ := packOdometerFilter_eval_allocated o radius initial charge privacy x valid handle c nw
   rw [exactEval key,eq]
@@ -286,23 +288,24 @@ theorem nativeStartupLeaf_filter {R : Type} (other : I → Type) (o : PackedOdom
 
 /-- Fixed-budget composition publishes its reservation closure over the
     fresh slot, with no report ledger and no startup entropy draw. -/
-theorem nativeStartupLeaf_budget {R : Type} (other : I → Type) (s : PackedSpace)
+theorem nativeStartupLeaf_budget {R : Type} (s : PackedSpace)
     (radius : Metric.Distance s.kind.M) (initial : R)
     (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
     (x : Domain.Carrier s.kind.D) (valid : Domain.member s.domain x)
-    {related : Void IO.RealWorld → World (AdmissionSlots other (BudgetSlot R)) → Prop}
-    {named : ∀ i, Std.Mutex (AdmissionSlots other (BudgetSlot R) i) → CellName → Prop}
+    {i : I} (typed : BudgetSlot R = Slot i)
+    {related : Void IO.RealWorld → World Slot → Prop}
     (alloc : NativeAllocation related named)
-    (init : ∀ i, Compact.Sampler (Unit × Option (AdmissionSlots other (BudgetSlot R) i)))
-    (render : ∀ i, Unit → Option (Std.Mutex (AdmissionSlots other (BudgetSlot R) i)) → Value)
-    (eval : Option I → Release Value)
-    (sample : init none = Compact.Sampler.pure ((),some (BudgetSlot.initial initial)))
-    (output : ∀ cell, render none () (some cell) = .queryable (bindBudgetState s radius charge x valid cell))
+    (init : ∀ j, Compact.Sampler (Unit × Option (Slot j)))
+    (render : ∀ j, Unit → Option (Std.Mutex (Slot j)) → Value)
+    (eval : I → Release Value)
+    (sample : init i = Compact.Sampler.pure ((),some (cast typed (BudgetSlot.initial initial))))
+    (output : ∀ cell, render i () (some (cast (congrArg Std.Mutex typed) cell)) =
+      .queryable (bindBudgetState s radius charge x valid cell))
     (exactEval : ∀ hk : (packBudgetComposition s radius initial charge privacy).input = s.kind,
-      eval none = (show s.kind.Meas Value from hk ▸ (packBudgetComposition s radius initial charge privacy).value).eval x) :
-    NativeStartupLeaf related named init render eval none := by
-  apply nativeStartupLeaf_allocated alloc none _ () sample
+      eval i = (show s.kind.Meas Value from hk ▸ (packBudgetComposition s radius initial charge privacy).value).eval x) :
+    NativeStartupLeaf related named init render eval i := by
+  apply nativeStartupLeaf_allocated alloc i typed _ () sample
   intro handle c nw
   obtain ⟨key,eq⟩ := packBudgetComposition_eval_allocated s radius initial charge privacy x valid handle c nw
   rw [exactEval key,eq]
