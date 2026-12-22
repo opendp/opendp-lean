@@ -1,7 +1,15 @@
 # Pure core: foreign function interface
 
-Status: proposal. Appendix to [PURE_CORE.md](PURE_CORE.md). Only the Phase A
-section is needed for the core's go/no-go.
+Status: built-in pilot available in [`ffi/pure_core.h`](ffi/pure_core.h)
+and `opendp.pure_core`; the generic ABI and Phase B below remain proposed.
+The pilot opens an integer Laplace filter, or a parent that admits capped
+filters, under pure DP (`dp:ε`) or approximate zCDP (`zcdp:ρ:δ`). Budgets
+are exact rationals parsed into the verified accountants; invalid budgets
+are refused before allocation. `submit` and `report` return opaque tagged
+replies; Python decodes their payloads without computing charges or keeping
+a ledger. Report distances outside the advertised map are refused by the
+verified `reportAt`, not by the shell. Busy and infrastructure failures have
+their own tags and are outside the mathematical observation model.
 
 ## Phase A: minimum surface
 
@@ -15,6 +23,7 @@ section is needed for the core's go/no-go.
   | Released | Yes | Live |
   | Denied | No | Live |
   | Charged failure | Yes | Live, or poisoned after an infrastructure failure |
+  | Busy | No | Live; another submission holds the handle |
 
 - **Accounting is native only.** Every report comes from the native ledger.
   The host-side allocation reports in Python and R are a second accounting

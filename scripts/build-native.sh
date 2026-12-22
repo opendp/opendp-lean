@@ -17,6 +17,7 @@ while IFS= read -r module; do
     generated+=(".lake/build/ir/${module//.//}.c")
 done < build/export-modules.txt
 lake env leanc -fsyntax-only -include "$(pwd)/build/lean-exports.h" "${generated[@]}"
+lake env leanc -fsyntax-only -include "$(pwd)/ffi/pure_core_lean.h" .lake/build/ir/OpenDP/PureCore/ABI.c
 # Print actual emitted composition functions for inspection (no per-type dispatch).
 python3 scripts/inspect-composition.py .lake/build/ir/OpenDP/Core.c
 runtime="$(lean --print-prefix)/lib/lean"
@@ -41,6 +42,7 @@ else
 fi
 # The ABI test resolves and invokes odp_init; no separate symbol scan is needed.
 python3 tests/ffi.py "$(pwd)/build/libopendp.$suffix"
+python3 tests/pure_core_api.py "$(pwd)/build/libopendp.$suffix"
 python3 tests/python_api.py "$(pwd)/build/libopendp.$suffix"
 python3 tests/python_search.py
 if [ "$suffix" = so ]; then

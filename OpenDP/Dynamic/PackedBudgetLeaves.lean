@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Dynamic.PackedMixed
 public import OpenDP.Dynamic.ContextualRegistry
+public import OpenDP.RosterLeaves
 import all OpenDP.Dynamic.Core
 import all OpenDP.Dynamic.Definitions
 import all OpenDP.Dynamic.RegistryGrowth
@@ -124,31 +125,6 @@ theorem scalarDPFilterStart_rosterLeaf {o : PackedOdometer} {d e : Metric.Distan
       (scalarDPFilter_strongDP catalogue _ _ valid.1 valid.2.1 valid.2.2 x y near false)
       (scalarDPFilter_strongDP catalogue _ _ valid.1 valid.2.1 valid.2.2 x y near true)
   next => contradiction
-
-/-- A symmetric zCDP cap exposes the same good protocol for all orders
-    in each direction. Pure promotion cannot replace the existing field. -/
-theorem rosterLeaf_of_scalarZCDP {X A : Type} {Q : Type u} (p : Protocol X Q A)
-    (x y : X) (budget : Rat × Rat) (nonneg : 0 ≤ budget.1)
-    (forward : p.StrongMixture x y budget.2 (ZCDP.Holds budget.1))
-    (reverse : p.StrongMixture y x budget.2 (ZCDP.Holds budget.1)) :
-    RosterLeafPrivacy p x y (.symmetric {zcdp := some ⟨budget.1,budget.2⟩}) := by
-  refine ⟨?_,?_,?_,?_⟩
-  · intro analyst n
-    simpa [PrivacyGuarantee.Holds,PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds,
-      ZCDPRepresentation.Holds] using
-      And.intro (And.intro nonneg (Protocol.StrongMixture.view _ _ _ _ _ forward analyst n))
-        (And.intro nonneg (Protocol.StrongMixture.view _ _ _ _ _ reverse analyst n))
-  · intro rev b e present
-    cases rev <;> simp [renyiOperand,PrivacyGuarantee.withPureZCDP,PrivacyGuarantee.symmetric,
-      DirectionalGuarantee.pureBound] at present
-  · intro rev b present
-    cases rev <;> simp [renyiOperand,PrivacyGuarantee.withPureZCDP,PrivacyGuarantee.symmetric,
-      DirectionalGuarantee.pureBound] at present
-  · intro rev b present _ _
-    cases rev <;>
-      simp [renyiOperand,PrivacyGuarantee.withPureZCDP,PrivacyGuarantee.symmetric,
-        DirectionalGuarantee.pureBound] at present <;>
-      subst b <;> first | exact forward | exact reverse
 
 /-- Proof-side request for the existing native concentrated scalar filter. -/
 def scalarZCDPFilterStart (o : PackedOdometer) (d : Metric.Distance o.input.kind.M) (budget : Rat × Rat)

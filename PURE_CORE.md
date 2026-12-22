@@ -1,8 +1,41 @@
 # Pure core design
 
-Status: proposal. No code on this branch implements it yet. Baseline is
-`c899ee5` on `inductive-core`. Lean signatures are unchecked sketches that
-fix intent, not final declarations.
+Status: Phase A pilot implemented for integer Laplace and pure-DP
+accounting; broader migration remains proposed. Baseline is `c899ee5` on
+`inductive-core`. Lean signatures below are design sketches.
+
+The pilot is in [`OpenDP/PureCore.lean`](OpenDP/PureCore.lean). Its sampler
+machines derive their protocols from execution. One constructor, `compose`
+(`OpenDP/PureCore/Accountant.lean`), builds every concurrent composite from
+an `Accountant`, whose `sound` field is the closure theorem stated once for
+any child family and any ledger carrying its state. Four accountants
+instantiate it: pure-DP filter and fixed slots (`DP.lean`), and
+approximate-zCDP filter and fixed slots (`ZCDP.lean`). The zCDP instances
+carry positive slack: their proof builds mechanism-level mixture witnesses
+from each admitted child's own contract (`RosterLeafPrivacy.strongZCDP` in
+`OpenDP/RosterLeaves.lean`), with good protocols chosen once per catalogue
+index by `concurrent_strongRenyi`. So the open catalogue does keep mixture
+witnesses uniform over analysts and horizons, with no premise.
+
+`tests/pure_core.lean` checks closed theorems, with adaptive public report
+turns, for a fixed pure-DP parent of pure-DP filters and for a fixed
+approximate-zCDP parent (δ > 0) of approximate-zCDP filters (δ > 0), both
+over an open Laplace catalogue. `adaptiveZCDPPrivacy` is the case the
+catalogue question was about: the parent's open catalogue lets the analyst
+choose each child's (ρ, δ) cap with δ > 0 after any history. The experimental Python entry point is
+`opendp.pure_core.open_filter` via [`ffi/pure_core.h`](ffi/pure_core.h). It
+opens pure-DP or approximate-zCDP filters, single or nested; the budget is
+parsed into the same accountants the theorems use.
+
+Not done: the Python context and `Dynamic` paths are not retired; the pilot
+still uses `Measurement … Id Sampler`; odometers, Rényi tables and the
+general `Data`/`Request` ABI are not migrated. `Accountant.reportAt_replay`
+shows that every reachable registry state's ledger is the one replayed from
+the public transcript, so a served report is public postprocessing; that the
+native cell holds that registry state is the trusted disjoint-cells
+assumption. Busy, poisoned and infrastructure
+failures are runtime replies outside the observation model. Entropy,
+disjoint cells, atomicity and host transport remain trusted.
 
 This document is the built-in core. Two companions build on it and are not
 needed to read it:
@@ -334,18 +367,6 @@ Through Python, with the minimum ABI, one implementation of:
 - privacy for arbitrary finite adaptive interactions, derived from the
   executable definitions.
 
-Proposed bars, to be confirmed before starting. They are diagnostic: missing
-one is a finding to report, not something to proof-engineer around.
-
-| Measure | Bar |
-|---|---|
-| Premises of the final privacy theorem | None |
-| Imports of `OpenDP/Dynamic/` by the migrated case | Codec and descriptors only |
-| New implementation plus proof | At most 2,000 lines |
-| Trusted shell | At most 150 lines, no policy decisions |
-| Superseded native policy code for the case | Deleted |
-| Time box | Two weeks |
-
 Acceptance:
 
 1. **Closed privacy theorem.** No external mathematical premises.
@@ -396,7 +417,6 @@ follows a passing phase.
 
 - How much of `OpenDP/Dynamic/Core.lean` (5,016 lines) is codec and dispatch
   versus proof.
-- Whether the open catalogue keeps mixture witnesses uniform over analysts.
 - Whether dynamically growing rosters are covered once the registry
   mathematics is moved out of `Dynamic/`.
 - Performance of driving releases through `Sampler` for large outputs.

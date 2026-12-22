@@ -281,7 +281,7 @@ def concurrentSamplerStep (child : I → Protocol X Q A)
     (admit : R → I → Option R) (x : X)
     (s : ConcurrentState child R) (query : ConcurrentQuery I Q) :
     Compact.Sampler (ConcurrentState child R × ConcurrentAnswer A) :=
-  concurrentStep (F := Compact.Sampler) child (fun a => Compact.Sampler.pure a)
+  concurrentStep (F := Compact.Sampler) (S := fun i => (child i).State) (fun a => Compact.Sampler.pure a)
     (fun p f => Compact.Sampler.map f p) init step admit x s query
 
 /-- Encode a completed logical budget step as the native driver's

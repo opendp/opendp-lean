@@ -18,14 +18,14 @@ abbrev ConcurrentState (child : I → Protocol X Q A) (R : Type) :=
 /-- The shared admission and routing algorithm. Only the private child
     operations and the interpretation of pure and map depend on the
     sampling effect. -/
-def concurrentStep {F : Type → Type v} (child : I → Protocol X Q A)
+def concurrentStep {F : Type → Type v} {S : I → Type}
     (pure : {B : Type} → B → F B)
     (map : {B C : Type} → F B → (B → C) → F C)
-    (init : (i : I) → X → F (child i).State)
-    (step : (i : I) → X → (child i).State → Q → F ((child i).State × A))
+    (init : (i : I) → X → F (S i))
+    (step : (i : I) → X → S i → Q → F (S i × A))
     (admit : R → I → Option R) (x : X)
-    (s : ConcurrentState child R) (query : ConcurrentQuery I Q) :
-    F (ConcurrentState child R × ConcurrentAnswer A) :=
+    (s : R × List ((i : I) × S i)) (query : ConcurrentQuery I Q) :
+    F ((R × List ((i : I) × S i)) × ConcurrentAnswer A) :=
   match query with
   | .inl i =>
     match admit s.1 i with
@@ -46,7 +46,7 @@ noncomputable def concurrentProtocol (child : I → Protocol X Q A)
     Protocol X (ConcurrentQuery I Q) (ConcurrentAnswer A) where
   State := ConcurrentState child R
   init _ := Law.dirac (initial,[])
-  step := concurrentStep (F := Law) child (fun a => Law.dirac a) (fun p f => p.push f)
+  step := concurrentStep (F := Law) (S := fun i => (child i).State) (fun a => Law.dirac a) (fun p f => p.push f)
     (fun i => (child i).init) (fun i => (child i).step) admit
   init_probability _ := Law.dirac_probability _
   step_probability x s query := by
@@ -62,15 +62,13 @@ noncomputable def concurrentProtocol (child : I → Protocol X Q A)
       · exact Law.push_probability _ ((child i).init_probability x) _
     | inr kq =>
       obtain ⟨k,q⟩ := kq
-      change (match s.2[k]? with
-        | none => Law.dirac (s,none)
-        | some ⟨i,t⟩ => ((child i).step x t q).push fun (u,a) =>
-          ((s.1,s.2.set k ⟨i,u⟩),some (.inr a)) :
-        Law (ConcurrentState child R × ConcurrentAnswer A)).IsProbability
       cases he : s.2[k]? with
-      | none => exact Law.dirac_probability _
+      | none =>
+        simp only [concurrentStep,he]
+        exact Law.dirac_probability _
       | some entry =>
         obtain ⟨i,t⟩ := entry
+        simp only [concurrentStep,he]
         exact Law.push_probability _ ((child i).step_probability x t q) _
 
 /-- Local joint kernel refinements compose through the existing

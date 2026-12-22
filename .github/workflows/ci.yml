@@ -135,6 +135,7 @@ jobs:
 
       - name: Check proofs, mechanism tests, and numerical axioms
         run: |
+          python3 scripts/check-pure-core.py
           lake build OpenDP +OpenDP.ExecutionDefinitions +OpenDP.Measurements.Continuous +OpenDP.Numerics.ReleaseRounding \
             +OpenDP.Samplers.Bulk +OpenDP.Dynamic.FixedTranscript \
             +OpenDP.Dynamic.FilterRosterCaps +OpenDP.Dynamic.TwoLevelRegistry \
@@ -148,7 +149,8 @@ jobs:
             tests/report_transcript.lean tests/registry_availability.lean tests/ownership_transcript.lean \
             tests/admission_replay.lean tests/execution_boundary.lean tests/native_session.lean \
             tests/serial_filter_execution.lean tests/mixed_roster_execution.lean tests/seeded_heap_model.lean \
-            tests/contextual_measurement.lean tests/packed_interaction.lean experiments/NumericsAxioms.lean |
+            tests/contextual_measurement.lean tests/packed_interaction.lean tests/pure_core.lean \
+            experiments/NumericsAxioms.lean |
             xargs -n 1 -P 2 lake env lean
 
       - name: Compile native dependency closure
