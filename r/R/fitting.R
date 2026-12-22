@@ -14,9 +14,16 @@
     make_space(.domain(.call("domain_moment_batch", native, schema)), metric)
 }
 .lm_factor_slots <- function(tag) {
-    if (identical(as.integer(tag[[1L]]), c(6L, 1L))) tag <- tag[[2L]][[1L]]
-    if (tag[[1L]][[1L]] != 4L) return(integer())
-    factors <- tag[[2L]][[2L]]
+    if (identical(as.integer(tag[[1L]]), c(6L, 4L)))
+        return(sort(unique(unlist(lapply(tag[[2L]], .lm_factor_slots)))))
+    if (identical(as.integer(tag[[1L]]), c(6L, 3L))) {
+        map <- tag[[2L]][[1L]]
+        if (!map[[1L]][[4L]]) return(integer())
+        factors <- map[[2L]][[2L]][[2L]]
+    } else {
+        if (tag[[1L]][[1L]] != 4L) return(integer())
+        factors <- tag[[2L]][[2L]]
+    }
     if (identical(as.integer(factors[[1L]]), 7L))
         return(vapply(factors[[2L]], function(f) f[[1L]][[1L]], 0))
     factors[[1L]][[1L]]
@@ -146,8 +153,8 @@ grouped_moments_domain <- function(bounds, max_units, max_rows_per_unit,
         if (is.call(expr) && length(expr) == 2L && identical(expr[[1L]], quote(`(`)))
             return(product(expr[[2L]]))
         if (is.call(expr) && length(expr) == 2L && identical(expr[[1L]], quote(factor)) &&
-            is.symbol(expr[[2L]]) && is.null(names(as.list(expr))))
-            return(list(list(factor = as.character(expr[[2L]]))))
+            is.null(names(as.list(expr))))
+            return(list(list(factor = numeric_ref(expr[[2L]]))))
         if (is.call(expr) && length(expr) == 3L && identical(expr[[1L]], quote(`:`)))
             return(c(product(expr[[2L]]), product(expr[[3L]])))
         stop("expected a column, factor(column), or an explicit product")
@@ -339,8 +346,6 @@ grouped_moments_domain <- function(bounds, max_units, max_rows_per_unit,
 dp_moment_workload <- function(domain, terms = list(), input_metric = symmetric_distance(), requests = NULL) {
     space <- make_space(domain, input_metric)
     refs <- .lm_term_refs(domain$columns, terms)
-    if (is.null(requests))
-        return(.trans(.call("make_row_monomials", space$handle, .fit_terms(refs))))
     packed <- lapply(requests, .lm_request)
     if (length(refs)) packed <- c(packed, list(.lm_polynomial_request(refs)))
     .trans(.call("compile_row_moment_views", space$handle, .fit_tuple(packed)))
@@ -349,8 +354,9 @@ dp_moment_workload <- function(domain, terms = list(), input_metric = symmetric_
 dp_moment_view <- function(transformation, release, domain, terms) {
     space <- .lm_workload_space(domain, input_metric(transformation), transformation)
     if (!space_equal(space, input_space(transformation))) stop("expected the workload's declared domain")
-    result <- .call("decode_row_monomials", .h(transformation, "odp_transformation"),
-                    .fit_terms(.lm_term_refs(domain$columns, terms)), .fit_encode("f64Array", release))
+    request <- .lm_polynomial_request(.lm_term_refs(domain$columns, terms))
+    result <- .call("decode_row_moment_request", .h(transformation, "odp_transformation"),
+                    request, .fit_encode("f64Array", release))
     setNames(.decode(result), names(terms))
 }
 
@@ -358,14 +364,10 @@ dp_moment_view <- function(transformation, release, domain, terms) {
     columns <- domain$columns
     if (is.null(columns)) stop("expected a named moments domain")
     grouped <- isTRUE(domain$grouped)
-    random <- length(parsed$random) > 0L
-    if (random && !identical(parsed$random, list(list(keys=person,axes=list(character())))))
-        stop("use an explicit grouped plan for composed covariance")
+    if (length(parsed$random)) stop("use a mixed plan for covariance")
     if (grouped && (!is.character(person) || length(person) != 1L || is.na(person) || !nzchar(person) ||
                     person %in% columns)) stop("declare a distinct protected person column")
     if (!grouped && !is.null(person)) stop("use a whole-person domain with a declared protected person")
-    if (random && (!is.null(weight) || alpha != 0 || length(parsed$responses) != 1L))
-        stop("random intercept fits require unweighted single-response OLS")
     if (!is.null(weight) && length(weight) != 1L) stop("expected one scalar weight column")
     factors <- .lm_factors(domain$factor)
     factor_name <- vapply(factors, `[[`, "", "name")
@@ -386,20 +388,19 @@ dp_moment_view <- function(transformation, release, domain, terms) {
     factors <- Filter(function(f) f$name %in% used_factor, factors)
     factor <- if (!length(factors)) NULL else if (length(factors) == 1L) factors[[1L]] else
         structure(factors, class="odp_factor_set")
-    if (grouped && length(factors) > 1L) stop("multiple factors require ordinary row fits")
     flags <- c(as.integer(parsed$intercept), .lm_refs(columns, if (is.null(weight)) character() else weight),
                if (.flag(response_gram)) 1L)
     spec <- .fit_design(flags, .lm_refs(columns, parsed$responses), .lm_term_refs(columns, terms))
     if (length(factors)) spec <- .fit_pair(spec, .fit_factor(factor))
     config <- .fit_encode("float", alpha)
-    list(columns=columns, domain=domain, grouped=grouped, random=random,
+    list(columns=columns, domain=domain, grouped=grouped,
          factors=factors, factor=factor, spec=spec, config=config)
 }
 
 .lm_adapter <- function(prepared, design) {
     columns <- prepared$columns
-    factors <- prepared$factors
     factor <- prepared$factor
+    factors <- .lm_factors(factor)
     response_refs <- design[[2L]][[1L]]
     encoded_factor <- length(factors) > 0L
     terms <- design[[2L]][[2L]]
@@ -417,7 +418,7 @@ dp_moment_view <- function(transformation, release, domain, terms) {
     })
     list(columns=columns, domain=prepared$domain, factor=if (encoded_factor) factor else NULL,
          terms=terms, term_columns=term_columns, responses=columns[response_refs[seq(1, length(response_refs), by=2)] + 1L],
-         intercept=design[[1L]][[1L]] == 1L, random=prepared$random, offset=prepared$offset)
+         intercept=design[[1L]][[1L]] == 1L, offset=prepared$offset)
 }
 
 .lm_tag_adapter <- function(prepared, tag) {
@@ -426,12 +427,73 @@ dp_moment_view <- function(transformation, release, domain, terms) {
     c(.lm_adapter(prepared, source[[2L]][[2L]]), list(schema=tag, input_metric=prepared$input_metric, ols=prepared$ols))
 }
 
+.lm_consumer_request <- function(prepared, allow_unavailable, gram = FALSE) {
+    .fit_pair(.fit_encode('natList', c(0,0,as.integer(gram),if (allow_unavailable) 1L)),
+              .fit_pair(.fit_tuple(list()), .fit_tuple(lapply(prepared, function(p) .fit_pair(p$spec,p$config)))))
+}
+
+.lm_consumer_adapters <- function(prepared, tags) {
+    Map(function(p,t) .lm_tag_adapter(p,t[[2L]]), prepared, tags)
+}
+
+.lm_window_refs <- function(labels, domain) {
+    fields <- lapply(labels, .lm_lag_ref)
+    ids <- match(vapply(fields, `[[`, '', 'field'), domain$columns)
+    hs <- vapply(fields, `[[`, 0, 'offset')
+    if (anyNA(ids)) stop('unknown temporal column')
+    data.frame(label=labels, field=ids, offset=hs)
+}
+
+.lm_window_header <- function(table, horizons, raw = FALSE) {
+    .fit_pair(if (raw) .fit_encode('nat',0) else .fit_encode('natList', horizons),
+              .fit_encode('natList', as.vector(rbind(table$field-1, table$offset))))
+}
+
+.lm_window_domain <- function(domain, table) {
+    factors <- .lm_factors(domain$factor)
+    ids <- vapply(factors, function(f) f$shape[1L] + 1L, 0)
+    local <- match(table$field, ids)
+    at <- which(!is.na(local))
+    schema <- if (length(at)) setNames(lapply(factors[local[at]], function(f)
+        list(levels=f$levels, reference=f$levels[f$shape[2L]+1L], other=f$levels[f$shape[3L]+1L])), table$label[at])
+    cols <- domain$columns[table$field]
+    moments_domain(setNames(domain$bounds[table$field], table$label), domain$max_units, fixed=FALSE,
+                   nonnegative=table$label[cols %in% domain$nonnegative], schema=schema)
+}
+
+.lm_uses_lag <- function(terms) {
+    any(vapply(unlist(terms), function(n) .lm_lag_ref(n)$offset > 0, TRUE))
+}
+
+.lm_grouped_settings <- function(person, columns, panel) {
+    bytes <- function(name) .fit_encode('natList', as.integer(charToRaw(enc2utf8(name))))
+    labels <- .fit_pair(bytes(person), .fit_tuple(lapply(columns, bytes)))
+    mode <- .fit_encode('nat',sum(2^(match(panel,.lm_panel_effects)-1L)))
+    .fit_pair(mode,labels)
+}
+
 .lm_mixed_plan <- function(parsed, formula, domain, metric, person, time, slots, source = NULL, pooled_gain = 1, panel = NULL,
-                           batch_roles = NULL) {
+                           batch_roles = NULL, lag = !is.null(time), panel_formula = NULL, response_gram = FALSE) {
     blocks <- parsed$random
     parsed$random <- list()
-    prepared <- .lm_prepare(parsed,domain,0,NULL,TRUE,person)
-    if (!prepared$grouped || length(parsed$responses) != 1L)
+    window <- header <- horizons <- NULL
+    factor_slots <- NULL
+    if (!is.null(time) && !lag) {
+        random <- unlist(lapply(blocks, `[[`, 'axes'), recursive=FALSE)
+        if (!is.null(parsed$iv) || !is.null(parsed$offset) ||
+            .lm_uses_lag(random) || .lm_uses_lag(list(parsed$responses)))
+            stop('lagged covariance requires current responses and current numeric random terms')
+        table <- .lm_window_refs(unique(c(parsed$responses, unlist(parsed$terms), unlist(random))), domain)
+        table <- table[order(table$field, table$offset), , drop=FALSE]
+        horizons <- sort(unique(table$offset[table$offset>0]))
+        if (!length(horizons)) stop('lagged covariance requires a complete lag window')
+        window <- as.vector(rbind(table$field-1, table$offset))
+        header <- .lm_window_header(table, horizons)
+        prepared <- .lm_prepare(parsed,.lm_window_domain(domain,table),0,NULL,TRUE,NULL)
+        factor_slots <- unique(table$field[vapply(prepared$factors, function(f) f$shape[1L]+1L, 0)]-1L)
+    } else prepared <- .lm_prepare(parsed,domain,0,NULL,TRUE,person)
+    if (!isTRUE(domain$grouped) || !is.character(person) || length(person) != 1L || is.na(person) ||
+        !nzchar(person) || length(parsed$responses) != 1L)
         stop("composed covariance requires protected people and one numeric response")
     if (is.null(source) && !identical(as.double(domain$slots),as.double(slots))) stop("incompatible calendar slot count")
     groups <- lapply(blocks,function(b) sort(b$keys,method="radix"))
@@ -448,47 +510,61 @@ dp_moment_view <- function(transformation, release, domain, terms) {
     projected <- if (is.null(source)) is.null(batch_roles) else source$projected_keys
     block_refs <- lapply(seq_along(blocks), function(i) {
         axes <- blocks[[i]]$axes
-        if (any(unlist(axes) %in% vapply(.lm_factors(domain$factor), `[[`, "", "name")))
+        if (any(unlist(axes) %in% vapply(.lm_factors(prepared$domain$factor), `[[`, "", "name")))
             stop("expected numeric random terms")
         slot <- if (private[[i]]) 0L else {
             j <- which(vapply(roster,identical,TRUE,groups[[i]]))
             if (length(j) != 1L) stop("the mixed release does not cover this grouping role")
-            j + as.integer(!projected && !is.null(domain$slots))
+            j
         }
-        .fit_pair(.fit_encode("nat",slot),.fit_terms(.lm_term_refs(domain$columns,axes)))
+        .fit_pair(.fit_encode("nat",slot),.fit_terms(.lm_term_refs(prepared$columns,axes)))
     })
     specs <- .fit_tuple(block_refs)
     if (!is.null(source)) {
-        source$target <- .fit_tuple(list(prepared$spec,specs,.fit_encode("bool",!is.null(time))))
+        source$target <- .fit_tuple(c(list(prepared$spec,specs,.fit_encode("bool",lag)), if (!is.null(header)) list(header)))
         source$blocks <- blocks
         source$time <- time
+        source$lag <- lag
         source$formula <- formula
         source$prepared <- prepared
         source$panel <- NULL
+        source$raw_panel <- NULL
         source$selected <- TRUE
         return(source)
     }
     space <- make_space(domain,metric)
     key_columns <- unique(unlist(roster, use.names = FALSE))
-    constructor <- "make_mixed_fit_layout"
     if (projected) {
         key_columns <- c(time, key_columns)
         batch_roles <- if (is.null(time)) integer(length(key_columns)) else c(1L, integer(length(key_columns)-1L))
-        slots_wire <- .fit_tuple(lapply(roster, function(group)
-            .fit_encode("natList", match(group, key_columns)-1L)))
-        specs <- .fit_pair(specs, slots_wire)
-        constructor <- "make_projected_mixed_fit_layout"
+        key_slots <- lapply(roster, function(group) match(group, key_columns)-1L)
+    } else {
+        key_slots <- as.list(seq_along(roster) - as.integer(is.null(domain$slots)))
+    }
+    request <- list(specs, .fit_tuple(lapply(key_slots, function(lanes) .fit_encode("natList", lanes))))
+    raw_panel <- NULL
+    if (is.null(factor_slots)) factor_slots <- vapply(prepared$factors, function(f) f$shape[1L], 0)
+    if (!is.null(panel_formula)) {
+        p <- .lm_formula(panel_formula)
+        if (is.null(header) || !length(panel) || length(p$random) || !is.null(p$offset) ||
+            !is.null(p$iv) || .lm_uses_lag(c(p$terms,list(p$responses))))
+            stop('panel_formula needs raw unweighted OLS alongside windowed covariance')
+        raw_panel <- .lm_prepare(p,domain,0,NULL,response_gram,person)
+        raw_panel$ols <- FALSE
+        factor_slots <- sort(unique(c(factor_slots,vapply(raw_panel$factors,function(f) f$shape[1L],0))))
     }
     if (!is.null(batch_roles)) space <- .moment_batch_space(space, metric, batch_roles,
-        if (projected) vapply(prepared$factors, function(f) f$shape[1L], 0) else integer())
-    mode <- as.integer(!is.null(time)) + sum(2^match(panel,.lm_panel_effects))
-    bound <- .call(constructor,space$handle,prepared$spec,specs,.fit_encode("float",pooled_gain),mode)
-    schema <- .decode(.call("value_first",.call("moment_views",bound)))
-    tag <- schema[[2L]][[1L]]
-    c(.lm_tag_adapter(prepared,tag),list(bound=bound,alpha=0,person=person,time=time,slots=slots,
-       formula=formula,mixed=TRUE,groups=roster,blocks=blocks,prepared=prepared,metric=metric,panel=panel,
-       projected_keys=projected,key_columns=key_columns,
-       target=.fit_encode("nat",0L),transformation=.lm_with_domain(.trans(bound),domain)))
+        if (projected) factor_slots else integer())
+    if (!is.null(header)) request[[3L]] <- header
+    if (!is.null(raw_panel)) request[[4L]] <- .fit_pair(raw_panel$spec,
+        .lm_grouped_settings(person,domain$columns,panel))
+    mode <- as.integer(lag) + if (is.null(raw_panel)) sum(2^match(panel,.lm_panel_effects)) else 0
+    bound <- .call("make_mixed_fit_layout",space$handle,prepared$spec,.fit_tuple(request),
+                   .fit_encode("float",pooled_gain),mode)
+    list(columns=domain$columns,domain=domain,bound=bound,alpha=0,person=person,time=time,slots=slots,
+         formula=formula,mixed=TRUE,groups=roster,blocks=blocks,prepared=prepared,metric=metric,panel=panel,raw_panel=raw_panel,
+         projected_keys=projected,key_columns=key_columns,lag=lag,window=window,horizons=horizons,
+         target=.fit_encode("nat",0L),transformation=.lm_with_domain(.trans(bound),domain))
 }
 
 .lm_packed_keys <- function(data, names) {
@@ -502,12 +578,17 @@ dp_moment_view <- function(transformation, release, domain, terms) {
     })
 }
 
-dp_equation <- function(formula, alpha = 0, response_gram = FALSE, penalty_matrix = NULL, weight = NULL) {
+dp_equation <- function(formula, alpha = 0, response_gram = FALSE, penalty_matrix = NULL,
+                        weight = NULL, design_clip = NULL, sample = NULL) {
     if (!inherits(formula, "formula")) stop("expected one formula")
+    if (!is.null(sample) && !identical(sample,'rows') && !identical(sample,'windows'))
+        stop("sample must be 'rows' or 'windows'")
     .lm_alpha(alpha)
     inherit_weight <- missing(weight)
+    inherit_clip <- missing(design_clip)
     structure(list(formula=formula, alpha=alpha, response_gram=.flag(response_gram),
-                   penalty_matrix=penalty_matrix, weight=weight, inherit_weight=inherit_weight), class="odp_equation")
+                   penalty_matrix=penalty_matrix, weight=weight, inherit_weight=inherit_weight,
+                   design_clip=design_clip, inherit_clip=inherit_clip, sample=sample), class="odp_equation")
 }
 
 .lm_equation_weight <- function(e, shared) {
@@ -529,7 +610,7 @@ dp_equation <- function(formula, alpha = 0, response_gram = FALSE, penalty_matri
     if (!is.null(parsed$iv)) {
         refs <- .lm_refs(domain$columns, c(parsed$iv$endogenous, parsed$iv$instruments))
         n <- length(parsed$iv$endogenous)
-        p$config <- .fit_pair(.fit_encode('natList', if (n == 1L) 8L else c(8L,n)), .fit_encode('natList', refs))
+        p$config <- .fit_pair(.fit_encode('natList', c(8L,n)), .fit_encode('natList', refs))
     } else if (!is.null(design_clip)) p$config <- .fit_pair(p$config, .fit_design_clip(design_clip))
     if (!is.null(parsed$offset)) {
         p$offset <- parsed$offset
@@ -541,64 +622,65 @@ dp_equation <- function(formula, alpha = 0, response_gram = FALSE, penalty_matri
     p
 }
 
+.lm_configured_equation <- function(e, parsed, domain, alpha, weight, gram, matrix, person, design_clip, metric) {
+    if (inherits(e, 'odp_equation')) {
+        alpha <- e$alpha
+        gram <- e$response_gram
+        matrix <- e$penalty_matrix
+        if (identical(e$inherit_clip,FALSE)) design_clip <- e$design_clip
+    }
+    .lm_configured(parsed, domain, alpha, .lm_equation_weight(e, weight), gram, matrix, person, design_clip, metric)
+}
+
 .lm_temporal_plan <- function(formula, named, domain, alpha, weight, metric, gram, person, matrix, time, slots,
                               projection = FALSE) {
     if (!isTRUE(domain$grouped) || !identical(as.double(domain$slots), as.double(slots)) ||
-        !is.null(domain$factor) || !is.character(person) || length(person) != 1L || is.na(person) ||
-        !nzchar(person) || any(c(person,time) %in% domain$columns) ||
-        (!is.null(weight) && (!is.character(weight) || length(weight) != 1L || !weight %in% domain$columns)))
-        stop('temporal formulas need a matched timed person domain and numeric fields')
+        !is.character(person) || length(person) != 1L || is.na(person) ||
+        !nzchar(person) || any(c(person,time) %in% domain$columns))
+        stop('temporal formulas need a matched timed person domain')
+    factors <- .lm_factors(domain$factor)
+    factor_ids <- vapply(factors, function(f) f$shape[1L] + 1L, 0)
     equations <- if (named) formula else list(single=formula)
-    if (any(vapply(equations, function(e) inherits(e,'odp_equation') && identical(e$inherit_weight,FALSE), TRUE)))
-        stop('temporal equations use the shared weight')
+    if (any(vapply(equations, function(e) inherits(e,'odp_equation') && !is.null(e$design_clip), TRUE)))
+        stop('temporal formulas do not use design clipping')
     parsed <- lapply(equations, function(e) .lm_formula(if (inherits(e, 'odp_equation')) e$formula else e))
-    refs <- lapply(parsed, function(p) {
+    refs <- Map(function(p, e) {
+        w <- .lm_equation_weight(e, weight)
+        if (!is.null(w) && (!is.character(w) || length(w) != 1L || !w %in% domain$columns))
+            stop('temporal weights need a named contemporaneous field')
         terms <- unlist(p$terms, recursive=FALSE)
-        if (length(p$random) || any(vapply(terms, is.list, TRUE)))
-            stop('temporal predictors do not support random effects or factors')
-        labels <- unique(c(p$responses, unlist(terms), p$iv$endogenous, p$iv$instruments, p$offset, weight))
-        fields <- lapply(labels, .lm_lag_ref)
-        ids <- match(vapply(fields, `[[`, '', 'field'), domain$columns)
-        hs <- vapply(fields, `[[`, 0, 'offset')
-        if (anyNA(ids) || any(hs >= slots) || sum(unique(hs) > 0) >= domain$max_rows_per_unit)
-            stop('invalid temporal column, offset or public row cap')
-        data.frame(label=labels, field=ids, offset=hs)
-    })
-    keys <- vapply(refs, function(r) paste(sprintf('%020.0f', sort(unique(r$offset[r$offset>0]))), collapse=':'), '')
-    groups <- lapply(sort(unique(keys), method='radix'), function(k) which(keys == k))
+        if (length(p$random)) stop('temporal predictors do not support random effects')
+        labels <- unique(c(p$responses, unlist(terms), p$iv$endogenous, p$iv$instruments, p$offset, w))
+        .lm_window_refs(labels, domain)
+    }, parsed, equations)
+    raw <- vapply(equations, function(e) inherits(e,'odp_equation') && identical(e$sample,'rows'), TRUE)
+    lagged <- vapply(refs, function(r) any(r$offset>0), TRUE)
+    if (any(raw & lagged)) stop("sample='rows' does not support lagged terms")
+    keys <- ifelse(raw, '-', vapply(refs, function(r)
+        paste0('+',paste(sprintf('%020.0f', sort(unique(r$offset[r$offset>0]))), collapse=':')), ''))
+    order_keys <- c(unique(keys[raw]),sort(unique(keys[!raw]), method='radix'))
+    groups <- lapply(order_keys, function(k) which(keys == k))
     adapters <- vector('list', length(equations))
     wire <- lapply(groups, function(indices) {
         table <- unique(do.call(rbind, refs[indices]))
         table <- table[order(table$field, table$offset), , drop=FALSE]
         horizons <- sort(unique(table$offset[table$offset>0]))
-        cols <- domain$columns[table$field]
-        flat <- moments_domain(setNames(domain$bounds[table$field], table$label), domain$max_units,
-                               fixed=FALSE, nonnegative=table$label[cols %in% domain$nonnegative])
-        prepared <- lapply(indices, function(i) {
-            e <- equations[[i]]
-            if (inherits(e, 'odp_equation'))
-                .lm_configured(parsed[[i]], flat, e$alpha, weight, e$response_gram, e$penalty_matrix, NULL, NULL, metric)
-            else .lm_configured(parsed[[i]], flat, alpha, weight, gram, matrix, NULL, NULL, metric)
+        flat <- .lm_window_domain(domain, table)
+        prepared <- lapply(indices, function(i)
+            .lm_configured_equation(equations[[i]], parsed[[i]], flat, alpha, weight, gram, matrix, NULL, NULL, metric))
+        args <- .lm_consumer_request(prepared, TRUE)
+        adapters[indices] <<- lapply(prepared, function(p) {
+            p$temporal_offsets <- c(0,horizons)
+            p$ols <- FALSE
+            p
         })
-        args <- .fit_pair(.fit_encode('natList', c(0,0,0,1)), .fit_pair(.fit_tuple(list()),
-                          .fit_tuple(lapply(prepared, function(p) .fit_pair(p$spec,p$config)))))
-        tags <- .decode(.call('fit_consumer_tags', make_space(flat, metric)$handle, args))
-        adapters[indices] <<- Map(function(p, t) {
-            adapter <- .lm_tag_adapter(p, t[[2L]])
-            adapter$temporal_slots <- slots
-            adapter$temporal_time <- time
-            adapter$temporal_offsets <- c(0,horizons)
-            adapter$ols <- FALSE
-            adapter
-        }, prepared, tags)
-        header <- .fit_pair(.fit_encode('natList', horizons),
-                            .fit_encode('natList', as.vector(rbind(table$field-1, table$offset))))
-        .fit_pair(header, args)
+        .fit_pair(.lm_window_header(table, horizons, raw[[indices[[1L]]]]), args)
     })
     logical_space <- make_space(domain, metric)
     partitions <- .fit_tuple(wire)
+    if (length(factors)) partitions <- .fit_pair(.fit_factor(domain$factor), partitions)
     bound <- if (!projection) {
-        space <- .moment_batch_space(logical_space, metric, 1L)
+        space <- .moment_batch_space(logical_space, metric, 1L, factors=factor_ids-1L)
         .call('make_temporal_fit_layout', space$handle, partitions)
     }
     list(temporal=TRUE, bound=bound, transformation=if (!projection) .lm_with_domain(.trans(bound), domain),
@@ -611,22 +693,60 @@ dp_equation <- function(formula, alpha = 0, response_gram = FALSE, penalty_matri
 dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric = symmetric_distance(),
                        transformation = NULL, extra = list(), response_gram = FALSE,
                        design_clip = NULL, design_rows = NULL, person = NULL, panel = NULL, penalty_matrix = NULL,
-                       time = NULL, slots = NULL, residual_covariance = NULL, pooled_gain = 1) {
+                       time = NULL, slots = NULL, residual_covariance = NULL, pooled_gain = 1, panel_formula = NULL) {
     .lm_plan(formula, domain, alpha, weight, input_metric, transformation, extra, response_gram,
-             design_clip, design_rows, person, panel, penalty_matrix, time, slots, residual_covariance, pooled_gain)
+             design_clip, design_rows, person, panel, penalty_matrix, time, slots, residual_covariance, pooled_gain,
+             panel_formula=panel_formula)
+}
+
+# Bind the same checked row workload for single and named formula consumers.
+.lm_bind_row_fit <- function(space, metric, domain, args, prepared, transformation, design_rows, extra) {
+    info <- tryCatch(.call("fit_plan_info", space$handle, args, 2L), error=function(e) {
+        if (any(vapply(prepared, function(p) length(p$factors) > 1L, TRUE)))
+            stop("invalid fit plan; multiple factors require an intercept and hierarchical interactions")
+        stop(e)
+    })
+    schema <- .call("value_first",info)
+    tag <- .decode(schema)
+    blockwise <- identical(as.integer(tag[[1L]]), c(6L,4L))
+    if (blockwise && (!is.null(transformation) || length(extra)))
+        stop('multiple row maps require a compiled plan without unscoped extra terms')
+    mapped <- tag[[1L]][[1L]] %in% c(3L,4L) ||
+        (tag[[1L]][[1L]] == 6L && length(tag[[1L]]) == 2L && tag[[1L]][[2L]] == 3L)
+    if (is.null(transformation)) {
+        if (!is.null(design_rows)) stop("supply design_rows when binding an existing mapped workload")
+        fit_space <- .moment_batch_space(space, metric, factors=.lm_factor_slots(tag))
+        bound <- .call("make_fit_layout",fit_space$handle,schema,.fit_terms(.lm_term_refs(domain$columns,extra)))
+        if (mapped) design_rows <- .lm_with_domain(.trans(.call("make_design_rows",fit_space$handle,schema)),domain)
+    } else {
+        if (length(extra)) stop("include all extra terms when compiling the existing workload")
+        tx <- .h(transformation,"odp_transformation")
+        if (mapped) {
+            if (is.null(design_rows)) stop("supply the certified design_rows transformation")
+            bound <- .call("bind_mapped_fit_layout",.h(design_rows,"odp_transformation"),tx,schema)
+        } else {
+            if (!is.null(design_rows)) stop("this formula does not use mapped design rows")
+            if (!space_equal(space,input_space(transformation))) stop("incompatible workload input space")
+            bound <- .call("bind_fit_layout",tx,schema)
+        }
+    }
+    details <- .call("value_second",info)
+    list(bound=bound, design_rows=design_rows, tag=tag, details=details,
+         mapped_requests=.decode(.call("value_second",details)))
 }
 
 .lm_plan <- function(formula, domain, alpha, weight, input_metric, transformation = NULL, extra = list(),
                      response_gram = FALSE, design_clip = NULL, design_rows = NULL, person = NULL,
                      panel = NULL, penalty_matrix = NULL, time = NULL, slots = NULL,
-                     residual_covariance = NULL, pooled_gain = 1, projection = FALSE) {
+                     residual_covariance = NULL, pooled_gain = 1, projection = FALSE, refit = FALSE,
+                     panel_formula = NULL) {
     .lm_alpha(alpha)
     if (!is.numeric(pooled_gain) || length(pooled_gain) != 1L || !is.finite(pooled_gain) ||
         pooled_gain < 2^-32 || pooled_gain > 2^32) stop("pooled_gain must be a number in [2^-32, 2^32]")
     if (!is.null(panel)) {
         if (!isTRUE(domain$grouped) || !is.character(panel) || !length(panel) || anyNA(panel) ||
-            anyDuplicated(panel) || any(!panel %in% .lm_panel_effects) || !is.null(weight) || alpha != 0)
-            stop("panel fits need distinct pooled, within or between selections and unweighted grouped OLS")
+            anyDuplicated(panel) || any(!panel %in% .lm_panel_effects) || alpha != 0)
+            stop("panel fits need distinct pooled, within or between selections and unpenalized grouped OLS")
         panel <- .lm_panel_effects[.lm_panel_effects %in% panel]
     }
     named <- is.list(formula) && !inherits(formula, "formula") && !inherits(formula, "odp_equation")
@@ -635,168 +755,103 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
         stop("expected a named list of equations")
     if (!named && inherits(formula, "odp_equation")) stop("use dp_equation inside a named list")
     parsed <- if (!named) .lm_formula(formula)
+    windowed <- length(parsed$random) && .lm_uses_lag(parsed$terms)
+    if (!is.null(panel_formula) && !(inherits(panel_formula,'formula') && !is.null(time) &&
+        windowed && length(panel) && is.null(residual_covariance)))
+        stop('panel_formula requires a windowed mixed model and panel effects')
     if ((!is.null(residual_covariance) && (!identical(residual_covariance,'lag_one') ||
-        is.null(time) || !length(parsed$random))) ||
-        (length(parsed$random) && !is.null(time) && is.null(residual_covariance)))
-        stop("use residual_covariance='lag_one' for random effects with a time column")
+        is.null(time) || !length(parsed$random) || windowed)) ||
+        (length(parsed$random) && !is.null(time) && is.null(residual_covariance) && !windowed))
+        stop("timed random effects require lagged predictors or residual_covariance='lag_one', not both")
     if (xor(is.null(time),is.null(slots)) || (!is.null(time) && (
         !is.character(time) || length(time) != 1L || is.na(time) || !nzchar(time) || identical(person,time) ||
         !is.numeric(slots) || length(slots) != 1L || !is.finite(slots) || slots != trunc(slots) || slots < 2)))
         stop('timed fits require a distinct time column and at least two public slots')
-    if (!is.null(time) && is.null(residual_covariance)) {
+    if (!is.null(time) && is.null(residual_covariance) && !length(parsed$random)) {
         if (!is.null(panel) || !is.null(design_clip) || !is.null(design_rows) || !is.null(transformation) ||
-            length(extra) || pooled_gain != 1) stop('temporal formulas use one checked numeric fit plan')
+            length(extra) || pooled_gain != 1) stop('temporal formulas use one checked sample plan')
         return(.lm_temporal_plan(formula,named,domain,alpha,weight,input_metric,response_gram,person,
                                  penalty_matrix,time,slots,projection))
     }
-    if (length(parsed$random) && (!identical(parsed$random,list(list(keys=person,axes=list(character())))) || !is.null(time))) {
+    if (named && any(vapply(formula, function(e) inherits(e,'odp_equation') && !is.null(e$sample), TRUE)))
+        stop('sample is only available on timed fixed-effect equations')
+    if (length(parsed$random)) {
         if (projection) stop('select a grouped linear target on a grouped linear release')
         if (!is.null(weight) || !is.null(design_clip) || !is.null(design_rows) ||
             !is.null(transformation) || length(extra) || !is.null(penalty_matrix) || alpha != 0)
             stop("composed covariance uses one checked unweighted OLS plan")
-        return(.lm_mixed_plan(parsed,formula,domain,input_metric,person,time,slots,pooled_gain=pooled_gain,panel=panel))
+        return(.lm_mixed_plan(parsed,formula,domain,input_metric,person,time,slots,pooled_gain=pooled_gain,
+                              panel=panel,lag=!is.null(residual_covariance),panel_formula=panel_formula,
+                              response_gram=response_gram))
     }
     if (pooled_gain != 1) stop("pooled_gain is only available on composed covariance fits")
     single_iv <- !named && !is.null(parsed$iv)
     special_single <- !named && (single_iv || !is.null(parsed$offset) || !is.null(penalty_matrix))
-    if (named || special_single) {
-        if (isTRUE(domain$grouped) || !is.null(person))
-            stop("named and IV formula plans require an ordinary row domain")
+    joint <- named || special_single
+    grouped <- isTRUE(domain$grouped)
+    if (joint && (grouped || !is.null(person)))
+        stop("named and IV formula plans require an ordinary row domain")
+    if (!grouped) {
         equations <- if (named) formula else list(single=formula)
         configured <- vapply(equations, inherits, TRUE, "odp_equation")
-        prepare <- function(parsed, a, gram, matrix, w=weight)
-            .lm_configured(parsed, domain, a, w, gram, matrix, person, design_clip, input_metric)
-        prepared <- if (special_single) list(single=prepare(parsed,alpha,response_gram,penalty_matrix)) else Map(function(e, configured) {
-            if (configured) prepare(.lm_formula(e$formula),e$alpha,e$response_gram,e$penalty_matrix,.lm_equation_weight(e,weight))
-            else prepare(.lm_formula(e),alpha,response_gram,penalty_matrix)
+        prepared <- Map(function(e, has_options) {
+            p <- if (!named) parsed else .lm_formula(if (has_options) e$formula else e)
+            .lm_configured_equation(e, p, domain, alpha, weight, response_gram, penalty_matrix,
+                                    person, design_clip, input_metric)
         }, equations, configured)
-        requests <- lapply(prepared, function(p) .fit_pair(p$spec, p$config))
-        args <- .fit_pair(.fit_encode("natList", c(0,0,0,if (named) 1L)),
-                          .fit_pair(.fit_tuple(list()), .fit_tuple(requests)))
+        args <- .lm_consumer_request(prepared, named, gram = !joint && response_gram)
         space <- .lm_workload_space(domain, input_metric, transformation)
-        if (projection)
+        if (projection && !refit)
             return(list(columns=domain$columns, projection_target=.call('fit_projection_target',space$handle,args,0L)))
-        info <- tryCatch(.call("fit_plan_info", space$handle, args, 2L), error=function(e) {
-            if (any(vapply(prepared, function(p) length(p$factors) > 1L, TRUE)))
-                stop("invalid fit plan; multiple factors require an intercept and hierarchical interactions")
-            stop(e)
-        })
-        schema <- .call("value_first", info)
-        checked <- .decode(.call("value_first", .call("value_second", info)))
-        results <- Map(function(p, tags) .lm_tag_adapter(p, tags[[2L]]), prepared, checked)
-        tag <- .decode(schema)
-        factor_tag <- tag[[1L]][[1L]] == 4
-        base <- if (factor_tag) tag[[2L]][[1L]] else tag
-        mapped <- factor_tag || base[[1L]][[1L]] == 3 || identical(as.integer(tag[[1L]]), c(6L,1L))
-        if (is.null(transformation)) {
-            if (!is.null(design_rows)) stop("supply design_rows when binding an existing mapped workload")
-            fit_space <- .moment_batch_space(space, input_metric, factors = .lm_factor_slots(tag))
-            bound <- .call("make_fit_layout", fit_space$handle, schema, .fit_terms(.lm_term_refs(domain$columns, extra)))
-            design_rows <- if (mapped) .lm_with_domain(.trans(.call("make_design_rows", fit_space$handle, schema)), domain)
-        } else {
-            if (length(extra)) stop("include all extra terms when compiling the existing workload")
-            if (mapped != !is.null(design_rows)) stop("a configured formula requires its certified design_rows for binding")
-            bound <- if (mapped) .call("bind_mapped_fit_layout", .h(design_rows, "odp_transformation"),
-                                       .h(transformation, "odp_transformation"), schema)
-                     else .call("bind_fit_layout", .h(transformation, "odp_transformation"), schema)
+        if (refit)
+            return(list(columns=domain$columns, alpha=alpha, joint=prepared,
+                        requests=args, refit_space=space, configured=any(configured), special_single=!named,
+                        iv_single=single_iv, scalar_path=!joint, response_gram=response_gram))
+        fit <- .lm_bind_row_fit(space,input_metric,domain,args,prepared,transformation,design_rows,extra)
+        bound <- fit$bound
+        if (!joint) {
+            adapter <- .lm_tag_adapter(prepared[[1L]], fit$tag)
+            return(list(transformation=.lm_with_domain(.trans(bound), domain), bound=bound, alpha=alpha, formula=formula,
+                        columns=domain$columns, domain=domain, factor=adapter$factor,
+                        terms=adapter$terms, term_columns=adapter$term_columns, responses=parsed$responses,
+                        intercept=parsed$intercept,
+                        design_rows=if (!is.null(fit$design_rows)) .lm_with_domain(fit$design_rows, domain),
+                        mapped_requests=fit$mapped_requests,
+                        person=person, weight=weight, panel=panel, ols=adapter$ols,
+                        design_clip=design_clip, response_gram=response_gram,
+                        request=.fit_pair(prepared[[1L]]$spec, prepared[[1L]]$config)))
         }
-        mapped_requests <- .decode(.call("value_second", .call("value_second", info)))
+        checked <- .decode(.call("value_first",fit$details))
+        results <- .lm_consumer_adapters(prepared, checked)
         return(list(bound=bound, transformation=.lm_with_domain(.trans(bound), domain),
                     columns=domain$columns, domain=domain, alpha=alpha, weight=weight, person=person,
                     design_clip=design_clip, response_gram=response_gram, joint=results, requests=args,
                     configured=any(configured), formula=formula, penalty_matrix=penalty_matrix,
-                    design_rows=design_rows, mapped_requests=mapped_requests, special_single=special_single,
+                    design_rows=fit$design_rows, mapped_requests=fit$mapped_requests, special_single=special_single,
                     iv_single=single_iv, iv_reduced=if (single_iv)
                         .lm_tag_adapter(prepared[[1L]], checked[[1L]][[1L]]) else NULL))
     }
-    prepared <- .lm_prepare(parsed, domain, alpha, weight, response_gram, person)
-    columns <- prepared$columns
-    grouped <- prepared$grouped
-    random <- prepared$random
-    factors <- prepared$factors
-    factor <- prepared$factor
-    spec <- prepared$spec
-    if (grouped && (!is.null(design_clip) || !is.null(design_rows) || !is.null(transformation) || length(extra)))
+    if (!is.null(design_clip) || !is.null(design_rows) || !is.null(transformation) || length(extra))
         stop("grouped formula plans use the checked equality workload directly")
+    prepared <- .lm_prepare(parsed, domain, alpha, weight, response_gram, person)
+    settings <- .lm_grouped_settings(person,prepared$columns,panel)
     space <- .lm_workload_space(domain, input_metric, transformation)
-    if (grouped) {
-        bytes <- function(name) .fit_encode("natList", as.integer(charToRaw(enc2utf8(name))))
-        labels <- .fit_pair(bytes(person), .fit_tuple(lapply(columns, bytes)))
-        if (random && length(panel)) stop("panel selections do not use random-intercept syntax")
-        mode <- if (length(panel)) .fit_encode("nat", sum(2^(match(panel,.lm_panel_effects)-1)))
-                else .fit_encode("bool", random)
-        settings <- .fit_pair(mode, labels)
-        if (projection)
-            return(list(columns=columns, projection_target=.call('grouped_projection_target',space$handle,spec,settings)))
-        fit_space <- .moment_batch_space(space, input_metric, factors = vapply(factors, function(f) f$shape[1L], 0))
-        bound <- .call("make_grouped_linear_layout", fit_space$handle, spec, settings)
-        transformation <- .trans(bound)
-        tag <- .decode(.call("value_first", .call("moment_views", bound)))[[2L]][[2L]]
-        encoded_factor <- tag[[1L]][[1L]] == 4
-        base <- if (encoded_factor) tag[[2L]][[1L]] else tag
-        design <- base[[2L]][[2L]]
-        mapped <- FALSE
-        requests <- list()
+    prepared$ols <- FALSE
+    plan <- list(prepared=prepared, columns=prepared$columns, domain=domain, alpha=alpha, formula=formula,
+                 mapped_requests=list(), person=person, weight=weight, panel=panel,
+                 response_gram=response_gram)
+    if (projection) {
+        plan$projection_target <- .call('grouped_projection_target',space$handle,prepared$spec,settings)
     } else {
-        config <- .fit_encode("float", alpha)
-        if (!is.null(design_clip)) config <- .fit_pair(config, .fit_design_clip(design_clip))
-        requests <- .fit_pair(.fit_encode("natList", c(0, 0, as.integer(response_gram))),
-                              .fit_pair(.fit_tuple(list()), .fit_tuple(list(.fit_pair(spec, config)))))
-        if (projection)
-            return(list(columns=columns, projection_target=.call('fit_projection_target',space$handle,requests,0L)))
-        info <- tryCatch(.call("fit_plan_info", space$handle, requests, 2L), error=function(e) {
-            if (length(factors) > 1L)
-                stop("invalid fit plan; multiple factors require an intercept and hierarchical interactions")
-            stop(e)
-        })
-        schema <- .call("value_first", info)
-        tag <- .decode(schema)
-        encoded_factor <- tag[[1L]][[1L]] == 4
-        base <- if (encoded_factor) tag[[2L]][[1L]] else tag
-        clipped <- base[[1L]][[1L]] == 3
-        mapped <- encoded_factor || clipped
-        source <- if (clipped) base[[2L]][[1L]] else base
-        design <- source[[2L]][[2L]]
-        if (is.null(transformation)) {
-            if (!is.null(design_rows)) stop("supply design_rows when binding an existing mapped workload")
-            fit_space <- .moment_batch_space(space, input_metric, factors = .lm_factor_slots(tag))
-            bound <- .call("make_fit_layout", fit_space$handle, schema, .fit_terms(.lm_term_refs(columns, extra)))
-            transformation <- .trans(bound)
-            if (mapped) design_rows <- .trans(.call("make_design_rows", fit_space$handle, schema))
-        } else {
-            if (length(extra)) stop("include all extra terms when compiling the existing workload")
-            if (mapped != !is.null(design_rows)) stop("a configured formula requires its certified design_rows for binding")
-            if (mapped) {
-                bound <- .call("bind_mapped_fit_layout", .h(design_rows, "odp_transformation"),
-                               .h(transformation, "odp_transformation"), schema)
-                transformation <- .trans(bound)
-            } else {
-                if (!space_equal(space, input_space(transformation))) stop("incompatible workload input space")
-                bound <- .call("bind_fit_layout", .h(transformation, "odp_transformation"), schema)
-            }
-        }
-        requests <- .decode(.call("value_second", .call("value_second", info)))
+        space <- .moment_batch_space(space, input_metric, factors=vapply(prepared$factors, function(f) f$shape[1L], 0))
+        request <- .fit_pair(.fit_encode('nat',1), settings)
+        plan$bound <- .call('make_grouped_linear_layout',space$handle,prepared$spec,request)
+        plan$transformation <- .lm_with_domain(.trans(plan$bound), domain)
     }
-    adapter <- .lm_adapter(prepared, design)
-    list(transformation = .lm_with_domain(transformation, domain), bound = bound, alpha = alpha, formula = formula,
-         columns = columns, domain = domain, factor = if (encoded_factor) factor else NULL,
-         terms = adapter$terms, term_columns = adapter$term_columns, responses = parsed$responses, intercept = parsed$intercept,
-         design_rows = if (mapped) .lm_with_domain(design_rows, domain),
-         mapped_requests = requests, person = person, random = random, weight = weight, panel = panel,
-         ols = alpha == 0 && is.null(weight) && is.null(design_clip) && !grouped,
-         design_clip = design_clip, response_gram = response_gram,
-         request = if (!grouped) .fit_pair(spec, config) else NULL)
+    plan
 }
 
 .lm_state <- function(plan, value) {
-    variance <- NULL
-    if (isTRUE(plan$random)) {
-        parts <- value[[2L]]
-        status <- c("unavailable_counts", "unavailable_design", "boundary", "interior")[parts[[1L]] + 1L]
-        estimates <- parts[[2L]]
-        variance <- list(status = status, person = estimates[1L], residual = estimates[2L])
-        value <- value[[1L]]
-    }
     schema <- value[[1L]]
     value <- value[[2L]]
     coefficients <- do.call(cbind, value[[2L]][[2L]])
@@ -807,7 +862,7 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
         labels <- c("(Intercept)", labels)
     }
     dimnames(coefficients) <- list(labels, plan$responses)
-    structure(list(coefficients = coefficients, rank = value[[1L]], native = value, schema = schema, variance_components = variance,
+    structure(list(coefficients = coefficients, rank = value[[1L]], native = value, schema = schema,
                    columns = plan$columns, terms = plan$terms, term_columns = plan$term_columns,
                    factor = plan$factor, offset = plan$offset, ols = plan$ols),
               class = "odp_linear_state")
@@ -946,7 +1001,9 @@ dp_lm_predict_temporal <- function(object, targets, history, recursive = FALSE, 
             stop('recursive forecasts need distinct slots and current-slot response equations')
         seen[sprintf('%.0f', ts)] <- NULL
     }
-    labels <- unique(c(unlist(object$term_columns), object$offset))
+    categorical <- vapply(.lm_factors(object$factor), `[[`, '', 'name')
+    used <- unique(unlist(lapply(object$terms, function(term) term[seq(1, length(term), by=2)] + 1L)))
+    labels <- unique(c(object$columns[used[used <= length(object$columns)]], categorical, object$offset))
     refs <- lapply(labels, .lm_lag_ref)
     evaluator <- object
     evaluator$temporal_slots <- NULL
@@ -972,7 +1029,8 @@ dp_lm_predict_temporal <- function(object, targets, history, recursive = FALSE, 
             }
             x <- source[[ref$field]]
             if (is.null(x)) reason <- paste('missing',ref$field,'at slot',slot)
-            else if (!is.numeric(x) || !is.finite(x)) reason <- paste('nonfinite',ref$field,'at slot',slot)
+            else if (!labels[j] %in% categorical && (!is.numeric(x) || !is.finite(x)))
+                reason <- paste('nonfinite',ref$field,'at slot',slot)
             if (!is.null(reason)) break
             row[[labels[j]]] <- x
         }
@@ -993,36 +1051,45 @@ dp_lm_predict_temporal <- function(object, targets, history, recursive = FALSE, 
     as.double(scale)
 }
 
-.lm_fit_noise <- function(plan, scale, rows = .call("value_second", .call("moment_views", plan$bound)),
-                          measured = FALSE, source = NULL, draw = NULL) {
+.lm_decoder_rows <- function(rows) {
     first <- function(x) .call("value_first", x)
     second <- function(x) .call("value_second", x)
     map_values <- function(xs, f) lapply(seq_len(.status("value_list_len", xs)), function(i)
         f(.call("value_list_get", xs, .word(i - 1L))))
-    entries <- map_values(rows, function(row) map_values(row, function(entry) {
+    map_values(rows, function(row) map_values(row, function(entry) {
         ratio <- second(entry)
         parts <- .decode(.call("value_radius_parts", second(ratio)))
         list(index = .decode(first(entry)), negative = .decode(first(ratio)),
              numerator = parts[[1L]], denominator = parts[[2L]])
     }))
-    width <- .decode(.call("space_size", output_space(.trans(plan$bound))$handle))
-    if (is.null(source)) {
-        if (!is.numeric(draw) || length(draw) != width || any(!is.finite(draw)))
-            stop('expected a finite draw with the original physical width')
-        scale_source <- if (!is.null(scale)) if (measured) "measurement" else "external"
-        identity <- new.env(parent = emptyenv())
-        identity$physical <- draw
-        lockEnvironment(identity, bindings = TRUE)
-    } else {
-        scale_source <- source$scale_source
-        identity <- source$draw_identity
-    }
-    list(size = width, rows = entries, scale = scale, scale_source = scale_source, draw_identity = identity)
+}
+
+.lm_noise_with_rows <- function(noise, rows) {
+    noise$rows <- rows
+    noise
+}
+
+.lm_fit_noise <- function(plan, scale, measured = FALSE, draw = NULL) {
+    # The native measurement/import constructor checked the physical draw.
+    width <- length(draw)
+    scale_source <- if (!is.null(scale)) if (measured) "measurement" else "external"
+    identity <- new.env(parent = emptyenv())
+    identity$physical <- draw
+    lockEnvironment(identity, bindings = TRUE)
+    rows <- .lm_decoder_rows(.call("value_second", .call("moment_views", plan$bound)))
+    list(size = width, rows = rows, scale = scale, scale_source = scale_source, draw_identity = identity)
 }
 
 .lm_retained <- function(plan, retained, scale) {
     noise <- .lm_fit_noise(plan, scale, measured = TRUE, draw = retained[[2L]])
-    .lm_released(retained[[1L]], noise, plan$columns)
+    .lm_retained_view(plan, retained[[1L]], noise)
+}
+
+.lm_retained_view <- function(plan, cache, noise) {
+    if (!is.null(cache)) return(.lm_released(cache, noise, plan$columns))
+    view <- list(noise$draw_identity$physical, source=plan, plan=plan, noise=noise)
+    names(view)[1L] <- if (isTRUE(plan$temporal)) 'draw' else 'statistics'
+    structure(view, class=if (isTRUE(plan$temporal)) 'odp_temporal_moments' else 'odp_mixed_moments')
 }
 
 .lm_physical_draw <- function(moments) moments$noise$draw_identity$physical
@@ -1043,15 +1110,13 @@ dp_lm_predict_temporal <- function(object, targets, history, recursive = FALSE, 
     }
     names(value) <- c("schema", "statistics")
     base <- value$schema
-    people <- NULL
-    if (base[[1L]][[1L]] == 5) {
-        if (base[[1L]][[4L]] == 1) people <- tail(value$statistics, 1L)
-        base <- base[[2L]][[2L]]
-    }
-    if (identical(as.integer(base[[1L]]), c(6L,1L))) base <- base[[2L]][[1L]]
+    if (base[[1L]][[1L]] == 15) base <- base[[2L]][[2L]]
     if (base[[1L]][[1L]] == 4) base <- base[[2L]][[1L]]
-    coordinates <- if (base[[1L]][[1L]] == 3) "mapped" else "original"
-    structure(c(value, list(summary = summary, noise = noise, nonempty_people = people,
+    clipped <- base[[1L]][[1L]] == 3 ||
+        (identical(as.integer(base[[1L]]), c(6L,3L)) && base[[2L]][[1L]][[1L]][[3L]] == 1)
+    coordinates <- if (identical(as.integer(base[[1L]]), c(6L,4L))) "blockwise"
+                   else if (clipped) "mapped" else "original"
+    structure(c(value, list(summary = summary, noise = noise,
                             coordinate_system = coordinates, columns = columns)), class = "odp_linear_moments")
 }
 
@@ -1061,32 +1126,51 @@ dp_lm_predict_temporal <- function(object, targets, history, recursive = FALSE, 
         stop('expected compatible protected person, time and numeric roles')
 }
 
-.lm_temporal_selection <- function(plan, moments) {
-    .lm_temporal_check_roles(plan, moments)
-    tryCatch(.decode(.call('temporal_fit_selection', moments$source$bound, plan$logical_space$handle,
-                           moments$plan$partitions, plan$partitions)),
-             error=function(e) stop('the release does not cover this temporal sample and design'))
+.lm_retained_native <- function(visible, target, kind = 0L, source = NULL, space = NULL,
+                                data = NULL, scale = NULL, mode = NULL) {
+    if (is.null(mode)) return(.call('project_retained_fit', source, space, visible, target, kind))
+    .call('refit_retained_fit', source, space, visible, target, data,
+          .bits(if (is.null(scale)) -1 else scale), kind, mode)
 }
 
-.lm_temporal_states <- function(plan, moments, first_stage = FALSE) {
-    .lm_temporal_check_roles(plan, moments)
-    draw <- .fit_encode('f64Array', .lm_physical_draw(moments))
-    native <- tryCatch(.call('fit_temporal_release', moments$source$bound, plan$logical_space$handle,
-                             moments$plan$partitions, plan$partitions, draw, .flag(first_stage)),
-                       error=function(e) stop('the release does not cover this temporal sample and design'))
-    .lm_temporal_models(plan, .decode(native), first_stage)
+.lm_read_retained <- function(plan, moments, mode = NULL, penalties = NULL) {
+    kind <- .lm_fit_kind(plan)
+    temporal <- kind == 3L
+    if (temporal) .lm_temporal_check_roles(plan, moments)
+    space <- if (temporal) plan$logical_space$handle
+    tag <- if (temporal) 'partitions' else 'target'
+    read <- function() {
+        draw <- if (!is.null(mode)) .fit_encode('f64Array', .lm_physical_draw(moments))
+        if (!is.null(penalties)) draw <- .fit_pair(draw,.fit_encode('f64Array',penalties))
+        .lm_retained_native(moments$plan[[tag]], plan[[tag]], kind, source=moments$source$bound,
+                            space=space, data=draw, scale=moments$noise$scale, mode=mode)
+    }
+    if (temporal) tryCatch(read(), error=function(e) stop('the release does not cover this temporal sample and design'))
+    else read()
 }
 
-.lm_temporal_models <- function(plan, native, first_stage = FALSE) {
+.lm_project_retained <- function(plan, moments) {
+    rows <- .lm_read_retained(plan, moments)
+    moments$noise <- .lm_noise_with_rows(moments$noise, .lm_decoder_rows(rows))
+    moments$plan <- plan
+    moments
+}
+
+.lm_refit_physical <- function(plan, moments, mode, penalties = NULL) {
+    value <- .decode(.lm_read_retained(plan, moments, mode=mode, penalties=penalties))
+    if (.lm_fit_kind(plan) == 2L) return(.lm_mixed_states(plan, value))
+    adapt <- function(x) .lm_temporal_models(plan, x)
+    if (is.null(penalties)) adapt(value) else lapply(value, adapt)
+}
+
+.lm_temporal_models <- function(plan, native) {
     states <- do.call(c, native)[order(plan$order)]
     models <- Map(function(p, item) {
         if (is.null(item[[1L]])) return(NULL)
-        if (first_stage) {
-            fields <- c('terms','term_columns','responses')
-            p[fields] <- .lm_adapter(p,item[[1L]][[1L]][[2L]][[2L]])[fields]
-        }
-        model <- .lm_state(p, item[[1L]])
-        model[c('temporal_slots','temporal_time','temporal_offsets')] <- p[c('temporal_slots','temporal_time','temporal_offsets')]
+        model <- .lm_state(.lm_tag_adapter(p, item[[1L]][[1L]]), item[[1L]])
+        model$temporal_slots <- plan$slots
+        model$temporal_time <- plan$time
+        model$temporal_offsets <- p$temporal_offsets
         model$temporal_person <- plan$person
         model$temporal_invalid_mass <- item[[2L]][[1L]]
         model$temporal_diagnostics <- item[[2L]][[2L]]
@@ -1095,53 +1179,42 @@ dp_lm_predict_temporal <- function(object, targets, history, recursive = FALSE, 
     if (plan$special_single) models[[1L]] else models
 }
 
+# The wire kind selects a result decoder, not a separate measurement path.
+.lm_fit_kind <- function(plan) {
+    if (isTRUE(plan$temporal)) 3L else if (isTRUE(plan$mixed)) 2L
+    else if (!is.null(plan$joint)) 0L else 1L
+}
+
+.lm_joint_result <- function(plan, value) .lm_joint_states(plan, value[[2L]])
+
 dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
+    if (isTRUE(plan$selected)) stop("a retained projection does not define a new measurement")
     retain_moments <- .flag(retain_moments)
     scale <- .lm_scale(scale)
-    checked <- function(kind, specification = .fit_encode('nat', 0))
-        .call('make_checked_fit', plan$bound, specification, .bits(scale), retain_moments,
-              match(kind, c('consumers', 'linear', 'mixed', 'temporal')) - 1L)
-    if (isTRUE(plan$temporal)) return(.lm_with_domain(.measure(checked('temporal'), function(value) {
-        if (is.null(value)) stop('temporal reconstruction failed after release')
-        if (retain_moments) list(model = .lm_temporal_models(plan, value[[1L]]),
-                                moments = .lm_moments(plan, value[[2L]], scale, measured = TRUE))
-        else .lm_temporal_models(plan, value)
-    }), plan$domain))
-    if (isTRUE(plan$mixed)) {
-        if (isTRUE(plan$selected)) stop("a retained projection does not define a new measurement")
-        handle <- checked('mixed')
-        return(.lm_with_domain(.measure(handle,function(value) {
-            if (!retain_moments) return(.lm_mixed_states(plan,value))
-            list(model=.lm_mixed_states(plan,value[[1L]]),moments=.lm_moments(plan,value[[2L]],scale,measured=TRUE))
-        }),plan$domain))
-    }
-    if (!is.null(plan$joint)) {
-        return(.lm_with_domain(.measure(checked('consumers', plan$requests),
-            function(value) {
-                if (is.null(value)) stop("linear reconstruction failed after release")
-                states <- if (retain_moments) value[[1L]][[2L]] else value[[2L]]
-                moments <- if (retain_moments) .lm_retained(plan, value[[2L]], scale)
-                models <- .lm_joint_states(plan, states)
-                if (retain_moments) list(model=models, moments=moments)
-                else models
-            }), plan$domain))
-    }
-    .lm_with_domain(.measure(checked('linear', .lm_alpha(plan$alpha)),
-             function(value) {
-                 if (is.null(value)) stop("linear reconstruction failed after release")
-                 if (retain_moments) {
-                     list(model = .lm_grouped_states(plan, value[[1L]]),
-                          moments = .lm_retained(plan, value[[2L]], scale))
-                 } else .lm_grouped_states(plan, value)
-             }), plan$domain)
+    kind <- .lm_fit_kind(plan)
+    specification <- switch(kind + 1L, plan$requests, .lm_alpha(plan$alpha), .fit_encode('nat', 0), .fit_encode('nat', 0))
+    states <- switch(kind + 1L, .lm_joint_result, .lm_grouped_states, .lm_mixed_states, .lm_temporal_models)
+    handle <- .call('make_checked_fit', plan$bound, specification, .bits(scale), retain_moments, kind)
+    .lm_with_domain(.measure(handle, function(value) {
+        if (is.null(value) && kind != 2L) stop('model reconstruction failed after release')
+        if (!retain_moments) return(states(plan, value))
+        list(model=states(plan, value[[1L]]), moments=.lm_retained(plan, value[[2L]], scale))
+    }), plan$domain)
 }
 
 .lm_mixed_state <- function(plan, value) {
     if (is.null(value)) return(NULL)
     model <- .lm_state(.lm_tag_adapter(plan$prepared,value[[1L]][[1L]]),value[[1L]])
     parts <- value[[2L]]
+    model$mixed_diagnostics <- parts[[8L]]
     model$fixed_status <- c("invalid_mass","fixed_rank")[c(parts[[6L]],parts[[7L]])]
-    if (!length(plan$blocks) && is.null(plan$time)) return(model)
+    if (!is.null(plan$window)) {
+        model$temporal_slots <- plan$slots
+        model$temporal_time <- plan$time
+        model$temporal_person <- plan$person
+        model$temporal_offsets <- c(0,plan$horizons)
+    }
+    if (!length(plan$blocks) && !isTRUE(plan$lag)) return(model)
     model$mixed <- TRUE
     variance <- list(status=c("fixed_rank","component_rank","nonconvergence","boundary","interior","noise_dominated",
                              "unavailable_counts","invalid_mass")[parts[[1L]]+1L],
@@ -1172,7 +1245,7 @@ dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
             m/denom
         })
         variance$residual <- parameters[[offset+1L]]
-        if (!is.null(plan$time)) variance$lag_one <- parameters[[offset+2L]]
+        if (isTRUE(plan$lag)) variance$lag_one <- parameters[[offset+2L]]
     }
     model$variance_components <- variance
     model
@@ -1181,30 +1254,44 @@ dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
 .lm_mixed_states <- function(plan, value) {
     if (!length(plan$panel)) return(.lm_mixed_state(plan,value))
     panels <- if (is.null(value[[2L]])) rep(list(NULL),length(plan$panel)) else value[[2L]]
-    c(list(mixed=.lm_mixed_state(plan,value[[1L]])),.lm_grouped_states(plan,panels))
+    c(list(mixed=.lm_mixed_state(plan,value[[1L]])),.lm_mixed_panel_states(plan,panels))
+}
+
+.lm_mixed_panel_states <- function(plan, states) {
+    prepared <- if (is.null(plan$raw_panel)) plan$prepared else plan$raw_panel
+    .lm_grouped_states(plan, states, prepared)
 }
 
 .lm_panel_effects <- c("pooled", "within", "between")
 
-.lm_grouped_states <- function(plan, states) {
-    if (!length(plan$panel)) {
-        if (is.null(states)) return(NULL)
-        return(.lm_state(plan, states[[1L]]))
+.lm_grouped_state <- function(plan, state, prepared = plan$prepared, effect = NULL) {
+    if (is.null(state)) return(NULL)
+    p <- plan
+    if (!is.null(prepared)) {
+        schema <- state[[1L]]
+        p <- .lm_tag_adapter(prepared, schema[[2L]][[2L]])
+        p$columns <- plan$columns
     }
+    if (identical(effect, 'within')) p$intercept <- FALSE
+    model <- .lm_state(p,state)
+    model$panel_effect <- effect
+    model
+}
+
+.lm_grouped_states <- function(plan, states, prepared = plan$prepared) {
+    if (!length(plan$panel)) return(.lm_grouped_state(plan, states[[1L]], prepared))
     if (is.null(states)) states <- rep(list(NULL), length(plan$panel))
-    setNames(Map(function(effect, state) {
-        if (is.null(state)) return(NULL)
-        p <- plan
-        p$intercept <- p$intercept && effect != "within"
-        model <- .lm_state(p,state)
-        model$panel_effect <- effect
-        model
-    },plan$panel,states),plan$panel)
+    setNames(Map(function(effect, state) .lm_grouped_state(plan, state, prepared, effect),
+                 plan$panel,states),plan$panel)
 }
 
 .lm_joint_states <- function(plan, states) {
     if (is.null(states)) states <- rep(list(NULL), length(plan$joint))
-    models <- Map(function(p, value) if (is.null(value)) NULL else .lm_state(p, value), plan$joint, states)
+    models <- Map(function(p, value) {
+        if (is.null(value)) return(NULL)
+        if (!is.null(plan$refit_space)) p <- .lm_tag_adapter(p, value[[1L]])
+        .lm_state(p, value)
+    }, plan$joint, states)
     if (isTRUE(plan$special_single)) models[[1L]] else models
 }
 
@@ -1249,7 +1336,7 @@ dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,
                   bounds = NULL, max_rows = NULL, alpha = 0, weight = NULL, design_clip = NULL, schema = NULL,
                   person = NULL, max_units = NULL, max_rows_per_unit = NULL, response_gram = FALSE,
                   retain_moments = FALSE, panel = NULL, penalty_matrix = NULL, time = NULL, slots = NULL,
-                  residual_covariance = NULL, pooled_gain = 1) {
+                  residual_covariance = NULL, pooled_gain = 1, panel_formula = NULL) {
     unit <- unit_of(contributions = privacy_unit$distance)
     if (!identical(privacy_unit$metric, unit$metric)) stop("expected symmetric distance")
     distance <- unit$distance
@@ -1278,7 +1365,8 @@ dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,
         stop("fixed-size row replacement requires an even edit distance")
     plan <- dp_lm_plan(formula, domain, alpha, weight, unit$metric, response_gram = response_gram,
                        design_clip = design_clip, person = person, panel = panel, penalty_matrix = penalty_matrix,
-                       time = time, slots = slots, residual_covariance = residual_covariance, pooled_gain = pooled_gain)
+                       time = time, slots = slots, residual_covariance = residual_covariance, pooled_gain = pooled_gain,
+                       panel_formula = panel_formula)
     make <- function(scale) dp_lm_measurement(plan, scale, retain_moments)
     measurement <- make(0)
     if (!check(measurement, distance, budget)) {
@@ -1311,50 +1399,54 @@ dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,
 
 dp_lm_moments <- function(plan, release, scale = NULL) {
     if (!is.null(scale)) scale <- .lm_scale(scale)
-    .lm_moments(plan, release, scale)
+    if (isTRUE(plan$mixed) && isTRUE(plan$selected)) stop('import a physical draw using the original mixed plan')
+    retained <- .decode(.call("decode_fit_moment_release", plan$bound, .fit_encode("f64Array", release)))
+    .lm_retained_view(plan, retained[[1L]], .lm_fit_noise(plan, scale, draw = retained[[2L]]))
 }
 
-.lm_moments <- function(plan, release, scale, measured = FALSE) {
-    if (isTRUE(plan$mixed) && isTRUE(plan$selected)) stop('import a physical draw using the original mixed plan')
-    noise <- .lm_fit_noise(plan, scale, measured = measured, draw = release)
-    if (isTRUE(plan$temporal)) {
-        return(structure(list(draw=release, source=plan, plan=plan, noise=noise), class='odp_temporal_moments'))
-    }
-    if (isTRUE(plan$mixed)) {
-        return(structure(list(statistics=release,source=plan,plan=plan,noise=noise),class="odp_mixed_moments"))
-    }
-    value <- .decode(.call("decode_fit_moment_release", plan$bound, .fit_encode("f64Array", release)))
-    .lm_released(value, noise, plan$columns)
+.lm_schema_fields <- function(fields) .fit_tuple(lapply(fields, function(field)
+    .fit_pair(.fit_encode("natList", field[[1L]]), .fit_encode("radius", field[[2L]]))))
+
+.lm_schema_factors <- function(factor) {
+    if (identical(as.integer(factor[[1L]]), 7L))
+        return(.fit_pair(.fit_encode("natList", 7L), .fit_tuple(lapply(factor[[2L]], function(f)
+            .fit_factor_wire(f[[1L]], f[[2L]])))))
+    .fit_factor_wire(factor[[1L]], factor[[2L]])
+}
+
+.lm_schema_clip <- function(clip)
+    .fit_design_clip(list(radius=clip[[1L]], center=clip[[2L]][[1L]], scale=clip[[2L]][[2L]]))
+
+.lm_row_map_schema <- function(map) {
+    header <- map[[1L]]
+    payload <- map[[2L]]
+    clip <- payload[[2L]][[1L]]
+    factors <- payload[[2L]][[2L]]
+    zero <- .fit_encode("nat", 0)
+    clip <- if (header[[3L]]) .fit_pair(.fit_terms(clip[[1L]]), .lm_schema_clip(clip[[2L]])) else zero
+    factors <- if (header[[4L]]) .lm_schema_factors(factors) else zero
+    .fit_pair(.fit_encode("natList", header),
+              .fit_pair(.lm_schema_fields(payload[[1L]]), .fit_pair(clip, factors)))
 }
 
 .lm_schema_value <- function(schema) {
     header <- .fit_encode("natList", schema[[1L]])
     payload <- schema[[2L]]
-    if (identical(as.integer(schema[[1L]]), c(6L,1L)))
-        return(.fit_pair(header, .fit_pair(.lm_schema_value(payload[[1L]]),
+    if (identical(as.integer(schema[[1L]]), c(6L,3L)))
+        return(.fit_pair(header, .fit_pair(.lm_row_map_schema(payload[[1L]]),
                                           .fit_tuple(lapply(payload[[2L]], .lm_schema_value)))))
     if (schema[[1L]][[1L]] == 6)
         return(.fit_pair(header, .fit_tuple(lapply(payload, .lm_schema_value))))
-    if (schema[[1L]][[1L]] == 5) {
+    if (schema[[1L]][[1L]] == 15) {
         names <- .fit_pair(.fit_encode("natList", payload[[1L]][[1L]]),
                            .fit_tuple(lapply(payload[[1L]][[2L]], function(name) .fit_encode("natList", name))))
         return(.fit_pair(header, .fit_pair(names, .lm_schema_value(payload[[2L]]))))
     }
-    if (schema[[1L]][[1L]] == 4) {
-        factor <- payload[[2L]]
-        encoded <- if (identical(as.integer(factor[[1L]]), 7L))
-            .fit_pair(.fit_encode("natList", 7L), .fit_tuple(lapply(factor[[2L]], function(f)
-                .fit_factor_wire(f[[1L]], f[[2L]])))) else .fit_factor_wire(factor[[1L]], factor[[2L]])
-        return(.fit_pair(header, .fit_pair(.lm_schema_value(payload[[1L]]),
-                                          encoded)))
-    }
-    if (schema[[1L]][[1L]] == 3) {
-        clip <- payload[[2L]]
-        config <- list(radius = clip[[1L]], center = clip[[2L]][[1L]], scale = clip[[2L]][[2L]])
-        return(.fit_pair(header, .fit_pair(.lm_schema_value(payload[[1L]]), .fit_design_clip(config))))
-    }
-    fields <- .fit_tuple(lapply(payload[[1L]], function(field)
-        .fit_pair(.fit_encode("natList", field[[1L]]), .fit_encode("radius", field[[2L]]))))
+    if (schema[[1L]][[1L]] == 4)
+        return(.fit_pair(header, .fit_pair(.lm_schema_value(payload[[1L]]), .lm_schema_factors(payload[[2L]]))))
+    if (schema[[1L]][[1L]] == 3)
+        return(.fit_pair(header, .fit_pair(.lm_schema_value(payload[[1L]]), .lm_schema_clip(payload[[2L]]))))
+    fields <- .lm_schema_fields(payload[[1L]])
     design <- payload[[2L]]
     .fit_pair(header, .fit_pair(fields, .fit_design(design[[1L]], design[[2L]][[1L]], design[[2L]][[2L]])))
 }
@@ -1363,16 +1455,24 @@ dp_lm_moments <- function(plan, release, scale = NULL) {
     .fit_pair(.lm_schema_value(moments[[1L]]), .fit_encode("f64Array", moments[[2L]]))
 }
 
+.lm_refit_values <- function(schema, moments, alpha)
+    .decode(.lm_retained_native(moments, schema, data=.fit_encode('f64Array', alpha), mode=0L))
+
 .lm_mixed_panel <- function(moments,effects,fit) {
     if (isTRUE(moments$plan$selected)) stop("select panel effects from the original mixed release")
     plan <- moments$source
     plan$panel <- effects
     mask <- sum(2^(match(effects,.lm_panel_effects)-1L))
-    op <- if (fit) "refit_mixed_panel" else "mixed_panel_projection"
-    out <- .call(op,plan$bound,.fit_encode("f64Array",.lm_physical_draw(moments)),mask)
-    if (fit) return(.lm_grouped_states(plan,.decode(out)))
-    .lm_released(.decode(.call("value_first",out)),
-                 .lm_fit_noise(plan,moments$noise$scale,.call("value_second",out),source=moments$noise),plan$columns)
+    draw <- .fit_encode('f64Array',.lm_physical_draw(moments))
+    if (fit) {
+        root <- plan$target
+        panels <- .lm_retained_native(root, root, kind=4L, source=plan$bound, data=draw, mode=mask)
+        return(.lm_mixed_panel_states(plan,.decode(panels)))
+    }
+    out <- .call('mixed_panel_projection',plan$bound,draw,mask)
+    tagged <- .call('value_first',out)
+    .lm_released(.decode(tagged),
+                 .lm_noise_with_rows(moments$noise, .lm_decoder_rows(.call("value_second",out))),plan$columns)
 }
 
 dp_lm_panel_moments <- function(moments, effect) {
@@ -1414,9 +1514,10 @@ dp_lm_offset_moments <- function(moments, model) {
     list(statistics=values[[1L]],noise=noise)
 }
 
-.lm_refit_plan <- function(fit, formula, response_gram, penalty_matrix = NULL, alpha = NULL, projection = FALSE) {
+.lm_refit_plan <- function(fit, formula, response_gram, penalty_matrix = NULL, alpha = NULL, refit = TRUE) {
     plan <- fit$plan
-    if (isTRUE(plan$temporal)) {
+    temporal <- isTRUE(plan$temporal)
+    if (temporal) {
         if (is.null(formula) && is.null(alpha) && is.null(response_gram) && is.null(penalty_matrix)) return(plan)
         if (is.null(formula)) {
             if (!is.null(alpha) && !plan$special_single && any(vapply(plan$formula,inherits,TRUE,'odp_equation')))
@@ -1425,25 +1526,24 @@ dp_lm_offset_moments <- function(moments, model) {
             if (is.null(penalty_matrix)) penalty_matrix <- plan$penalty_matrix
             if (is.null(alpha)) alpha <- plan$alpha
         }
-        return(.lm_plan(formula, plan$domain, alpha=if (is.null(alpha)) 0 else alpha,
-                        weight=plan$weight, input_metric=plan$input_metric, person=plan$person,
-                        response_gram=if (is.null(response_gram)) plan$response_gram else response_gram,
-                        penalty_matrix=penalty_matrix, time=plan$time, slots=plan$slots, projection=TRUE))
+    } else {
+        if (!is.null(penalty_matrix) && is.null(formula)) {
+            if (!is.null(plan$joint) && !isTRUE(plan$special_single)) stop("supply a single target formula")
+            formula <- plan$formula
+        }
+        if (is.null(formula)) {
+            if (!is.null(response_gram)) stop("supply a target formula when changing its response Gram")
+            return(plan)
+        }
+        if (length(alpha) != 1L || !inherits(formula,"formula") || is.null(.lm_formula(formula)$offset))
+            alpha <- NULL
     }
-    if (!is.null(penalty_matrix) && is.null(formula)) {
-        if (!is.null(plan$joint) && !isTRUE(plan$special_single)) stop("supply a single target formula")
-        formula <- plan$formula
-    }
-    if (is.null(formula)) {
-        if (!is.null(response_gram)) stop("supply a target formula when changing its response Gram")
-        return(plan)
-    }
-    target_alpha <- if (!is.null(alpha) && length(alpha) == 1L && inherits(formula,"formula") &&
-                        !is.null(.lm_formula(formula)$offset)) alpha else 0
-    .lm_plan(formula, plan$domain, alpha=target_alpha, weight = plan$weight, input_metric = input_metric(plan$transformation),
-             response_gram = if (is.null(response_gram)) plan$response_gram else response_gram,
-             design_clip = plan$design_clip, person = plan$person, panel = plan$panel,
-             penalty_matrix = penalty_matrix, projection = projection)
+    metric <- if (temporal) plan$input_metric else input_metric(plan$transformation)
+    .lm_plan(formula, plan$domain, alpha=if (is.null(alpha)) 0 else alpha,
+             weight=plan$weight, input_metric=metric,
+             response_gram=if (is.null(response_gram)) plan$response_gram else response_gram,
+             design_clip=plan$design_clip, person=plan$person, panel=plan$panel,
+             penalty_matrix=penalty_matrix, time=plan$time, slots=plan$slots, projection=TRUE, refit=refit)
 }
 
 .lm_mixed_target <- function(plan, formula) {
@@ -1451,7 +1551,8 @@ dp_lm_offset_moments <- function(moments, model) {
     parsed <- .lm_formula(formula)
     if (!is.null(parsed$offset) || !is.null(parsed$iv)) stop("mixed refits require pooled OLS")
     .lm_mixed_plan(parsed,formula,plan$domain,plan$metric,plan$person,
-                   if (length(parsed$random)) plan$time,plan$slots,source=plan)
+                   if (length(parsed$random) || !is.null(plan$window)) plan$time,plan$slots,source=plan,
+                   lag=length(parsed$random) > 0 && isTRUE(plan$lag))
 }
 
 .lm_bind_mixed_target <- function(plan,moments) {
@@ -1464,6 +1565,14 @@ dp_lm_offset_moments <- function(moments, model) {
     .lm_mixed_target(source,plan$formula)
 }
 
+.lm_target_from_fit <- function(fit, formula, response_gram, penalty_matrix = NULL, alpha = NULL,
+                                refit = TRUE) {
+    if (!isTRUE(fit$plan$mixed))
+        return(.lm_refit_plan(fit, formula, response_gram, penalty_matrix, alpha, refit))
+    if (!is.null(penalty_matrix)) stop('mixed refits require unpenalized OLS')
+    .lm_mixed_target(fit$plan, formula)
+}
+
 dp_lm_refit <- function(plan, moments = NULL, alpha = NULL, formula = NULL, response_gram = NULL,
                         penalty_matrix = NULL, panel = NULL, first_stage = FALSE) {
     first_stage <- .flag(first_stage)
@@ -1471,16 +1580,11 @@ dp_lm_refit <- function(plan, moments = NULL, alpha = NULL, formula = NULL, resp
         stop("supply either alpha or a penalty matrix")
     if (inherits(plan, "odp_retained_linear_fit")) {
         moments <- plan$moments
-        if (isTRUE(plan$plan$mixed)) {
-            if (!is.null(penalty_matrix)) stop("mixed refits require unpenalized OLS")
-            plan <- .lm_mixed_target(plan$plan,formula)
-        } else {
-            if (is.null(formula) && is.null(penalty_matrix) && !is.null(alpha) &&
-                isTRUE(plan$plan$special_single) && !is.null(plan$model$offset) && is.null(plan$plan$penalty_matrix))
-                formula <- plan$plan$formula
-            a <- if (!isTRUE(plan$plan$temporal) || length(alpha) == 1L) alpha
-            plan <- .lm_refit_plan(plan, formula, response_gram, penalty_matrix, a)
-        }
+        if (is.null(formula) && is.null(penalty_matrix) && !is.null(alpha) &&
+            isTRUE(plan$plan$special_single) && !is.null(plan$model$offset) && is.null(plan$plan$penalty_matrix))
+            formula <- plan$plan$formula
+        a <- if (!isTRUE(plan$plan$temporal) || length(alpha) == 1L) alpha
+        plan <- .lm_target_from_fit(plan, formula, response_gram, penalty_matrix, a)
     } else if (!is.null(formula) || !is.null(response_gram) || !is.null(penalty_matrix))
         stop("supply a retained fit or an explicit target plan")
     if (first_stage && !isTRUE(plan$temporal)) stop('first_stage requires a temporal IV release')
@@ -1494,27 +1598,22 @@ dp_lm_refit <- function(plan, moments = NULL, alpha = NULL, formula = NULL, resp
             return(.lm_mixed_panel(moments,.lm_panel_effects[.lm_panel_effects %in% panel],fit=TRUE))
         }
         target <- .lm_bind_mixed_target(plan,moments)
-        if (length(plan$panel)) {
-            if (!identical(.decode(plan$prepared$spec),.decode(moments$source$prepared$spec)))
-                stop("panel refits must preserve the original fixed design")
-            if (isTRUE(moments$plan$selected)) stop("select panel effects from the original mixed release")
-        }
+        # Lean binds the requested fixed design and panel mask against the visible draw.
         target$panel <- plan$panel
         mask <- sum(2^(match(target$panel,.lm_panel_effects)-1L))
-        scale <- if (is.null(moments$noise$scale)) -1 else moments$noise$scale
-        result <- .call("refit_mixed_release",target$bound,.fit_encode("f64Array",.lm_physical_draw(moments)),
-                        .bits(scale),moments$plan$target,target$target,mask)
-        return(.lm_mixed_states(target,.decode(result)))
+        return(.lm_refit_physical(target,moments,mode=mask))
     }
     if (isTRUE(plan$temporal)) {
         if (!is.null(panel)) stop('panel consumers do not use temporal rows')
+        if (!is.null(alpha) && (!is.numeric(alpha) || !length(alpha) || any(!is.finite(alpha)) || any(alpha < 0)))
+            stop("alpha must contain finite nonnegative penalties")
         if (is.null(alpha) || identical(as.double(alpha),as.double(plan$alpha)))
-            return(.lm_temporal_states(plan,moments,first_stage))
+            return(.lm_refit_physical(plan,moments,mode=first_stage))
         if (!plan$special_single && any(vapply(plan$formula,inherits,TRUE,'odp_equation')))
             stop('supply a target formula to override independently configured equations')
-        models <- lapply(alpha, function(a) .lm_temporal_states(
-            .lm_refit_plan(list(plan=plan),NULL,NULL,alpha=a),moments,first_stage))
-        return(if (length(models) == 1L) models[[1L]] else models)
+        path <- length(alpha) != 1L
+        target <- .lm_refit_plan(list(plan=plan),NULL,NULL,alpha=if (path) 0 else alpha)
+        return(.lm_refit_physical(target,moments,mode=first_stage,penalties=if (path) alpha))
     }
     if (!inherits(moments, "odp_linear_moments")) stop("expected tagged linear moments")
     if (!identical(plan$columns, moments$columns)) stop("incompatible named columns in linear moments")
@@ -1524,15 +1623,25 @@ dp_lm_refit <- function(plan, moments = NULL, alpha = NULL, formula = NULL, resp
     if (!is.numeric(alpha) || !length(alpha) || any(!is.finite(alpha)) || any(alpha < 0))
         stop("alpha must contain finite nonnegative penalties")
     if (!is.null(plan$joint)) {
-        if (length(alpha) != 1L || alpha != plan$alpha) stop("supply a target formula for a penalty refit")
-        states <- .decode(.call("fit_plan_released_moments", plan$bound, .lm_tagged(moments), plan$requests))[[2L]]
-        return(.lm_joint_states(plan, states))
+        path <- isTRUE(plan$scalar_path) && length(alpha) > 1L
+        data <- NULL
+        if (isTRUE(plan$scalar_path) && (path || alpha != plan$alpha)) {
+            data <- .fit_encode('f64Array',alpha)
+            # Keep unavailable fits local to each penalty in a path.
+            args <- .lm_consumer_request(plan$joint, path, gram=plan$response_gram)
+        } else {
+            if (length(alpha) != 1L || alpha != plan$alpha) stop("supply a target formula for a penalty refit")
+            args <- plan$requests
+        }
+        states <- .decode(.lm_retained_native(.lm_tagged(moments), args, kind=1L,
+            source=if (is.null(plan$refit_space)) plan$bound, space=plan$refit_space$handle, data=data, mode=0L))
+        if (is.null(data)) return(.lm_joint_result(plan, states))
+        states <- lapply(states, function(value) .lm_joint_result(plan, value))
+        return(if (path) states else states[[1L]])
     }
-    if (isTRUE(plan$random) && any(alpha != 0)) stop("random intercept fits require unweighted OLS")
-    if (length(plan$panel) && (length(alpha) != 1L || alpha != 0)) stop("panel fits require unweighted OLS")
-    result <- .decode(.call("refit_linear", plan$bound, .lm_tagged(moments), .fit_encode("f64Array", alpha)))
+    result <- .lm_refit_values(.lm_projection_target(plan), .lm_tagged(moments), alpha)
     if (length(plan$panel)) return(.lm_grouped_states(plan,result))
-    states <- lapply(result, function(value) if (is.null(value)) NULL else .lm_state(plan, value))
+    states <- lapply(result, function(value) .lm_grouped_state(plan, value))
     if (length(states) == 1L) states[[1L]] else states
 }
 
@@ -1546,8 +1655,7 @@ dp_lm_refit <- function(plan, moments = NULL, alpha = NULL, formula = NULL, resp
 dp_lm_project <- function(plan, moments = NULL, formula = NULL, response_gram = NULL) {
     if (inherits(plan, "odp_retained_linear_fit")) {
         moments <- plan$moments
-        plan <- if (isTRUE(plan$plan$mixed)) .lm_mixed_target(plan$plan,formula) else
-            .lm_refit_plan(plan, formula, response_gram, projection = TRUE)
+        plan <- .lm_target_from_fit(plan, formula, response_gram, refit = FALSE)
     } else if (!is.null(formula) || !is.null(response_gram)) stop("supply a retained fit or an explicit target plan")
     if (isTRUE(plan$mixed)) {
         target <- .lm_bind_mixed_target(plan,moments)
@@ -1556,22 +1664,14 @@ dp_lm_project <- function(plan, moments = NULL, formula = NULL, response_gram = 
                 stop("select panel statistics from the original mixed release")
             return(moments)
         }
-        rows <- .call("mixed_fit_selection",target$bound,moments$plan$target,target$target)
-        moments$noise <- .lm_fit_noise(target,moments$noise$scale,rows,source=moments$noise)
-        moments$plan <- target
-        return(moments)
+        return(.lm_project_retained(target,moments))
     }
-    if (isTRUE(plan$temporal)) {
-        indices <- .lm_temporal_selection(plan,moments)
-        moments$noise$rows <- moments$noise$rows[indices+1L]
-        moments$plan <- plan
-        return(moments)
-    }
+    if (isTRUE(plan$temporal)) return(.lm_project_retained(plan,moments))
     if (!inherits(moments, "odp_linear_moments")) stop("expected tagged linear moments")
     if (!identical(plan$columns, moments$columns)) stop("incompatible named columns in linear moments")
-    result <- .decode(.call("project_fit_moments", .lm_projection_target(plan), .lm_tagged(moments)))
+    result <- .decode(.lm_retained_native(.lm_tagged(moments), .lm_projection_target(plan)))
     noise <- moments$noise
-    if (!is.null(noise)) noise$rows <- noise$rows[result[[2L]] + 1L]
+    if (!is.null(noise)) noise <- .lm_noise_with_rows(noise, noise$rows[result[[2L]] + 1L])
     .lm_released(result[[1L]], noise, plan$columns)
 }
 
@@ -1586,11 +1686,13 @@ dp_lm_summary <- function(object, equation = NULL) {
     if (is.null(model)) return(list(unavailable="the equation solve was unavailable"))
     if (!inherits(model, "odp_linear_state")) stop("expected a fitted equation")
     out <- list(coefficients=coef(model), rank=model$rank)
-    if (!is.null(model$fixed_status))
-        return(c(out,list(variance_components=model$variance_components, fixed_status=model$fixed_status)))
-    if (!is.null(model$temporal_slots)) {
+    if (!is.null(model$temporal_slots)) out$temporal_offsets <- model$temporal_offsets
+    if (!is.null(model$mixed_diagnostics)) {
+        out$variance_components <- model$variance_components
+        out$fixed_status <- model$fixed_status
+        d <- model$mixed_diagnostics
+    } else if (!is.null(model$temporal_slots)) {
         d <- model$temporal_diagnostics
-        out$temporal_offsets <- model$temporal_offsets
         out$fixed_status <- if (model$temporal_invalid_mass) 'invalid_mass' else character()
     } else {
         if (!retained) return(c(out,list(unavailable="fit with retain_moments=TRUE for moment diagnostics")))

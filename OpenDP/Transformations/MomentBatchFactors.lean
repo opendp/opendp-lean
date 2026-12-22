@@ -85,18 +85,22 @@ def packedFactorField? (raw : MomentFieldDomain) (tag : MomentInputSchema)
 
 /-- Check the complete packed-to-logical field layout before applying the
     canonical formula expansion. Discrete keys remain exact. -/
-def packedFactorRow? (src dst : MomentFieldDomain) (s : MomentInputSchema)
-    (fs : FitFactorSet) (lanes : List Nat) :
-    Option {row : PackedFactorInput → Array FloatArray //
-      ∀ x, Domain.member src x.2 → Domain.member dst (row x)} := do
+def packedFactorMarkers? (src dst : MomentFieldDomain) (s : MomentInputSchema)
+    (fs : FitFactorSet) (lanes : List Nat) : Option (MomentBatchRowMap s src dst) := do
   if !fs.validSlot dst || fs.factors.length != lanes.length || lanes.eraseDups != lanes ||
       s.fields != src.fields.toList.map (·.width) || src.fields.size != dst.fields.size then none else
   let read (i : Fin dst.fields.size) := packedFactorField? src s (fs.factors.zip lanes) i.val dst.fields[i.val]
   -- Validate only public fields at planning time.
   if hr : ∀ i, (read i).isSome then
-    let m := MomentBatchRowMap.ofFields (fun i => (read i).get (hr i))
-    some ⟨m.row,m.valid⟩
+    some (MomentBatchRowMap.ofFields (fun i => (read i).get (hr i)))
   else none
+
+def packedFactorRow? (src dst : MomentFieldDomain) (s : MomentInputSchema)
+    (fs : FitFactorSet) (lanes : List Nat) :
+    Option {row : PackedFactorInput → Array FloatArray //
+      ∀ x, Domain.member src x.2 → Domain.member dst (row x)} := do
+  let m ← packedFactorMarkers? src dst s fs lanes
+  return ⟨m.row,m.valid⟩
 
 def FitFactor.packedLevel (f : FitFactor) (position : Nat) : Nat :=
   if position < f.width then position else f.other
@@ -135,6 +139,31 @@ def packedFactorDesign? (raw logical target : MomentFieldDomain) (s : MomentInpu
       let (f,lane) ← bindings[i.val-logical.fields.size]?
       packedIndicatorField? raw s f lane target.fields[i.val]
   if h : ∀ i, (read i).isSome then some (MomentBatchRowMap.ofFields (fun i => (read i).get (h i)))
+  else none
+
+/-- Append indicators using just the decoded level per row. Reading the
+    marker through the existing map also handles numeric fallback codes. -/
+def FitFactor.appendBatch? (f : FitFactor) {s raw target}
+    (m : MomentBatchRowMap s raw target) : Option (MomentBatchRowMap s raw (f.fields target)) := do
+  if h : f.other < f.width then
+    if hc : f.column < target.fields.size then
+      if hw : 0 < target.fields[f.column].width then
+        let idx : MomentFieldIndex target := ⟨⟨f.column,hc⟩,⟨0,hw⟩⟩
+        let levels (b : MomentBatch) :=
+          let read := (m.coordinates b).read
+          let level j := f.level (read j idx)
+          let cache := Array.ofFn (n := b.n) fun j : Fin b.n => level j.val
+          fun j => if hj : j < b.n then cache[j]'(by simpa [cache] using hj) else level j
+        return m.appendWith f.field f.row (fun x => f.row_member x h)
+          (fun b => let level := levels b; fun j i => if i.val = level j then 1 else 0)
+          (fun b hb j i => by
+            have eq : levels b j = f.level ((m.coordinates b).read j idx) := by
+              simp [levels]
+            dsimp only
+            rw [eq,m.sound b hb]
+            exact (f.indicators_coordinate _ _ i.isLt).symm)
+      else none
+    else none
   else none
 
 /-- Row-local conversion preserves add/remove and replacement bounds even

@@ -291,10 +291,14 @@ def MomentBatchRowMap.identity (s : MomentInputSchema) (d : MomentFieldDomain) :
     fun _ => rfl,
     fun b h row i => by subst s; exact (b.fieldsAt_coordinate row d i).symm⟩
 
-/-- Cache only the new field shared by the physical moment blocks. -/
-def MomentBatchRowMap.append {s source target} (m : MomentBatchRowMap s source target)
+/-- Extend a row map without changing its existing readers. The new field
+    can have a more compact indexed representation than its logical array. -/
+def MomentBatchRowMap.appendWith {s source target} (m : MomentBatchRowMap s source target)
     (field : L2FloatRowDomain) (eval : Array FloatArray → FloatArray)
-    (valid : ∀ x, Domain.member field (eval x)) :
+    (valid : ∀ x, Domain.member field (eval x))
+    (readNew : MomentBatch → Nat → Fin field.width → Float)
+    (soundNew : ∀ b, b.schema = s → ∀ j (i : Fin field.width),
+      readNew b j i = momentRowCoordinate (eval (m.row (b.designAt s j))) i.val) :
     MomentBatchRowMap s source ⟨target.fields.push field⟩ := by
   let result : MomentFieldDomain := ⟨target.fields.push field⟩
   let read (x : List Nat × Array FloatArray) (i : Fin result.fields.size) :=
@@ -311,13 +315,12 @@ def MomentBatchRowMap.append {s source target} (m : MomentBatchRowMap s source t
     simp [result,he]
   let coordinates (b : MomentBatch) : MomentBatchCoordinates result :=
     let scan := (m.coordinates b).read
-    let derived j := eval (m.row (b.designAt s j))
-    let cache := Array.ofFn (n := b.n) fun j : Fin b.n => derived j.val
+    let new := readNew b
     ⟨b.n,fun j i =>
       if h : i.1.val < target.fields.size then
         have eq : result.fields[i.1] = target.fields[i.1.val] := Array.getElem_push_lt h
         scan j ⟨⟨i.1.val,h⟩, i.2.cast (congrArg L2FloatRowDomain.width eq)⟩
-      else momentRowCoordinate (if hj : j < b.n then cache[j]'(by simpa [cache] using hj) else derived j) i.2⟩
+      else new j (i.2.cast (congrArg L2FloatRowDomain.width (newField i.1 h)))⟩
   refine ⟨row,fun x hx => ⟨Array.size_ofFn,fun i => ?_⟩,coordinates,fun _ => rfl,fun b hb j i => ?_⟩
   · rw [get]
     change Domain.member result.fields[i.val] (read x i)
@@ -332,22 +335,68 @@ def MomentBatchRowMap.append {s source target} (m : MomentBatchRowMap s source t
     · simp only [coordinates,read,dite_eq_left h,ite_eq_left h]
       rw [m.sound b hb]
       rfl
-    · simp [coordinates,read,h]
+    · simpa only [coordinates,read,dite_eq_right h,ite_eq_right h,Fin.val_cast] using soundNew b hb j
+        (i.2.cast (congrArg L2FloatRowDomain.width (newField i.1 h)))
+
+theorem MomentBatchRowMap.appendWith_row {s source target} (m : MomentBatchRowMap s source target)
+    (field eval valid readNew soundNew) (x) (hx : Domain.member source x.2) :
+    (m.appendWith field eval valid readNew soundNew).row x = (m.row x).push (eval (m.row x)) := by
+  have hs := (m.valid x hx).1
+  apply Array.ext
+  · simp [appendWith,hs]
+  · intro i hi hj
+    simp only [appendWith,Array.getElem_ofFn]
+    by_cases h : i < target.fields.size
+    · simp [h,momentField,Array.getElem_push,hs]
+    · simp [h,Array.getElem_push,hs]
+
+/-- Cache only the new field shared by the physical moment blocks. -/
+def MomentBatchRowMap.append {s source target} (m : MomentBatchRowMap s source target)
+    (field : L2FloatRowDomain) (eval : Array FloatArray → FloatArray)
+    (valid : ∀ x, Domain.member field (eval x)) :
+    MomentBatchRowMap s source ⟨target.fields.push field⟩ :=
+  m.appendWith field eval valid (fun b =>
+    let derived j := eval (m.row (b.designAt s j))
+    let cache := Array.ofFn (n := b.n) fun j : Fin b.n => derived j.val
+    fun j i => momentRowCoordinate (if h : j < b.n then cache[j]'(by simpa [cache] using h) else derived j) i.val)
+    (fun _ _ _ _ => by simp)
+
+/-- Materialize only the requested output rows. The input row and its keys
+    are read on demand, and no intermediate dataset is constructed. -/
+def MomentBatch.mapDesignRows (b : MomentBatch) (s : MomentInputSchema)
+    (row : (List Nat × Array FloatArray) → Array FloatArray) : List (Array FloatArray) :=
+  List.ofFn fun i : Fin b.n => row (b.designAt s i.val)
+
+theorem MomentBatch.mapDesignRows_eq (b : MomentBatch) (s : MomentInputSchema)
+    (row : (List Nat × Array FloatArray) → Array FloatArray) :
+    b.mapDesignRows s row = (b.designRows s).map row := by
+  apply List.ext_getElem
+  · simp [mapDesignRows,designRows]
+  · intro i hi hj
+    simp [mapDesignRows,designRows]
+
+def MomentBatchDomain.designRowsWith (s : MomentInputSchema) (raw : MomentDatasetDomain MomentFieldDomain)
+    (target : MomentFieldDomain) (row : (List Nat × Array FloatArray) → Array FloatArray)
+    (valid : ∀ x, Domain.member raw.vector.elementDomain x.2 → Domain.member target (row x)) :
+    Transformation MomentBatchDomain SymmetricDistance
+      (MomentDatasetDomain MomentFieldDomain) SymmetricDistance :=
+  let output := {raw with vector := {raw.vector with elementDomain := target}}
+  .ofPure (.rows raw s) .unit output .unit (fun b => b.mapDesignRows s row) id trivial trivial
+    (fun b hb => by
+      have hm := (momentIndexedMember_iff raw b.n b.fieldsAt).mpr hb.2.2
+      rw [MomentBatch.mapDesignRows_eq]
+      change Domain.member output (((List.range b.n).map (b.designAt s)).map row)
+      rw [List.map_map]
+      exact (momentIndexedMember_iff output b.n _).mp ⟨hm.1,hm.2.1,fun i => valid _ (hm.2.2 i)⟩)
+    (fun x y _ _ _ h => by
+      rw [MomentBatch.mapDesignRows_eq,MomentBatch.mapDesignRows_eq]
+      exact h.mapUnits row)
 
 def MomentBatchRowMap.toTransformation {s source target}
     (m : MomentBatchRowMap s source target) (n : Nat) (fixed : Bool) :
     Transformation MomentBatchDomain SymmetricDistance
       (MomentDatasetDomain MomentFieldDomain) SymmetricDistance :=
-  .ofPure (.rows (momentDatasetDomain source n fixed) s) .unit
-    (momentDatasetDomain target n fixed) .unit (fun b => (b.designRows s).map m.row)
-    id trivial trivial (fun b hb => by
-    have hm := (momentIndexedMember_iff (momentDatasetDomain source n fixed) b.n b.fieldsAt).mpr hb.2.2
-    change Domain.member (momentDatasetDomain target n fixed)
-      (((List.range b.n).map (b.designAt s)).map m.row)
-    rw [List.map_map]
-    exact (momentIndexedMember_iff _ b.n _).mp
-      ⟨hm.1,hm.2.1,fun i => m.valid _ (hm.2.2 i)⟩)
-    (fun _ _ _ _ _ h => h.mapUnits m.row)
+  MomentBatchDomain.designRowsWith s (momentDatasetDomain source n fixed) target m.row m.valid
 
 /-- Change the packed reader while preserving the complete verified chain. -/
 def MomentBatchRowMap.run {s source target} (m : MomentBatchRowMap s source target)
@@ -387,8 +436,8 @@ def MomentBatchRowMap.lift {s source target} (m : MomentBatchRowMap s source tar
     Transformation MomentBatchDomain SymmetricDistance FloatArrayDomain (L2Distance Rat) :=
   let rows := m.toTransformation n fixed
   have validRun (b : MomentBatch) (h : b.schema = s) : m.run blocks b = t.eval (rows.eval b) := by
-    rw [m.run_eq blocks b h,sound]
-    rfl
+    change m.run blocks b = t.eval (b.mapDesignRows s m.row)
+    rw [m.run_eq blocks b h,sound,MomentBatch.mapDesignRows_eq]
   .ofPure rows.inputDomain rows.inputMetric t.outputDomain t.outputMetric
     (m.run blocks) t.map rows.inputCompatible t.outputCompatible (fun b h => by
       rw [validRun b h.1]
@@ -398,6 +447,25 @@ def MomentBatchRowMap.lift {s source target} (m : MomentBatchRowMap s source tar
       exact t.stable (rows.eval x) (rows.eval y) k
         (by rw [ht]; exact rows.valid x hx) (by rw [ht]; exact rows.valid y hy)
         (by rw [ht,metric]; exact rows.stable x y k hx hy h))
+
+theorem MomentBatchRowMap.lift_eval {s source target} (m : MomentBatchRowMap s source target)
+    (n : Nat) (fixed : Bool) (blocks : List (CertifiedMomentBlock target))
+    (t : Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat)) (ht : t.inputDomain = momentDatasetDomain target n fixed)
+    (sound : ∀ xs, t.eval xs =
+      ⟨(blocks.flatMap fun p => p.program.run (momentFieldCoordinate target) xs).toArray⟩)
+    (b : MomentBatch) (h : b.schema = s) :
+    (m.lift n fixed blocks t ht sound).eval b = t.eval ((m.toTransformation n fixed).eval b) := by
+  change m.run blocks b = t.eval (b.mapDesignRows s m.row)
+  rw [m.run_eq blocks b h,sound,MomentBatch.mapDesignRows_eq]
+
+theorem MomentBatchRowMap.lift_map {s source target} (m : MomentBatchRowMap s source target)
+    (n : Nat) (fixed : Bool) (blocks : List (CertifiedMomentBlock target))
+    (t : Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat)) (ht : t.inputDomain = momentDatasetDomain target n fixed)
+    (sound : ∀ xs, t.eval xs =
+      ⟨(blocks.flatMap fun p => p.program.run (momentFieldCoordinate target) xs).toArray⟩) (k : Nat) :
+    (m.lift n fixed blocks t ht sound).map k = t.map ((m.toTransformation n fixed).map k) := rfl
 
 def MomentBatchDomain.liftRowsWith (s : MomentInputSchema)
     (t : Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance

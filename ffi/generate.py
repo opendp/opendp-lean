@@ -36,11 +36,13 @@ def operations(out):
             raise ValueError(f"unsupported return: {name}: {result}")
         if result == "?u64":
             result = "status"
-        if any(t not in {"T", "M", "V", "S", "D", "u64", "u8", "callback", "callback_io", "host_ref"} for t in args.split()):
+        if any(t not in HANDLES and t not in OPTIONAL_HANDLES and
+               t not in {"u64", "u8", "callback", "callback_io", "host_ref"} for t in args.split()):
             raise ValueError(f"unsupported argument: {name}: {args}")
         yield name, result, args
 
 HANDLES = {"T": "odp_dynamic", "M": "odp_measurement", "V": "odp_value", "S": "odp_space", "D": "odp_domain"}
+OPTIONAL_HANDLES = {"?" + t: t for t in HANDLES}
 CTYPES = {"u64": "c.c_uint64", "u8": "c.c_uint8", "status": "c.c_int",
           "size": "c.c_size_t", "out64": "c.POINTER(c.c_uint64)",
           "buffer": "c.POINTER(c.c_double)", "words": "c.POINTER(c.c_uint64)",
@@ -51,8 +53,9 @@ CTYPES = {"u64": "c.c_uint64", "u8": "c.c_uint8", "status": "c.c_int",
 def ctype(t, arg=False):
     if t.startswith("out:"):
         return ctype(t[4:]) + " *"
-    if t in HANDLES:
-        return ("const " if arg else "") + HANDLES[t] + " *"
+    handle = OPTIONAL_HANDLES.get(t, t)
+    if handle in HANDLES:
+        return ("const " if arg else "") + HANDLES[handle] + " *"
     if t in ("callback", "callback_io", "host_ref"):
         return "const odp_callback *"
     return {"u64": "uint64_t", "u8": "uint8_t", "status": "int", "size": "size_t",
@@ -65,7 +68,8 @@ def pytype(t):
         return "c.POINTER(" + pytype(t[4:]) + ")"
     if t in ("callback", "callback_io", "host_ref"):
         return "c.POINTER(odp_callback)"
-    return HANDLES[t] if t in HANDLES else CTYPES[t]
+    handle = OPTIONAL_HANDLES.get(t, t)
+    return HANDLES[handle] if handle in HANDLES else CTYPES[t]
 
 def main(out):
     out.mkdir(parents=True, exist_ok=True)
@@ -104,7 +108,8 @@ def main(out):
         cargs = args + ([("out:" + payload, "out")] if fallible else
                         [("out64", "out")] if ret == "status" else [])
         signature = declare(name, ret, cargs)
-        leanargs = ["lean_obj_arg" if t in HANDLES or t in ("callback", "callback_io", "host_ref") else ctype(t) for t,_ in args]
+        leanargs = ["lean_obj_arg" if t in HANDLES or t in OPTIONAL_HANDLES or
+                    t in ("callback", "callback_io", "host_ref") else ctype(t) for t,_ in args]
         prototypes.append(f"extern lean_obj_res odp_lean_{name}({', '.join(leanargs) or 'lean_obj_arg'});")
         body = []
         checks = [f"!{n}" for t,n in cargs if t in HANDLES or t == "out64" or t.startswith("out:")]
@@ -118,6 +123,7 @@ def main(out):
             body.append(f"if (!cb_{n}) {{ {cleanup} return {2 if ret == 'status' else 'NULL'}; }}")
         body.extend(f"lean_inc((lean_object *){n});" for t,n in args if t in HANDLES)
         callargs = ", ".join(f"(lean_object *){n}" if t in HANDLES else
+                             f"borrow_optional({n})" if t in OPTIONAL_HANDLES else
                              f"cb_{n}" if t in ("callback", "callback_io", "host_ref") else n for t,n in args) or "lean_box(0)"
         call = f"odp_lean_{name}({callargs})"
         if fallible:
@@ -160,6 +166,7 @@ def main(out):
         " * detach on exit. Returned handles are owned; inputs borrowed. Retain before\n"
         " * sharing ownership. Do not free the last reference during an invocation.\n"
         " * Valid buffers and correct handle kinds are required. No runtime unloading.\n"
+        " * Only optional input handles may be NULL.\n"
         " * Entropy failures return a typed status; no caller-supplied seed. */\n"
         + "".join(f"typedef struct {v} {v};\n" for v in HANDLES.values())
         + "/* Borrowed input, owned result or NULL. The runtime retains context once\n"
@@ -211,8 +218,9 @@ def main(out):
     def rusttype(t, arg=False):
         if t.startswith("out:"):
             return "*mut " + rusttype(t[4:])
-        if t in HANDLES:
-            return ("*const " if arg else "*mut ") + HANDLES[t]
+        handle = OPTIONAL_HANDLES.get(t, t)
+        if handle in HANDLES:
+            return ("*const " if arg else "*mut ") + HANDLES[handle]
         if t in ("callback", "callback_io", "host_ref"):
             return "*const odp_callback"
         return {"u64": "u64", "u8": "u8", "size": "usize", "status": "i32",
@@ -248,7 +256,7 @@ def main(out):
     # R uses the same generated signatures. The handwritten bridge provides
     # checked interchange, ownership and the few bulk-buffer operations.
     from generate_r import generate_r
-    generate_r(out, signatures, HANDLES, errors, public_metrics, carrier_tags, partition_tags)
+    generate_r(out, signatures, HANDLES, OPTIONAL_HANDLES, errors, public_metrics, carrier_tags, partition_tags)
     from generate_constructors import generate_constructors
     generate_constructors(out, signatures)
 

@@ -19,6 +19,46 @@ structure LinearFitDesign where
 def LinearFitDesign.normalize (design : LinearFitDesign) : LinearFitDesign :=
   { design with terms := (design.terms.map normalizeLinearTerm).eraseDups }
 
+/-- Formula eligibility only. Sample, penalty, and solver requirements are
+    checked independently by the relevant planners and readers. -/
+inductive LinearFitFamily where
+  | leastSquares
+  | offset
+  | instrumental
+  | panel
+  | covariance
+
+def LinearFitDesign.eligible (s : LinearFitDesign) : LinearFitFamily → Bool
+  | .leastSquares => true
+  | .offset => s.responses.length == 1
+  | .instrumental => s.weight.isNone
+  | .panel | .covariance => s.weight.isNone && s.responses.length == 1
+
+/-- Preserve the distinct intercept policies. Grouped fits retain positive
+    sub-unit counts, while ordinary unweighted fits floor at one. A private
+    weight sum may not be replaced by a count or floored to make a fit succeed. -/
+inductive LinearCenteringMass where
+  | rowCount
+  | groupedCount
+  | weightSum
+
+def LinearFitDesign.centeringMass (s : LinearFitDesign) (exactCount : Bool) : LinearCenteringMass :=
+  if s.weight.isSome then .weightSum else if exactCount then .groupedCount else .rowCount
+
+def LinearCenteringMass.denominator? (policy : LinearCenteringMass) (mass : Option Rat) : Option Rat := do
+  let n ← mass
+  match policy with
+  | .weightSum => if 0 < n then some n else none
+  | .groupedCount => some (if 0 < n then n else 1)
+  | .rowCount => some (max 1 n)
+
+/-- Status is about the observed mass, not a possibly floored denominator.
+    An unrequested mass (e.g. a no-intercept formula) is not a failure. -/
+def FitSummary.hasNonpositiveMass (s : FitSummary) : Bool := s.mass.any (· ≤ 0)
+
+def linearCenteredGram (gram : Array (Array Rat)) (sums : Array Rat) (mass : Rat) : Array (Array Rat) :=
+  gram.mapIdx fun i row => row.mapIdx fun j q => q-sums[i]!*sums[j]!/mass
+
 structure LinearFitLayout where
   domain : MomentDatasetDomain MomentFieldDomain
   design : LinearFitDesign
@@ -84,11 +124,12 @@ structure DesignClip where
   scale : Array Rat
   deriving DecidableEq
 
-def DesignClip.valid (c : DesignClip) (design : LinearFitDesign) : Bool :=
-  let p := design.terms.length
+def DesignClip.validWidth (c : DesignClip) (p : Nat) : Bool :=
   0 < c.radius && c.radius ≤ momentMaxFinite && 0 < p &&
-    c.center.size == p && c.scale.size == p && c.scale.all (0 < ·) &&
-    (design.intercept || c.center.all (· == 0))
+    c.center.size == p && c.scale.size == p && c.scale.all (0 < ·)
+
+def DesignClip.valid (c : DesignClip) (design : LinearFitDesign) : Bool :=
+  c.validWidth design.terms.length && (design.intercept || c.center.all (· == 0))
 
 def DesignClip.field (c : DesignClip) (p : Nat) : L2FloatRowDomain :=
   ⟨p,c.radius,false⟩
@@ -168,13 +209,9 @@ def LinearFitLayout.fitSummaries? (l : LinearFitLayout) (summary : FitSummary)
   let gram ← summary.featureGram
   let cross ← summary.featureResponse
   let (mass,sums,totals) ← if s.intercept then do
-    let n ← summary.mass
-    if s.weight.isSome && n ≤ 0 then none else
-    some (if s.weight.isSome || (exactMass && 0 < n) then n else max 1 n,
-      ← summary.featureSums, ← summary.responseSums)
+    some (← (s.centeringMass exactMass).denominator? summary.mass, ← summary.featureSums, ← summary.responseSums)
   else some (1, Array.replicate p 0, Array.replicate r 0)
-  let scatter := gram.mapIdx fun i row =>
-    row.mapIdx fun j q => q-sums[i]!*sums[j]!/mass
+  let scatter := linearCenteredGram gram sums mass
   let rhs := cross.mapIdx fun j row =>
     row.mapIdx fun i b => b-sums[i]!*totals[j]!/mass
   let spectrum ← rawSpectrum <|> fitSymmetricSpectrum? scatter

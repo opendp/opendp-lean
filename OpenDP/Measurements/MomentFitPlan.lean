@@ -124,9 +124,11 @@ def FitTermIndex.build (terms : List LinearTerm) : FitTermIndex terms :=
 
 /-- Locate a term in the source order, verifying the candidate coordinate. -/
 def FitTermIndex.find? {terms : List LinearTerm} (index : FitTermIndex terms)
-    (term : LinearTerm) : Option Nat := do
+    (term : LinearTerm) : Option {i : Nat // terms[i]? = some term} := do
   let i ← index.positions[term]?
-  if index.ordered[i]? == some term then some i else none
+  if h : index.ordered[i]? = some term then
+    some ⟨i,by simpa [index.ordered_eq] using h⟩
+  else none
 
 def FitTermIndex.check? {terms : List LinearTerm} (index : FitTermIndex terms)
     (width : Nat) (target : FitSummaryLayout) : Option (FitSummarySelection terms width target) := do
@@ -143,23 +145,27 @@ def FitTermIndex.check? {terms : List LinearTerm} (index : FitTermIndex terms)
 def FitSummaryLayout.selection? (source target : FitSummaryLayout) :=
   (FitTermIndex.build source.monomials).check? source.width target
 
+def fitReadSlots {width : Nat} (indices : List (Fin width))
+    (data : Array α) (h : data.size = width) : Array α :=
+  (indices.map fun i => data[i.val]'(Nat.lt_of_lt_of_eq i.isLt h.symm)).toArray
+
 section
 
 variable {terms : List LinearTerm} {width : Nat} {target : FitSummaryLayout}
 
 def FitSummarySelection.read (p : FitSummarySelection terms width target)
     (data : Array α) (h : data.size = width) : Array α :=
-  (p.indices.map fun i => data[i.val]'(Nat.lt_of_lt_of_eq i.isLt h.symm)).toArray
+  fitReadSlots p.indices data h
 
 theorem FitSummarySelection.read_size (p : FitSummarySelection terms width target)
     (data : Array α) (h : data.size = width) : (p.read data h).size = target.width := by
-  simpa [read] using p.width_eq
+  simpa [read,fitReadSlots] using p.width_eq
 
 theorem FitSummarySelection.read_entry (p : FitSummarySelection terms width target)
     (data : Array α) (h : data.size = width) (j : Nat) (hj : j < p.indices.length) :
-    (p.read data h)[j]'(by simpa [read] using hj) =
+    (p.read data h)[j]'(by simpa [read,fitReadSlots] using hj) =
       data[p.indices[j].val]'(Nat.lt_of_lt_of_eq p.indices[j].isLt h.symm) := by
-  simp [read]
+  simp [read,fitReadSlots]
 
 def FitSummarySelection.read? (p : FitSummarySelection terms width target) (data : Array α) : Option (Array α) :=
   if h : data.size = width then some (p.read data h) else none
@@ -175,6 +181,56 @@ theorem normalizeLinearTerm_statistic (term : LinearTerm) (rows : List (LinearFi
   intro row _
   exact ((List.mergeSort_perm term _).map row).prod_eq
 
+/-- A source coordinate certified against a target term translated into
+    the source field basis. The target term retains factor multiplicity. -/
+structure TranslatedFitTermRead (source : List LinearTerm)
+    (translate : LinearFieldRef → Option LinearFieldRef) (term : LinearTerm) where
+  mapped : LinearTerm
+  translation : term.mapM translate = some mapped
+  slot : {i : Nat // source[i]? = some (normalizeLinearTerm mapped)}
+
+def FitTermIndex.translate? {source : List LinearTerm} (index : FitTermIndex source)
+    (translate : LinearFieldRef → Option LinearFieldRef) (term : LinearTerm) :
+    Option (TranslatedFitTermRead source translate term) :=
+  match h : term.mapM translate with
+  | none => none
+  | some mapped => (index.find? (normalizeLinearTerm mapped)).map (⟨mapped,h,·⟩)
+
+private theorem translatedFitFactors {translate : LinearFieldRef → Option LinearFieldRef}
+    (targetRow sourceRow : LinearFieldRef → Rat)
+    (agree : ∀ x y, translate x = some y → targetRow x = sourceRow y)
+    {term mapped : LinearTerm} (h : term.mapM translate = some mapped) :
+    term.map targetRow = mapped.map sourceRow := by
+  induction term generalizing mapped with
+  | nil => simpa using congrArg (Option.map (List.map sourceRow)) h
+  | cons x xs ih =>
+    cases hx : translate x with
+    | none => simp [List.mapM_cons,hx] at h
+    | some y =>
+      cases hxs : xs.mapM translate with
+      | none => simp [List.mapM_cons,hx,hxs] at h
+      | some ys =>
+        simp [List.mapM_cons,hx,hxs] at h
+        subst mapped
+        simp [agree x y hx,ih hxs]
+
+/-- Read the target statistic on the same sample with matching operands.
+    Normalization does not change the product, including repeated weights. -/
+theorem TranslatedFitTermRead.read_statistic {source translate term}
+    (r : TranslatedFitTermRead source translate term)
+    (rows : List ((LinearFieldRef → Rat) × (LinearFieldRef → Rat)))
+    (agree : ∀ row ∈ rows, ∀ x y, translate x = some y → row.1 x = row.2 y) :
+    (source.map (·.statistic (rows.map Prod.snd)))[r.slot.val]? =
+      some (term.statistic (rows.map Prod.fst)) := by
+  simp only [List.getElem?_map,r.slot.property,Option.map_some,normalizeLinearTerm_statistic]
+  congr 1
+  unfold LinearTerm.statistic
+  simp only [List.map_map,Function.comp_def]
+  congr 1
+  apply List.map_congr_left
+  intro row hm
+  rw [translatedFitFactors _ _ (agree row hm) r.translation]
+
 /-- Weighted products are preserved in target block order. -/
 theorem FitSummarySelection.read_statistics (p : FitSummarySelection terms width target)
     (rows : List (LinearFieldRef → Rat)) :
@@ -183,7 +239,8 @@ theorem FitSummarySelection.read_statistics (p : FitSummarySelection terms width
   have lookup (i : Fin width) : terms[i.val]? = some (terms[i.val]'(p.source_width_eq.symm ▸ i.isLt)) :=
     getElem?_pos _ _ _
   apply Array.toList_inj.mp
-  simpa [read, FitSummaryLayout.monomials, List.map_map, Function.comp_def, lookup, normalizeLinearTerm_statistic] using
+  simpa [read, fitReadSlots, FitSummaryLayout.monomials, List.map_map, Function.comp_def, lookup,
+    normalizeLinearTerm_statistic] using
     congrArg (List.map (fun t => (t.map (·.statistic rows)).getD 0)) p.reads
 
 end

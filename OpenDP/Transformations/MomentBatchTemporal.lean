@@ -13,6 +13,21 @@ set_option warningAsError true
 
 open TorchLean
 
+/-- A certified static workload on protected people, with an indexed evaluator
+    proved equal to its logical computation on the very same carrier. The
+    program may read raw rows or select a sample within each person. -/
+structure IndexedPersonMoments (d : MomentGroupedDomain (List Nat)) where
+  program : MomentDatasetProgram d
+  run : MomentBatch → MomentBatchUnitReader d.vector.elementDomain.vector.elementDomain.row → FloatArray
+  sound : ∀ b reader, run b reader = ⟨(program.compute (reader.units b)).val⟩
+
+/-- Both blocks use the original people; samples are selected inside each
+    block. Square bounds combine before choosing one stability map. -/
+def IndexedPersonMoments.append {d : MomentGroupedDomain (List Nat)}
+    (a b : IndexedPersonMoments d) : IndexedPersonMoments d :=
+  ⟨a.program.append b.program, fun batch reader => ⟨(a.run batch reader).data ++ (b.run batch reader).data⟩,
+    fun batch reader => by rw [a.sound,b.sound]; rfl⟩
+
 /-- Native calendar lag over exact slot keys and arbitrary row references.
 The contraction keeps every public slot pair, including zero operands for
 unoccupied or duplicate slots, so the binary64 addition tree is unchanged. -/
@@ -47,14 +62,6 @@ theorem MomentBatchUnitReader.calendarRowRefs_eq {d : MomentGroupedDomain (List 
       (List.map (fun (k,row) => (k,r.fields row))) = (r.units b).map p.project := by
   unfold MomentPersonCalendar.project MomentBatchUnitReader.units
   simp only [MomentBatch.mapUnitRows,List.map_map,Function.comp_def,MomentBatch.keyAt_eq]
-
-theorem MomentBatch.calendarRowRefs_eq {d : MomentGroupedDomain (List Nat)} (b : MomentBatch)
-    (p : MomentPersonCalendar d) :
-    (b.mapUnitRows (fun row => (b.keyAt row p.time p.slots,row))).map
-      (List.map (fun (k,row) => (k,b.fieldsAt row))) = b.units.map p.project := by
-  have h := MomentBatchUnitReader.calendarRowRefs_eq b p (b.unitReader p.domain.row)
-  rw [MomentBatch.unitReader_units] at h
-  exact h
 
 /-- Native lag per person. The slot index stores only source row numbers;
 only the two contraction operands read the numeric buffer. -/
@@ -248,55 +255,75 @@ def MomentPersonCalendar.programWithBatch? {d : MomentGroupedDomain (List Nat)}
   let ⟨p,run⟩ ← p.programWithReader? blocks
   return ⟨p,⟨fun b => run.val b (b.unitReader _),fun b => by simpa using run.property b (b.unitReader _)⟩⟩
 
-/-- Cache each complete window's source row numbers, not its numeric fields.
-    The reducer reads requested operands directly from the original batch. -/
-def MomentBatch.windowPairRows {d : MomentGroupedDomain (List Nat)} (b : MomentBatch)
-    (p : MomentPersonCalendar d) (w : MomentWindow) (refs : Array (MomentWindowField p.domain.row w))
-    (features : Array (MomentFieldIndex (w.fields refs))) : List (List MomentPairObservation) :=
-  let slices := b.schema.fieldSlices
-  let buf := b.numeric.buffer
-  let width := b.schema.numericWidth
+/-- Cache each complete window's source row numbers, not its field values.
+    The checked reader looks up each operand at its own source row. -/
+def MomentBatchUnitReader.windowPairRowsWithKey {d : MomentGroupedDomain (List Nat)} (b : MomentBatch)
+    (p : MomentPersonCalendar d) (reader : MomentBatchUnitReader p.domain.row)
+    (w : MomentWindow) (refs : Array (MomentWindowField p.domain.row w))
+    (features : Array (MomentFieldIndex (w.fields refs)))
+    (key : Option Nat → Nat → Nat) : List (List MomentPairObservation) :=
   (b.mapUnitRows (fun row => (b.keyAt row p.time p.slots,row))).map fun xs =>
     let m := momentSlotIndex xs
     (w.targets p.slots m).map fun t =>
-      let sources := refs.map fun r => (r.field.val,momentSlotLookup m (t-r.offset))
-      ⟨fun _ => 0, fun j => if h : j < features.size then
+      let sources := refs.map fun r => momentSlotLookup m (t-r.offset)
+      ⟨key (momentSlotLookup m t), fun j => if h : j < features.size then
         let i := features[j]
+        let hi : i.1.val < refs.size := by simpa [MomentWindow.fields] using i.1.isLt
+        let r := refs[i.1.val]
         let value := match sources[i.1.val]? with
-          | some (f,some row) => momentPackedCoordinate slices buf (row*width) f i.2
+          | some (some row) => reader.read row ⟨r.field, ⟨i.2.val, by simpa [MomentWindow.fields,r] using i.2.isLt⟩⟩
           | _ => 0
         (decodeFloat value).getD 0
       else 0⟩
 
-theorem MomentBatch.windowPairRows_eq {d : MomentGroupedDomain (List Nat)} (b : MomentBatch)
-    (p : MomentPersonCalendar d) (w : MomentWindow) (refs : Array (MomentWindowField p.domain.row w))
-    (features : Array (MomentFieldIndex (w.fields refs))) :
-    b.windowPairRows p w refs features = (b.units.map (w.align p.slots refs ∘ p.project)).map
-      (List.map (momentPairLift (fun _ _ => 0) features)) := by
-  dsimp only [windowPairRows]
-  rw [show b.units.map (w.align p.slots refs ∘ p.project) =
-    (b.units.map p.project).map (w.align p.slots refs) by rw [List.map_map], ← b.calendarRowRefs_eq p]
+/-- For composed grouped windows, the same indexed traversal reads keys
+    from the current row and operands from their respective lagged rows. -/
+theorem MomentBatchUnitReader.windowPairRowsWithKey_eq {d : MomentGroupedDomain (List Nat)} (b : MomentBatch)
+    (p : MomentPersonCalendar d) (reader : MomentBatchUnitReader p.domain.row)
+    (w : MomentWindow) (refs : Array (MomentWindowField p.domain.row w))
+    (features : Array (MomentFieldIndex (w.fields refs))) (key : List Nat → Nat → Nat)
+    (readKey : Option Nat → Nat → Nat)
+    (soundKey : ∀ row k, readKey row k = key ((row.map fun i => (b.keyedAt i).1).getD []) k) :
+    windowPairRowsWithKey b p reader w refs features readKey =
+      ((p.groupedWindowMap w refs false).eval (reader.units b)).map (List.map (momentPairLift key features)) := by
+  dsimp only [windowPairRowsWithKey,MomentPersonCalendar.groupedWindowMap,makeMomentUnitMap,
+    Transformation.ofPure]
+  have hr : (reader.units b).map (fun xs => xs.map fun r => (r.1[p.time]?.getD p.slots,r)) =
+      (b.mapUnitRows (fun row => (b.keyAt row p.time p.slots,row))).map
+        (List.map (fun (t,row) => (t,((b.keyedAt row).1,reader.fields row)))) := by
+    simp only [MomentBatchUnitReader.units,MomentBatch.mapUnitRows,List.map_map,Function.comp_def,
+      MomentBatch.keyAt_eq]
+  rw [show List.map (fun xs => w.alignGrouped p.slots refs (xs.map fun r => (r.1[p.time]?.getD p.slots,r)))
+       (reader.units b) = (List.map (w.alignGrouped p.slots refs))
+         ((reader.units b).map (fun xs => xs.map fun r => (r.1[p.time]?.getD p.slots,r))) by
+           simp only [List.map_map,Function.comp_def],hr]
   simp only [List.map_map,Function.comp_def]
   apply List.map_congr_left
   intro xs _
-  dsimp only [MomentWindow.align]
-  rw [w.targets_map,List.map_map]
+  dsimp only [MomentWindow.alignGrouped]
+  let payload := fun row => ((b.keyedAt row).1,reader.fields row)
+  have ht : w.targets p.slots (momentSlotIndex (xs.map fun x => (x.1,payload x.2))) =
+      w.targets p.slots (momentSlotIndex xs) := w.targets_map p.slots payload xs
+  rw [ht,List.map_map]
   apply List.map_congr_left
   intro t _
   dsimp only [Function.comp,momentPairLift]
+  have hl (i : Nat) : momentSlotLookup (momentSlotIndex (xs.map fun x => (x.1,payload x.2))) i =
+      (momentSlotLookup (momentSlotIndex xs) i).map payload := momentSlotLookup_map payload xs i
+  simp only [hl,Option.map_map,Function.comp_def,payload]
+  rw [show readKey (momentSlotLookup (momentSlotIndex xs) t) =
+      key (((momentSlotLookup (momentSlotIndex xs) t).map fun i => (b.keyedAt i).1).getD []) from
+        funext (soundKey _)]
   congr 1
   funext j
   by_cases hj : j < features.size
   · simp only [dite_eq_left hj,momentFieldCoordinate,momentField,Array.getElem?_map]
-    cases hr : refs[(features[j]).1.val]? with
+    have hi : (features[j]).1.val < refs.size := by
+      simpa [MomentWindow.fields] using (features[j]).1.isLt
+    simp only [Array.getElem?_eq_getElem hi, Option.map_some]
+    cases momentSlotLookup (momentSlotIndex xs) (t-refs[(features[j]).1.val].offset) with
     | none => simp [momentRowCoordinate,FloatArray.get?,FloatArray.empty,FloatArray.size,FloatArray.emptyWithCapacity]
-    | some r =>
-      simp only [Option.map_some,momentSlotLookup_map]
-      cases momentSlotLookup (momentSlotIndex xs) (t-r.offset) with
-      | none => simp [momentRowCoordinate,FloatArray.get?,FloatArray.empty,FloatArray.size,FloatArray.emptyWithCapacity]
-      | some row =>
-        change _ = (decodeFloat (momentRowCoordinate (momentField (b.fieldsAt row) r.field) _)).getD 0
-        exact congrArg (fun x => (decodeFloat x).getD 0) (momentFieldsAt_coordinate _ _ _ _ _).symm
+    | some row => simp only [Option.map_some, Option.getD_some, reader.sound, momentFieldCoordinate, momentField]
   · simp [hj]
 
 end OpenDP

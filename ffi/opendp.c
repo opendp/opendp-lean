@@ -74,6 +74,16 @@ static lean_object *take_except(lean_object *result, int *status) {
     return value;
 }
 
+/* Wrap a borrowed ABI handle in an owned Lean Option. */
+static lean_object *borrow_optional(const void *handle) {
+    if (!handle) return lean_box(0);
+    lean_object *value = (lean_object *)handle;
+    lean_inc(value);
+    lean_object *some = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(some, 0, value);
+    return some;
+}
+
 static int read_option(lean_object *result, uint64_t *out) {
     if (lean_is_scalar(result)) return 1;
     *out = lean_unbox_uint64(lean_ctor_get(result, 0));

@@ -320,14 +320,10 @@ theorem FitFactor.append_oneHot (f : FitFactor) (d : MomentFieldDomain)
       simp [FitFactor.append,momentField,← hx.1]
     simp only [factorRead,hm,momentRowRat,hz,nativeFloat_decode_zero,Option.getD_some,ite_eq_right (fun he => False.elim (hn he))]
 
-theorem FitFactor.primitives_exact (f : FitFactor) (d : MomentFieldDomain) (x : Array FloatArray)
-    (hx : Domain.member d x) (ho : f.other < f.width) (t : LinearTerm) (partition : Bool) :
-    let read := factorRead (f.append x)
-    readLinearTerm read t =
-      ((factorPrimitiveRefs d.fields.size f.width t partition).map (readLinearTerm read)).sum := by
-  dsimp only
-  have he := f.append_oneHot d x hx ho
-  dsimp only at he
+theorem factorPrimitiveRefs_oneHot (field width : Nat) (t : LinearTerm) (partition : Bool)
+    (read : LinearFieldRef → Rat) (k : Nat) (hk : k < width)
+    (he : ∀ j, read (field,j) = if j = k then 1 else 0) :
+    readLinearTerm read t = ((factorPrimitiveRefs field width t partition).map (readLinearTerm read)).sum := by
   apply factorPrimitiveRefs_exact
   · intro j
     rw [he]
@@ -336,9 +332,6 @@ theorem FitFactor.primitives_exact (f : FitFactor) (d : MomentFieldDomain) (x : 
     rw [he j,he k]
     split <;> split <;> simp_all
   · simp_rw [he]
-    have hk := f.level_lt (momentRowCoordinate (momentField x f.column) 0) ho
-    let k := f.level (momentRowCoordinate (momentField x f.column) 0)
-    change ((List.range f.width).map (fun j => (if j = k then 1 else 0 : Rat))).sum = 1
     have hs (js : List Nat) (hn : js.Nodup) :
         ((js.map fun j => (if j = k then 1 else 0 : Rat)).sum) =
           if k ∈ js then 1 else 0 := by
@@ -351,7 +344,14 @@ theorem FitFactor.primitives_exact (f : FitFactor) (d : MomentFieldDomain) (x : 
           simp [ih ht,hj]
         · simp [ih ht,h,Ne.symm h]
     rw [hs _ List.nodup_range]
-    simp [show k < f.width from hk]
+    simp [hk]
+
+theorem FitFactor.primitives_exact (f : FitFactor) (d : MomentFieldDomain) (x : Array FloatArray)
+    (hx : Domain.member d x) (ho : f.other < f.width) (t : LinearTerm) (partition : Bool) :
+    let read := factorRead (f.append x)
+    readLinearTerm read t =
+      ((factorPrimitiveRefs d.fields.size f.width t partition).map (readLinearTerm read)).sum :=
+  factorPrimitiveRefs_oneHot _ _ t partition _ _ (f.level_lt _ ho) (f.append_oneHot d x hx ho)
 
 def factorMoment? (d : MomentFieldDomain) (xs : LinearTerm) :
     Option (MomentTerm (MomentFieldIndex d)) :=
@@ -386,6 +386,22 @@ theorem factorMoment_exact {d : MomentFieldDomain} {xs : LinearTerm} {term}
     rw [← hr]
     rfl
 
+theorem factorMoments_exact {d : MomentFieldDomain} {rs : List LinearTerm}
+    {ts : List (MomentTerm (MomentFieldIndex d))}
+    (hm : rs.mapM (factorMoment? d) = some ts) (row : Array FloatArray) :
+    (rs.map (readLinearTerm (factorRead row))).sum =
+      (MomentCoordinate.sum ts).exact (fun i => (decodeFloat (momentFieldCoordinate d row i)).getD 0) := by
+  rw [MomentCoordinate.sum_exact]
+  induction rs generalizing ts with
+  | nil =>
+    simp only [List.mapM_nil,Option.pure_def,Option.some.injEq] at hm
+    subst ts
+    rfl
+  | cons r rs ih =>
+    obtain ⟨t,ht,tail,htail,rfl⟩ := factorMapM_cons hm
+    simp only [List.map_cons,List.sum_cons]
+    rw [← factorMoment_exact ht,ih htail]
+
 structure CertifiedFactorView (f : FitFactor) (d : MomentFieldDomain)
     (physical : Array (MomentCoordinate (MomentFieldIndex (f.fields d)))) (term : LinearTerm) where
   weights : List (Fin physical.size × Rat)
@@ -410,24 +426,7 @@ def certifyFactorView? (f : FitFactor) (d : MomentFieldDomain) (ho : f.other < f
         readLinearTerm (factorRead (f.append row)) term =
           (MomentCoordinate.sum primitive).exact
             (fun i => (decodeFloat (momentFieldCoordinate (f.fields d) (f.append row) i)).getD 0) := by
-      -- The successful mapM witnesses the correspondence between public
-      -- field/component references and the typed physical coordinates.
-      rw [f.primitives_exact d row hr ho term partition,MomentCoordinate.sum_exact]
-      have eq (rs : List LinearTerm) (ts : List (MomentTerm (MomentFieldIndex (f.fields d))))
-          (hm : rs.mapM (factorMoment? (f.fields d)) = some ts) :
-          (rs.map (readLinearTerm (factorRead (f.append row)))).sum =
-            (ts.map (fun t => t.exact (fun i =>
-              (decodeFloat (momentFieldCoordinate (f.fields d) (f.append row) i)).getD 0))).sum := by
-        induction rs generalizing ts with
-        | nil =>
-          simp only [List.mapM_nil,Option.pure_def,Option.some.injEq] at hm
-          subst ts
-          rfl
-        | cons r rs ih =>
-          obtain ⟨t,ht,tail,htail,rfl⟩ := factorMapM_cons hm
-          simp only [List.map_cons,List.sum_cons]
-          rw [← factorMoment_exact ht,ih _ htail]
-      exact eq refs primitive hprimitive
+      exact (f.primitives_exact d row hr ho term partition).trans (factorMoments_exact hprimitive _)
     match h : primitive with
     | [] =>
       return ⟨[],fun row hr => by

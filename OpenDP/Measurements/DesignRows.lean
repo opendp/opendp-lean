@@ -146,16 +146,23 @@ theorem designRoundRows_member {p : Nat} (c : DesignClip) (u : Fin p → Rat)
 
 /-- Products and affine preparation are exact rationals, even when a
     product or normalized coordinate would overflow binary64. -/
-def designRow (d : LinearFitDesign) (c : DesignClip) (row : Array FloatArray) : FloatArray :=
-  let ts := d.terms.toArray
-  let u (i : Fin d.terms.length) :=
+def designTermsRow (terms : List LinearTerm) (c : DesignClip) (row : Array FloatArray) : FloatArray :=
+  let ts := terms.toArray
+  let u (i : Fin terms.length) :=
     let z := (ts[i.val]!.map fun (f,j) => momentRowRat (momentField row f) j).prod
     (z-c.center[i.val]!) / c.scale[i.val]!
   designRoundRows (designRadial c.radius u)
 
+theorem designTermsRow_member (terms : List LinearTerm) (c : DesignClip) (row : Array FloatArray)
+    (hr : 0 ≤ c.radius) : Domain.member (c.field terms.length) (designTermsRow terms c row) :=
+  designRoundRows_member c _ hr (designRadial_bound _ _)
+
+def designRow (d : LinearFitDesign) (c : DesignClip) (row : Array FloatArray) : FloatArray :=
+  designTermsRow d.terms c row
+
 theorem designRow_member (d : LinearFitDesign) (c : DesignClip) (row : Array FloatArray)
     (hr : 0 ≤ c.radius) : Domain.member (c.field d.terms.length) (designRow d c row) :=
-  designRoundRows_member c _ hr (designRadial_bound _ _)
+  designTermsRow_member d.terms c row hr
 
 /-- Append a certified field without reordering or modifying the source fields. -/
 theorem momentAppendField_member (d : MomentFieldDomain) (target : L2FloatRowDomain)
@@ -184,15 +191,21 @@ theorem appendDesignRow_member (l : LinearFitLayout) (c : DesignClip) (row : Arr
     Domain.member (l.mapped c).fields (row.push (designRow l.design c row)) :=
   momentAppendField_member _ _ _ _ hx (designRow_member _ _ _ hr)
 
+def makeDesignTermsRows (d : MomentDatasetDomain MomentFieldDomain) (terms : List LinearTerm)
+    (c : DesignClip) (hr : 0 ≤ c.radius) :
+    Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+      (MomentDatasetDomain MomentFieldDomain) SymmetricDistance :=
+  let source := d.vector.elementDomain
+  let target : MomentFieldDomain := ⟨source.fields.push (c.field terms.length)⟩
+  makeMomentUnitMap source target d.maxRows d.vector.size.isSome
+    (fun row => row.push (designTermsRow terms c row))
+    (fun row hx => momentAppendField_member _ _ _ _ hx (designTermsRow_member terms c row hr))
+
 def makeDesignRows? (l : LinearFitLayout) (c : DesignClip) :
     Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) :=
-  if l.valid then
-    if h : 0 < c.radius ∧ c.valid l.design then
-      some (makeMomentUnitMap l.fields (l.mapped c).fields l.domain.maxRows
-        l.domain.vector.size.isSome (fun row => row.push (designRow l.design c row))
-        (fun row => appendDesignRow_member l c row h.1.le))
-    else none
+  if h : l.valid ∧ 0 < c.radius ∧ c.valid l.design then
+    some (makeDesignTermsRows l.domain l.design.terms c h.2.1.le)
   else none
 
 end OpenDP

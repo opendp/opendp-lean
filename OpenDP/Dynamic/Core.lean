@@ -430,8 +430,9 @@ private theorem lowerTransformation_rekey (i : SpaceKey) {k l : SpaceKey} (h : k
     (momentViews : Option Value := none)
     (rowMomentTerms : Option ((d : MomentFieldDomain) ×
     Array (MomentCoordinate (MomentFieldIndex d)) × Std.HashMap (List Nat) (List (Nat × Rat))) :=
-      none) : Packed :=
-  ⟨i,o,lowerTransformation i o t,momentViews,rowMomentTerms,i.Builtin ∧ o.Builtin,
+      none) (execution : Option (RowExecution i o t) := none) : Packed :=
+  ⟨i,o,lowerTransformation i o t,momentViews,rowMomentTerms,
+    execution.map (fun plan => ⟨t,plan,rfl⟩),i.Builtin ∧ o.Builtin,
     fun h => ⟨h.1,h.2,t,True,rfl⟩⟩
 
 @[no_expose] def Packed.withMomentViews (p : Packed) (views : Value) : Packed :=
@@ -494,7 +495,7 @@ private theorem transform_assumptions_rekey {i k l : SpaceKey} (h : k = l) (t : 
         f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric
       let z := f.chainWith q.value premise (fun ⟨hp,hq,he⟩ =>
         ⟨hp,hq,checkDescriptors_eq hc he⟩)
-      .ok ⟨p.input,q.output,z,none,none,p.certified ∧ q.certified,by
+      .ok ⟨p.input,q.output,z,none,none,none,p.certified ∧ q.certified,by
         intro ⟨hp,hq⟩
         obtain ⟨hi,_,t,pt,ht⟩ := p.sound hp
         obtain ⟨hk,ho,u,pu,hu⟩ := q.sound hq
@@ -1561,7 +1562,7 @@ def ffiMakeExtrinsicTransformation (input output : PackedSpace)
       let y ← r.readDistance output.kind
       return cast output.kind.distance_eq.symm y)
     input.compatible output.compatible
-  ⟨input.kind,output.kind,t,none,none,False,False.elim⟩
+  ⟨input.kind,output.kind,t,none,none,none,False,False.elim⟩
 
 theorem extrinsicTransformation_assumptions (i o : PackedSpace) (f g : ForeignCallback) :
     (ffiMakeExtrinsicTransformation i o f g).assumptions ↔

@@ -162,6 +162,9 @@ class FitMomentNoise:
     def _draw(self):
         return self.view._plan.physical
 
+    def _with_rows(self, rows):
+        return replace(self, view=replace(self.view, rows=tuple(rows)))
+
     def ideal_covariance(self, coefficients, other_coefficients):
         """Ideal encoded Gaussian covariance for two contrasts of this draw.
 
@@ -181,15 +184,17 @@ def _fit_scale(scale):
     return scale
 
 
+def _sparse_decoder(rows):
+    return tuple(tuple((i, -q if negative else q) for i, (negative, q) in row) for row in rows)
+
+
 def _fit_noise(bound, draw, scale, *, measured=False):
-    physical = tuple(map(float, draw))
-    width = bound.output_domain.size
-    if len(physical) != width or not all(map(math.isfinite, physical)):
-        raise ValueError('Expected a finite draw with the original physical width')
+    # Both the measurement and the import constructor return a checked draw.
+    physical = tuple(draw)
+    width = len(physical)
     _, rows = _decode(_Value(_call("moment_views", bound._h)))
-    rows = tuple(tuple((i, -q if negative else q) for i, (negative, q) in row) for row in rows)
     source = None if scale is None else 'measurement' if measured else 'external'
-    return FitMomentNoise(MomentView(rows, width, _FitDraw(physical)), scale, source)
+    return FitMomentNoise(MomentView(_sparse_decoder(rows), width, _FitDraw(physical)), scale, source)
 
 
 def _fit_summary(release):
@@ -261,13 +266,22 @@ def _completed(value):
     return value
 
 
+def _read_retained_fit(visible, target, *, kind=0, source=None, space=None, data=None, scale=None, mode=None):
+    args = (None if source is None else source._h, None if space is None else space._h,
+            visible._h, target._h)
+    if mode is None:
+        result = _call('project_retained_fit', *args, kind)
+    else:
+        result = _call('refit_retained_fit', *args, None if data is None else data._h,
+                       _bits(-1. if scale is None else scale), kind, mode)
+    return _decode(_Value(result))
+
+
 def _select_fit_moments(schema, release):
-    moments = release._value()
-    value, indices = _decode(_Value(_call("project_fit_moments", schema._h, moments._h)))
+    value, indices = _read_retained_fit(release._value(), schema)
     noise = release.noise
     if noise is not None:
-        view = replace(noise.view, rows=tuple(noise.view.rows[i] for i in indices))
-        noise = replace(noise, view=view)
+        noise = noise._with_rows(noise.view.rows[i] for i in indices)
     return value, noise
 
 
@@ -304,13 +318,32 @@ class FitPlan:
             return ReleasedMoments._from_value(value, noise, self.transformation.input_domain.columns)
         return ReleasedLinearMoments(value, self, noise)
 
-    def _finish_fit(self, value, scale, retain_moments, count):
-        value = _completed(value)
+    _fit_kind = "consumers"
+
+    @property
+    def _equation_names(self):
+        formula = None if self._parameters is None else self._parameters.get("formula")
+        return tuple(formula) if isinstance(formula, Mapping) else getattr(self, "_panel", ())
+
+    def _format_states(self, states):
+        names = self._equation_names
+        return dict(zip(names, states, strict=True)) if names else states[0]
+
+    def _measurement_specification(self):
+        return self._specifications
+
+    def _measurement_states(self, value):
+        return (None,) * len(self._consumers) if value is None else self._states(value)
+
+    def _require_workload(self):
+        if self._bound is None:
+            raise ValueError("A retained projection does not define a new measurement")
+
+    def _finish_fit(self, value, scale, retain_moments):
         if not retain_moments:
-            return self._states(value)
-        states, moments = value
-        states = (None,) * count if states is None else self._states(states)
-        return states, self._released(moments, scale)
+            return self._measurement_states(value if self._fit_kind == "mixed" else _completed(value))
+        states, moments = _completed(value)
+        return self._measurement_states(states), self._released(moments, scale)
 
     def make_measurement(self, *, scale, retain_moments=False):
         """Return fitted states in model order, optionally with the selected moments.
@@ -320,9 +353,10 @@ class FitPlan:
         """
         retain_moments = bool(retain_moments)
         scale = _fit_scale(scale)
-        handle = self._fit_handle("consumers", scale, retain_moments, self._specifications)
-        return _with_domain(Measurement(handle, lambda v: self._finish_fit(
-            v, scale, retain_moments, len(self._consumers))), self.transformation.input_domain)
+        self._require_workload()
+        handle = self._fit_handle(self._fit_kind, scale, retain_moments, self._measurement_specification())
+        return _with_domain(Measurement(handle, lambda v: self._finish_fit(v, scale, retain_moments)),
+                            self.transformation.input_domain)
 
     def _fit_handle(self, kind, scale, retain, specification=None):
         wire_kind = ("consumers", "linear", "mixed", "temporal").index(kind)
@@ -332,6 +366,7 @@ class FitPlan:
 
     def make_moment_measurement(self, *, scale):
         """Release the selected moments with their known Gaussian scale."""
+        self._require_workload()
         scale = _fit_scale(scale)
         handle = _call("make_fit_moment_release", self._bound._h, _bits(scale))
         return _with_domain(Measurement(handle, lambda value: self._released(_completed(value), scale)),
@@ -339,20 +374,25 @@ class FitPlan:
 
     def moments_from_release(self, release, *, scale=None):
         """Decode an external draw with an optional caller-supplied Gaussian scale."""
+        self._require_workload()
         scale = None if scale is None else _fit_scale(scale)
-        draw = tuple(map(float, release))
+        draw = self._import_release(tuple(map(float, release)))
+        return self._released(draw, scale, measured=False)
+
+    def _import_release(self, draw):
         vector = _encode(_Code.F64_ARRAY, draw)
-        decoded = _Value(_call("decode_fit_moment_release", self._bound._h, vector._h))
-        return self._released((_decode(decoded), draw), scale, measured=False)
+        return _decode(_Value(_call("decode_fit_moment_release", self._bound._h, vector._h)))
 
     def fit_from_moments(self, release):
         """Reconstruct this plan's fitted states from compatible released moments."""
         if not isinstance(release, (ReleasedMoments, ReleasedLinearMoments)):
             raise TypeError("Expected tagged released moments")
         self._check_linear_names(release)
-        moments = release._value()
-        handle = _call("fit_plan_released_moments", self._bound._h, moments._h, self._specifications._h)
-        return self._states(_decode(_Value(handle)))
+        return self._states(_read_retained_fit(release._value(), self._specifications,
+                                               kind=1, source=self._bound, mode=0))
+
+    def _refit_current(self, release, *, first_stage=False):
+        return self.fit_from_moments(release)
 
     def project_moments(self, release):
         """Select this plan's tagged statistics from a compatible retained draw.
@@ -363,18 +403,17 @@ class FitPlan:
         if not isinstance(release, (ReleasedMoments, ReleasedLinearMoments)):
             raise TypeError("Expected tagged released moments")
         self._check_linear_names(release)
+        return self._released_with_noise(*_select_fit_moments(self._release_schema(), release))
+
+    def _release_schema(self):
         views = _Value(_call("moment_views", self._bound._h))
-        schema = _Value(_call("value_first", views._h))
-        return self._released_with_noise(*_select_fit_moments(schema, release))
+        return _Value(_call("value_first", views._h))
 
     def _refit_linear(self, release, penalties):
         if not isinstance(release, (ReleasedMoments, ReleasedLinearMoments)):
             raise TypeError("Expected tagged linear moments")
         self._check_linear_names(release)
-        moments = release._value()
-        alphas = _encode(_Code.F64_ARRAY, penalties)
-        values = _decode(_Value(_call("refit_linear", self._bound._h, moments._h, alphas._h)))
-        return tuple(None if value is None else _linear_state(value, *self._linear_release) for value in values)
+        return _LinearProjection(self._release_schema(), self._linear_release)._refit_linear(release, penalties)
 
     def _check_linear_names(self, release):
         if self._linear_release is not None:
@@ -410,8 +449,13 @@ class LinearFitPlan(FitPlan):
 
 
 def _fit_space(input_domain, input_metric):
+    if isinstance(input_domain, Space) and input_metric is None:
+        return input_domain
     metric = symmetric_distance() if input_metric is None else input_metric
-    return _space(input_domain, metric)
+    space = _space(input_domain, metric)
+    if isinstance(input_domain, (MomentDatasetDomain, MomentGroupedDomain)):
+        space._declared_domain = input_domain  # Keep host column labels; the native handle fixes the carrier.
+    return space
 
 
 def _penalty_matrix(matrix):
@@ -424,6 +468,25 @@ def _penalty_matrix(matrix):
     return matrix
 
 
+def _configured_equations(params):
+    formula = params['formula']
+    equations = formula.values() if isinstance(formula, Mapping) else (formula,)
+    defaults = tuple(params[k] for k in ('alpha', 'response_gram', 'penalty_matrix'))
+    for equation in equations:
+        text, alpha, gram, matrix, weight, sample = (
+            (equation, *defaults, None, None) if isinstance(equation, str) else equation)
+        yield (text, alpha, gram, matrix, params['weight'] if weight is None else None if weight is False else weight,
+               params['sample'] if sample is None else sample)
+
+
+def _configured_models(params):
+    shared = {k: v for k, v in params.items()
+              if k not in {"formula", "alpha", "response_gram", "penalty_matrix", "weight", "sample"}}
+    return [LinearModel(text, alpha=alpha, response_gram=gram, penalty_matrix=matrix, weight=weight, sample=sample,
+                        **shared)
+            for text, alpha, gram, matrix, weight, sample in _configured_equations(params)]
+
+
 def _fit_specifications(domain, models, feature, response, response_gram, allow_unavailable=False):
     models = tuple(models)
     vectors, formulas, labels, order = [], [], [], []
@@ -433,6 +496,8 @@ def _fit_specifications(domain, models, feature, response, response_gram, allow_
         linear = isinstance(model, LinearModel)
         order.append(linear)
         if linear:
+            if model.sample is not None or model.panel_formula is not None:
+                raise ValueError('sample and panel_formula require a timed person model')
             if model.pooled_gain != 1:
                 raise ValueError("pooled_gain is only available on composed covariance fits")
             if model.panel is not None:
@@ -452,7 +517,7 @@ def _fit_specifications(domain, models, feature, response, response_gram, allow_
                 config = _pair(_encode(_Code.NAT_LIST, [9]), _moment_vectors(matrix))
             if iv is not None:
                 responses, refs = responses[:2], responses[2:]
-                iv_header = [8] if len(iv[0]) == 1 else [8, len(iv[0])]
+                iv_header = [8, len(iv[0])]
                 config = _pair(_encode(_Code.NAT_LIST, iv_header), _encode(_Code.NAT_LIST, refs))
             elif model.design_clip is not None:
                 config = _pair(config, _design_clip_value(model.design_clip))
@@ -509,7 +574,7 @@ def _fit_info(space, models, feature, response, response_gram, *, include_reques
     elif schema[0][0] in (2, 3, 4):
         label = next(label for pair, label in zip(tags, labels, strict=True) if schema in pair)
         linear_release = _fit_adapter(schema, (*label[:-1], None))
-    mapped = schema[0][0] in (3, 4) or schema[0] == [6, 1]
+    mapped = schema[0][0] in (3, 4) or schema[0] == [6, 3]
     return (specs, _Value(_call("value_first", info._h)), adapters, linear_release,
             tuple(_fit_request(blocks, monomials) for blocks, monomials in groups), mapped, has_iv)
 
@@ -531,8 +596,10 @@ def fit_moment_requests(input_domain, input_metric=None, *, models, feature=0, r
     Field indices are zero-based. Vector ridge requires a distinct scalar
     response. Set response_gram=True to include response cross-products.
     """
-    _, _, _, _, requests, mapped, _ = _fit_info(
+    _, schema, _, _, requests, mapped, _ = _fit_info(
         _fit_space(input_domain, input_metric), models, feature, response, response_gram)
+    if _decode(schema)[0] == [6, 4]:
+        raise ValueError("This plan has multiple row maps; use compile_fit to bind its workload")
     if mapped:
         raise ValueError("Use the plan's mapped_requests on design_rows.output_space")
     return requests
@@ -560,6 +627,8 @@ def bind_fit(transformation, *, models, feature=0, response=None, response_gram=
         space = _space(space.domain, space.metric)
     specs, schema, consumers, linear_release, requests, mapped, has_iv = _fit_info(
         space, models, feature, response, response_gram, include_requests=2)
+    if _decode(schema)[0] == [6, 4]:
+        raise ValueError("This plan has multiple row maps; use compile_fit to bind its workload")
     if mapped != (design_rows is not None):
         raise ValueError("A configured formula requires its certified design_rows for binding")
     if mapped:
@@ -578,19 +647,21 @@ def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=
     an explicit scalar response. Noncovering ordinary formulas use the union
     of their requested products with compatible row maps.
     For example, a plan containing `y ~ x * factor(g)` and `y ~ x` can fit
-    both from one draw. Retain the moments to fit compatible submodels later
+    both from one draw. Equations with different clipping maps use separate
+    moment blocks in that same draw. Retain the moments to fit compatible submodels later
     with their own plans' `fit_from_moments` or `project_moments` methods.
     An IV formula may be included as an unweighted, unpenalized consumer;
     its result is None if the IV system is unavailable.
     For multiple consumers, a numerically unavailable state is None; even
     if all states are unavailable, the requested moments are retained.
     Set response_gram=True to include the response Gram in the workload.
+    A supplied Space keeps its native carrier for composition.
     """
     return _compile_fit(input_domain, input_metric, models, feature, response, response_gram)
 
 
 def _compile_fit(input_domain, input_metric, models, feature=0, response=None, response_gram=False,
-                 allow_unavailable=False, *, packed=True):
+                 allow_unavailable=False):
     space = _fit_space(input_domain, input_metric)
     specs, schema, consumers, linear_release, requests, mapped, has_iv = _fit_info(
         space, models, feature, response, response_gram, include_requests=2,
@@ -598,8 +669,10 @@ def _compile_fit(input_domain, input_metric, models, feature=0, response=None, r
     extra = _linear_terms_value(())
     factors = sorted({f.column for adapter in consumers if adapter is not None and adapter[2] is not None
                       for f in _factor_columns(adapter[2][0])})
-    fit_space = (_moment_batch_space(space, factors=factors) if packed and space._carrier == _Code.MOMENT_ROWS
-                 else space)
+    # An explicit space is the actual composition input. Only a standalone
+    # plan on a domain can choose a new input transport.
+    fit_space = (_moment_batch_space(space, factors=factors)
+                 if not isinstance(input_domain, Space) and space._carrier == _Code.MOMENT_ROWS else space)
     tx = _with_domain(Transformation(_call("make_fit_layout", fit_space._h, schema._h, extra._h)), space.domain)
     design_rows = (_with_domain(Transformation(_call("make_design_rows", fit_space._h, schema._h)), space.domain)
                    if mapped else None)
@@ -662,16 +735,24 @@ class MeasurementMixin:
 
     def make_measurement(self, input_domain, input_metric, output_measure, d_in, d_out):
         """Snapshot the public design and calibrate against the native privacy map."""
-        return self._array_measurement(input_domain, input_metric, output_measure, d_in, d_out, packed=False)
+        return self._array_measurement(self._array_space(input_domain, input_metric), output_measure, d_in, d_out)
 
-    def _array_measurement(self, domain, metric, measure, distance, allowance, *, packed):
-        budget = privacy_budget(measure, allowance)
+    @staticmethod
+    def _array_space(domain, metric):
         if not isinstance(domain, MomentDatasetDomain):
             raise TypeError("Estimator fitting requires a bounded moment row domain")
-        distance = input_distance(domain, metric, distance)
-        transport = {"packed": True} if packed else {}
-        bounded, preprocessing, offsets = self._bounded_space(domain, metric, **transport)
-        plan = self._fit_plan(bounded, metric, **transport)
+        return _space(domain, metric)
+
+    def _array_measurement(self, source, measure, distance, allowance):
+        budget = privacy_budget(measure, allowance)
+        domain = source.domain
+        distance = input_distance(domain, source.metric, distance)
+        bounded, preprocessing, offsets = self._bounded_space(source)
+        fit_space = source
+        if preprocessing is not None:
+            fit_space = preprocessing._output_space
+            fit_space._declared_domain = bounded
+        plan = self._fit_plan(fit_space)
 
         def make(scale):
             measurement = plan.make_measurement(scale=scale)
@@ -746,7 +827,8 @@ class _ArrayEstimator(MeasurementMixin, TransformationMixin):
     y_bounds = None
 
     def _make_direct_measurement(self, domain, metric, measure, distance, budget):
-        return self._array_measurement(domain, metric, measure, distance, budget, packed=True)
+        source = _moment_batch_space(self._array_space(domain, metric))
+        return self._array_measurement(source, measure, distance, budget)
 
     def _boxes(self):
         if self.y_bounds is None:
@@ -786,7 +868,9 @@ class _ArrayEstimator(MeasurementMixin, TransformationMixin):
         return MomentDatasetDomain(((width, width*largest, False),
                                     *((1, largest, False) for _ in boxes)), cap, False)
 
-    def _bounded_space(self, domain, metric, *, packed=False):
+    def _bounded_space(self, domain, metric=None):
+        source = _space(domain, metric)
+        domain = source.domain
         clip, boxes = self._clip(), self._boxes()
         fields = list(domain.fields)
         if not fields or fields[0][0] <= 0:
@@ -816,10 +900,8 @@ class _ArrayEstimator(MeasurementMixin, TransformationMixin):
         if all(spec is None for spec in specs):
             return domain, None, ()
         bounded = MomentDatasetDomain(tuple(fields), domain.max_rows, domain.fixed)
-        source, target = _space(domain, metric), _space(bounded, metric)
+        target = _space(bounded, source.metric)
         clips = _moment_list(_encode(_Code.NAT, 0) if spec is None else spec for spec in specs)
-        if packed:
-            source = _moment_batch_space(source)
         preprocessing = Transformation(_call("make_estimator_clip", source._h, target._h, clips._h))
         return bounded, preprocessing, tuple(offsets)
 
@@ -836,8 +918,8 @@ class _ArrayEstimator(MeasurementMixin, TransformationMixin):
                 else:
                     yield values
 
-    def _fit_plan(self, domain, metric, *, packed=False):
-        return _compile_fit(domain, metric, models=[self], response=1 if self._requires_y else None, packed=packed)
+    def _fit_plan(self, domain, metric=None):
+        return _compile_fit(_space(domain, metric), None, models=[self], response=1 if self._requires_y else None)
 
     def _inference_args(self, method, _domain):
         state = self.state_
@@ -980,8 +1062,8 @@ def _parse_formula(formula):
         match node:
             case ast.Name() | ast.Call(func=ast.Name(id='lag')):
                 return (numeric(node),)
-            case ast.Call(func=ast.Name(id="factor"), args=[ast.Name(id=name)], keywords=[]):
-                return ((name,),)
+            case ast.Call(func=ast.Name(id="factor"), args=[column], keywords=[]):
+                return ((numeric(column),),)
             case ast.BinOp(left=a, op=ast.MatMult(), right=b):
                 return (*product(a), *product(b))
             case _:
@@ -1116,33 +1198,56 @@ def _prediction_terms(terms, factor):
     return value if factor is None else _pair(value, _factor_value(factor))
 
 
+def _schema_fields_value(fields):
+    return _moment_list(_pair(_encode(_Code.NAT_LIST, shape), _encode(_Code.RADIUS, radius))
+                        for shape, radius in fields)
+
+
+def _schema_factors_value(factors):
+    shape, labels = factors
+    if shape == [7]:
+        return _pair(_encode(_Code.NAT_LIST, shape), _moment_list(_factor_wire_value(*f) for f in labels))
+    return _factor_wire_value(shape, labels)
+
+
+def _schema_clip_value(clip):
+    radius, (center, scale) = clip
+    return _design_clip_value({"radius": radius, "center": center, "scale": scale})
+
+
+def _row_map_schema_value(schema):
+    header, (fields, (clip, factors)) = schema
+    zero = _encode(_Code.NAT, 0)
+    if header[2]:
+        terms, config = clip
+        clip = _pair(_moment_list(_encode(_Code.NAT_LIST, term) for term in terms), _schema_clip_value(config))
+    else:
+        clip = zero
+    factors = _schema_factors_value(factors) if header[3] else zero
+    return _pair(_encode(_Code.NAT_LIST, header), _pair(_schema_fields_value(fields), _pair(clip, factors)))
+
+
 def _linear_schema_value(schema):
     header, payload = schema
     tag = _encode(_Code.NAT_LIST, header)
     if header[0] == 6:
-        if len(header) > 1:
+        if len(header) > 1 and header != [6, 4]:
             source, layouts = payload
-            return _pair(tag, _pair(_linear_schema_value(source),
-                                    _moment_list(_linear_schema_value(layout) for layout in layouts)))
+            source_value = _row_map_schema_value(source) if header == [6, 3] else _linear_schema_value(source)
+            return _pair(tag, _pair(source_value, _moment_list(_linear_schema_value(layout) for layout in layouts)))
         return _pair(tag, _moment_list(_linear_schema_value(layout) for layout in payload))
-    if header[0] == 5:
+    if header[0] == 15:
         (person, columns), source = payload
         names = _pair(_encode(_Code.NAT_LIST, person),
                       _moment_list(_encode(_Code.NAT_LIST, name) for name in columns))
         return _pair(tag, _pair(names, _linear_schema_value(source)))
     if header[0] == 4:
-        source, (shape, labels) = payload
-        factors = (_pair(_encode(_Code.NAT_LIST, shape),
-                         _moment_list(_factor_wire_value(*f) for f in labels)) if shape == [7] else
-                   _factor_wire_value(shape, labels))
-        return _pair(tag, _pair(_linear_schema_value(source), factors))
+        source, factors = payload
+        return _pair(tag, _pair(_linear_schema_value(source), _schema_factors_value(factors)))
     if header[0] == 3:
-        source, (radius, (center, scale)) = payload
-        clip = _design_clip_value({"radius": radius, "center": center, "scale": scale})
-        return _pair(tag, _pair(_linear_schema_value(source), clip))
-    fields = payload if header[0] == 1 else payload[0]
-    fields_value = _moment_list(_pair(_encode(_Code.NAT_LIST, shape), _encode(_Code.RADIUS, radius))
-                                for shape, radius in fields)
+        source, clip = payload
+        return _pair(tag, _pair(_linear_schema_value(source), _schema_clip_value(clip)))
+    fields_value = _schema_fields_value(payload if header[0] == 1 else payload[0])
     if header[0] == 1:
         return _pair(tag, fields_value)
     return _pair(tag, _pair(fields_value, _linear_design_value(payload[1])))
@@ -1198,6 +1303,7 @@ class LinearState(TransformationMixin):
     temporal_offsets: tuple = ()
     temporal_diagnostics: tuple | None = None
     _temporal_person: str | None = None
+    _mixed_diagnostics: tuple | None = field(default=None, repr=False, compare=False)
 
     @property
     def named_coefficients(self):
@@ -1324,10 +1430,12 @@ class ReleasedLinearMoments:
     def coordinate_system(self):
         """Feature blocks use the mapped training coordinates for a clipped design."""
         schema = self._payload[0]
-        if schema[0][0] == 5:
+        if schema[0][0] == 15:
             schema = schema[1][1]
-        if schema[0] == [6, 1]:
-            schema = schema[1][0]
+        if schema[0] == [6, 4]:
+            return "blockwise"
+        if schema[0] == [6, 3]:
+            return "mapped" if schema[1][0][0][2] else "original"
         if schema[0][0] == 4:
             schema = schema[1][0]
         return "mapped" if schema[0][0] == 3 else "original"
@@ -1335,12 +1443,6 @@ class ReleasedLinearMoments:
     def _value(self):
         schema, stats = self._payload
         return _pair(_linear_schema_value(schema), _encode(_Code.F64_ARRAY, stats))
-
-    @property
-    def nonempty_people(self):
-        """Released person count for the random-intercept workload."""
-        schema, stats = self._payload
-        return stats[-1] if schema[0][0] == 5 and schema[0][3] else None
 
     def panel_moments(self, effect):
         """Return a panel statistic vector and its composed sparse decoder."""
@@ -1369,7 +1471,7 @@ class ReleasedLinearMoments:
                     for j, weight in noise.view.rows[i]:
                         combined[j] = combined.get(j, 0) + (-q if negative else q) * weight
                 return tuple(sorted((j, w) for j, w in combined.items() if w))
-            noise = replace(noise, view=replace(noise.view, rows=tuple(map(compose, rows))))
+            noise = noise._with_rows(map(compose, rows))
         return tuple(stats), noise
 
     def residual_crossproducts(self, state):
@@ -1405,14 +1507,6 @@ class ReleasedLinearMoments:
         return self._plan._refit_linear(self, penalties)
 
 
-@dataclass(frozen=True)
-class VarianceComponents:
-    """Person and residual variance estimates, with the native fit status."""
-    status: str
-    person: float | None = None
-    residual: float | None = None
-
-
 _PANEL_EFFECTS = ("pooled", "within", "between")
 
 
@@ -1429,19 +1523,18 @@ def _panel_options(panel):
 @dataclass(frozen=True)
 class _GroupedLinearPlan(FitPlan):
     _alpha: float = 0.
-    _random: bool = False
     _panel: tuple = ()
 
     def _states(self, values):
-        return _linear_path_states(values, self._linear_release, self._random, self._panel)
+        return _linear_path_states(values, self._linear_release, self._panel, grouped=True)
 
-    def make_measurement(self, *, scale, retain_moments=False):
-        scale = _fit_scale(scale)
-        alpha = _encode(_Code.F64_ARRAY, [self._alpha])
-        handle = self._fit_handle("linear", scale, retain_moments, alpha)
+    _fit_kind = "linear"
 
-        return _with_domain(Measurement(handle, lambda v: self._finish_fit(
-            v, scale, retain_moments, len(self._panel) or 1)), self.transformation.input_domain)
+    def _measurement_specification(self):
+        return _encode(_Code.F64_ARRAY, [self._alpha])
+
+    def _measurement_states(self, value):
+        return (None,) * (len(self._panel) or 1) if value is None else self._states(value)
 
     def fit_from_moments(self, release):
         return self._refit_linear(release, (self._alpha,))
@@ -1450,27 +1543,15 @@ class _GroupedLinearPlan(FitPlan):
         if not isinstance(release, ReleasedLinearMoments):
             raise TypeError("Expected tagged released linear moments")
         self._check_linear_names(release)
-        if (self._random or self._panel) and any(float(alpha) != 0 for alpha in penalties):
-            raise ValueError("Grouped random-intercept and panel fits require unweighted OLS")
-        if self._panel and len(penalties) != 1:
-            raise ValueError("Panel fits accept one zero penalty")
-        moments = release._value()
-        alphas = _encode(_Code.F64_ARRAY, penalties)
-        handle = _call("refit_linear", self._bound._h, moments._h, alphas._h)
-        return self._states(_decode(_Value(handle)))
+        return self._states(_refit_linear_values(self._release_schema(), release._value(), penalties))
 
 
-def _linear_path_states(values, adapter, random=False, panel=()):
+def _linear_path_states(values, adapter, panel=(), *, grouped=False):
     def state(value, effect=None):
         if value is None:
             return None
-        if random:
-            fixed, (status, components) = value
-            variance = VarianceComponents(
-                ("unavailable_counts", "unavailable_design", "boundary", "interior")[status],
-                *(() if components is None else components))
-            return replace(_linear_state(fixed, *adapter), variance_components=variance)
-        fitted = _linear_state(value, *adapter)
+        checked = _fit_adapter(value[0][1][1], adapter[1:]) if grouped else adapter
+        fitted = _linear_state(value, *checked)
         return fitted if effect is None else replace(
             fitted, _panel_effect=effect, _intercept=fitted._intercept and effect != "within")
     if panel:
@@ -1478,39 +1559,34 @@ def _linear_path_states(values, adapter, random=False, panel=()):
     return tuple(map(state, values))
 
 
+def _refit_linear_values(schema, moments, penalties):
+    alphas = _encode(_Code.F64_ARRAY, penalties)
+    return _read_retained_fit(moments, schema, data=alphas, mode=0)
+
+
 @dataclass(frozen=True)
 class _LinearProjection:
     schema: _Value
     _linear_release: tuple
-    random: bool = False
     panel: tuple = ()
+    grouped: bool = False
 
     def _refit_linear(self, release, penalties):
-        moments = release._value()
-        alphas = _encode(_Code.F64_ARRAY, penalties)
-        result = _Value(_call("refit_linear_target", self.schema._h, moments._h, alphas._h))
-        return _linear_path_states(_decode(result), self._linear_release, self.random, self.panel)
+        values = _refit_linear_values(self.schema, release._value(), penalties)
+        return _linear_path_states(values, self._linear_release, self.panel, grouped=self.grouped)
 
 
-def _grouped_linear_spec(model, domain, random, panel, *, packed=False):
+def _grouped_linear_spec(model, domain, panel):
     if model.person is None:
         raise ValueError("Declare the protected person column to use a grouped domain")
     if model.design_clip is not None or model.penalty_matrix is not None:
         raise ValueError("Design clipping and matrix penalties require ordinary row fits")
-    if random and (model.weight is not None or model.alpha != 0):
-        raise ValueError("Random intercept fits require unweighted OLS")
-    if panel and (random or model.weight is not None or model.alpha != 0):
-        raise ValueError("Panel fits require unweighted OLS")
+    if panel and model.alpha != 0:
+        raise ValueError("Panel fits require unpenalized OLS")
     rows = domain.row_domain
     if model.person in (rows.columns or ()) or (model.columns is not None and model.person in model.columns):
         raise ValueError("The protected person column cannot be a design field")
-    if domain.time_key is not None or rows.fixed:
-        raise ValueError("Grouped formulas require variable-size person records without a time axis")
     flags, responses, terms, labels, alpha, factor, _ = model._design(rows, grouped=True)
-    if len(_factor_columns(factor)) > 1:
-        raise ValueError("Multiple factors require ordinary row fits")
-    if random and len(responses) != 2:
-        raise ValueError("Random intercept fits require one response")
     flags = (*flags, 1) if model.response_gram else flags
     design = _linear_design_value((flags, (responses, terms)))
     if factor is not None:
@@ -1518,24 +1594,22 @@ def _grouped_linear_spec(model, domain, random, panel, *, packed=False):
     columns = rows.columns or tuple(model.columns or ())
     names = _pair(_encode(_Code.NAT_LIST, model.person.encode()),
                   _moment_list(_encode(_Code.NAT_LIST, name.encode()) for name in columns))
-    mode = (_encode(_Code.NAT, sum(1 << _PANEL_EFFECTS.index(effect) for effect in panel)) if panel
-            else _encode(_Code.BOOL, random))
-    if packed and not domain.shared_inner:
-        mode = _pair(mode, _encode(_Code.NAT, 0))
+    mode = _encode(_Code.NAT, sum(1 << _PANEL_EFFECTS.index(effect) for effect in panel))
     spec = _pair(mode, names)
     factor_labels = None if factor is None else (factor, rows.columns)
     return design, spec, alpha, factor, (tuple(labels.items()), factor_labels, len(rows.fields), rows.columns)
 
 
-def _grouped_linear_plan(model, domain, metric, random, panel, *, packed=True):
-    design, spec, alpha, factor, labels = _grouped_linear_spec(model, domain, random, panel, packed=packed)
-    space = _space(domain, metric)
-    if packed:
+def _grouped_linear_plan(model, input_domain, metric, panel):
+    space = _fit_space(input_domain, metric)
+    domain = space.domain
+    design, spec, alpha, factor, labels = _grouped_linear_spec(model, domain, panel)
+    if not isinstance(input_domain, Space):
         space = _moment_batch_space(space, factors=tuple(f.column for f in _factor_columns(factor)))
-    tx = _with_domain(Transformation(_call("make_grouped_linear_layout", space._h, design._h, spec._h)), domain)
-    schema, _ = _decode(_Value(_call("moment_views", tx._h)))
-    return _GroupedLinearPlan(tx, tx, spec, (), _fit_adapter(schema[1][1], labels),
-                              _alpha=alpha, _random=random, _panel=panel)
+    wire = _pair(_encode(_Code.NAT, int(domain.shared_inner)), spec)
+    tx = _with_domain(Transformation(_call("make_grouped_linear_layout", space._h, design._h, wire._h)), domain)
+    return _GroupedLinearPlan(tx, tx, spec, (), (None, *labels),
+                              _alpha=alpha, _panel=panel)
 
 
 @dataclass(frozen=True)
@@ -1559,11 +1633,52 @@ class MixedVarianceComponents:
 
 
 @dataclass(frozen=True)
-class ReleasedMixedMoments:
-    """The physical draw and its original checked covariance decoder."""
-    statistics: tuple
+class _PhysicalFitRelease:
     _plan: object
-    noise: object = None
+    _source: object
+    noise: FitMomentNoise
+
+    @property
+    def _draw(self):
+        return self.noise._draw
+
+    def _with_decoder(self, target, rows):
+        return replace(self, _plan=target, noise=self.noise._with_rows(_sparse_decoder(rows)))
+
+
+class _PhysicalFitPlan(FitPlan):
+    """Plans that read their checked decoder against the retained draw."""
+
+    def _measurement_specification(self):
+        return None
+
+    def _released_with_noise(self, _cache, noise):
+        return self._release_type(self, self, noise)
+
+    def _retained_space(self):
+        return None
+
+    def _read_retained(self, release, *, mode=None, penalties=None):
+        draw = None if mode is None else _encode(_Code.F64_ARRAY, release._draw)
+        if penalties is not None:
+            draw = _pair(draw, _encode(_Code.F64_ARRAY, penalties))
+        return _read_retained_fit(release._plan._retained_tag, self._retained_tag,
+                                  kind=self._retained_kind, source=release._source._bound,
+                                  space=self._retained_space(), data=draw, scale=release.noise.scale, mode=mode)
+
+    def _project_retained(self, release):
+        return release._with_decoder(self, self._read_retained(release))
+
+    project_moments = _project_retained
+
+
+@dataclass(frozen=True)
+class ReleasedMixedMoments(_PhysicalFitRelease):
+    """The physical draw and its original checked covariance decoder."""
+
+    @property
+    def statistics(self):
+        return self._draw
 
     def _panel(self, effects, *, fit):
         source = self._plan
@@ -1571,15 +1686,14 @@ class ReleasedMixedMoments:
             raise ValueError("Select panel effects from the original mixed release")
         physical = _encode(_Code.F64_ARRAY, self.noise._draw)
         mask = sum(1 << _PANEL_EFFECTS.index(e) for e in effects)
-        op = "refit_mixed_panel" if fit else "mixed_panel_projection"
-        value = _decode(_Value(_call(op, source._bound._h, physical._h, mask)))
-        plan = source._panel_plan(effects)
         if fit:
-            return plan._states(value)
-        payload, rows = value
-        rows = tuple(tuple((i, -q if neg else q) for i,(neg,q) in row) for row in rows)
-        noise = replace(self.noise, view=replace(self.noise.view, rows=rows))
-        return ReleasedLinearMoments(payload, plan, noise)
+            root = source._retained_tag
+            panels = _read_retained_fit(root, root, kind=4, source=source._bound, data=physical, mode=mask)
+            return source._panel_states(panels, effects)
+        value = _Value(_call("mixed_panel_projection", source._bound._h, physical._h, mask))
+        payload, rows = _decode(value)
+        plan = source._panel_plan(effects)
+        return ReleasedLinearMoments(payload, plan, self.noise._with_rows(_sparse_decoder(rows)))
 
     def panel_moments(self, effect):
         """Select a covered panel statistic view on the original physical draw."""
@@ -1589,33 +1703,43 @@ class ReleasedMixedMoments:
 
 
 @dataclass(frozen=True)
-class _MixedFitPlan(FitPlan):
+class _MixedFitPlan(_PhysicalFitPlan):
+    _fit_kind = "mixed"
+    _retained_kind = 2
+    _release_type = ReleasedMixedMoments
     _groups: tuple = ()
     _blocks: tuple = ()
     _lag: bool = False
     _root_spec: object = None
     _panel: tuple = ()
+    _fixed_labels: tuple = ()
+    _raw_panel_labels: tuple | None = None
     _projected_keys: bool = False
+    _window: tuple | None = None
+    _person: str | None = None
 
     @property
     def _equation_names(self):
         return ("mixed", *self._panel) if self._panel else ()
 
     def _panel_plan(self, effects):
+        labels = self._raw_panel_labels or self._fixed_labels
         return _GroupedLinearPlan(self.transformation, self._bound, self._specifications,
-                                  (), self._linear_release, _panel=effects)
+                                  (), (None, *labels), _panel=effects)
+
+    def _panel_states(self, panels, effects):
+        return self._panel_plan(effects)._measurement_states(panels)
 
     def _measurement_states(self, result):
         if not self._panel:
             return self._states(result)
         covariance, panels = result
-        states = (None,) * len(self._panel) if panels is None else self._panel_plan(self._panel)._states(panels)
-        return (*self._states(covariance), *states)
+        return (*self._states(covariance), *self._panel_states(panels, self._panel))
 
     def _states(self, result):
         if result is None:
             return (None,)
-        fixed, (status, rank, condition, noise_ratio, parameters, invalid_mass, fixed_rank) = result
+        fixed, (status, rank, condition, noise_ratio, parameters, invalid_mass, fixed_rank, diagnostics) = result
         fixed_status = tuple(name for name, flag in (("invalid_mass", invalid_mass), ("fixed_rank", fixed_rank)) if flag)
         blocks = residual = lag = None
         if parameters is not None:
@@ -1633,43 +1757,28 @@ class _MixedFitPlan(FitPlan):
                  "unavailable_counts", "invalid_mass")
         variance = MixedVarianceComponents(names[status], rank, condition, noise_ratio, blocks, residual, lag)
         tag = fixed[0]
-        factored = tag[0][0] == 4
-        base = tag[1][0] if factored else tag
-        _, labels, factor, width, columns = self._linear_release
-        adapter = (base[1][1], labels, factor if factored else None, width, columns)
-        return (replace(_linear_state(fixed, *adapter), fixed_status=fixed_status,
-                        variance_components=variance if self._blocks or self._lag else None),)
+        names, factor, width, columns = self._fixed_labels
+        adapter = _fit_adapter(tag, (names, factor if tag[0][0] == 4 else None, width, columns))
+        state = replace(_linear_state(fixed, *adapter), fixed_status=fixed_status, _mixed_diagnostics=diagnostics,
+                        variance_components=variance if self._blocks or self._lag else None)
+        if self._window is not None:
+            state = replace(state, temporal_slots=self.transformation.input_domain.slots,
+                            _temporal_person=self._person, temporal_offsets=(0, *self._window[0]))
+        return (state,)
+
+    @property
+    def _retained_tag(self):
+        return self._specifications
 
     def moments_from_release(self, physical, *, scale=None):
-        return self._physical_release(physical, None if scale is None else _fit_scale(scale))
-
-    def _physical_release(self, physical, scale, *, measured=False):
         if self._specifications is not self._root_spec:
             raise ValueError("Import a physical draw using the original mixed plan")
-        noise = _fit_noise(self._bound, physical, scale, measured=measured)
-        return ReleasedMixedMoments(noise._draw, self, noise)
+        return super().moments_from_release(physical, scale=scale)
 
-    def make_moment_measurement(self, *, scale):
+    def _require_workload(self):
         if self._specifications is not self._root_spec:
             raise ValueError("A retained projection does not define a new measurement")
-        from .measurements import then_gaussian
-        scale = _fit_scale(scale)
-        return (self.transformation >> then_gaussian(scale=scale)).postprocess(
-            lambda draw: self._physical_release(draw, scale, measured=True))
-
-    def make_measurement(self, *, scale, retain_moments=False):
-        if self._specifications is not self._root_spec:
-            raise ValueError("A retained projection does not define a new measurement")
-        scale = _fit_scale(scale)
-        handle = self._fit_handle("mixed", scale, retain_moments)
-
-        def finish(value):
-            if retain_moments:
-                state, physical = value
-                return self._measurement_states(state), self._physical_release(physical, scale, measured=True)
-            return self._measurement_states(value)
-
-        return _with_domain(Measurement(handle, finish), self.transformation.input_domain)
+        super()._require_workload()
 
     def _target(self, release):
         if not isinstance(release, ReleasedMixedMoments):
@@ -1688,18 +1797,13 @@ class _MixedFitPlan(FitPlan):
         target = self._target(release)
         source = release._plan
         if self._panel:
-            if self._linear_release != source._linear_release:
-                raise ValueError("Panel refits must preserve the original fixed design")
-            if source._specifications is not source._root_spec:
-                raise ValueError("Select panel effects from the original mixed release")
+            # Numeric design and visibility are checked by boundMixedConsumers?.
+            if (self._fixed_labels != source._fixed_labels or
+                    self._raw_panel_labels != source._raw_panel_labels):
+                raise ValueError("Panel refits must preserve the original fixed design labels")
             target = replace(target, _panel=self._panel)
-        physical = _encode(_Code.F64_ARRAY, release.noise._draw)
-        scale = release.noise.scale
         mask = sum(1 << _PANEL_EFFECTS.index(e) for e in self._panel)
-        value = _decode(_Value(_call("refit_mixed_release", target._bound._h, physical._h,
-                                     _bits(-1. if scale is None else scale),
-                                     source._specifications._h, target._specifications._h, mask)))
-        return target._measurement_states(value)
+        return target._measurement_states(target._read_retained(release, mode=mask))
 
     def project_moments(self, release):
         target = self._target(release)
@@ -1707,10 +1811,7 @@ class _MixedFitPlan(FitPlan):
             if target is not self or release._plan._specifications is not self._root_spec:
                 raise ValueError("Select panel statistics from the original mixed release")
             return release
-        rows = _decode(_Value(_call("mixed_fit_selection", target._bound._h,
-                                    release._plan._specifications._h, target._specifications._h)))
-        rows = tuple(tuple((i, -q if neg else q) for i,(neg,q) in row) for row in rows)
-        return replace(release, _plan=target, noise=replace(release.noise, view=replace(release.noise.view, rows=rows)))
+        return target._project_retained(release)
 
 
 def _mixed_key_columns(groups, time, time_key):
@@ -1721,30 +1822,82 @@ def _mixed_key_columns(groups, time, time_key):
     return names
 
 
-def _mixed_fit_plan(model, domain, metric, blocks, source=None, *, physical_gains=None, batch_roles=None,
-                    packed=True):
+def _window_coordinates(names, aliases, fields):
+    coords = {}
+    for name in sorted(names):
+        field, h = _lag_ref(name)
+        if field not in aliases:
+            raise ValueError(f'Unknown temporal column: {field!r}')
+        i, j = aliases[field]
+        if not 0 <= i < len(fields) or not 0 <= j < fields[i][0]:
+            raise ValueError(f'Invalid bounded numeric component: {field!r}')
+        coords[name] = i, j, h
+    return coords
+
+
+def _window_row_domain(source, refs, aliases, factors):
+    flat = moments_domain([source.fields[i] for i, _ in refs], max_rows=source.max_rows, fixed=False)
+    columns = tuple(next((name for name, ref in aliases.items() if ref == (k,0)), '') for k in range(len(refs)))
+    local = tuple(replace(factors[i], column=k, name=columns[k]) for k, (i, _) in enumerate(refs) if i in factors)
+    return replace(flat, columns=columns, factor=local[0] if len(local) == 1 else local) if local else flat
+
+
+def _uses_lag(terms):
+    return any(_lag_ref(name if isinstance(name, str) else name[0])[1] for term in terms for name in term)
+
+
+def _mixed_fit_plan(model, input_domain, metric, blocks, source=None, *, physical_gains=None, batch_roles=None):
+    space = _fit_space(input_domain, metric)
+    domain = space.domain
     rows = domain.row_domain
-    design = model._design(rows, grouped=True)
+    _, raw_refs = model._column_refs(rows)
+    window = header = None
+    source_factors = ()
+    windowed = model.time is not None and model.residual_covariance is None
+    if windowed:
+        if model.schema is not None and rows.factor != model._default_domain(None).row_domain.factor:
+            raise ValueError('The estimator and domain factor schemas disagree')
+        parsed, iv = _parse_formula(model.formula)
+        ys, terms, _, _, offset = parsed
+        random_terms = tuple(term for _, axes in blocks for term in axes)
+        if (iv is not None or offset is not None or _uses_lag(random_terms) or any(_lag_ref(y)[1] for y in ys)):
+            raise ValueError('Lagged covariance requires current responses and current numeric random terms')
+        names = set(ys).union(n if isinstance(n, str) else n[0] for t in (*terms, *random_terms) for n in t)
+        coords = _window_coordinates(names, raw_refs, rows.fields)
+        factors = {f.column: f for f in _factor_columns(rows.factor)}
+        hs = tuple(sorted({h for _, _, h in coords.values() if h}))
+        fields = tuple(sorted({(i, h) for i, _, h in coords.values()}))
+        window = hs, fields
+        header = _pair(_encode(_Code.NAT_LIST, hs), _linear_term_value(fields))
+        local = {ref: k for k, ref in enumerate(fields)}
+        aliases = {n: (local[i,h], j) for n, (i,j,h) in coords.items()}
+        rows = _window_row_domain(rows, fields, aliases, factors)
+        source_factors = tuple(i for i in factors if any(j == i for j, _ in fields))
+        design_model = model.__sklearn_clone__()
+        design_model.columns, design_model.schema = aliases, None
+        design = design_model._design(rows, grouped=True)
+        columns, refs = design_model._column_refs(rows)
+    else:
+        design = model._design(rows, grouped=True)
+        columns, refs = model._column_refs(rows)
     flags, responses, terms, labels, _, factor, _ = design
-    if len(_factor_columns(factor)) > 1:
-        raise ValueError("Composed covariance fits support at most one fixed-effect factor column")
     if (not domain.shared_inner or model.weight is not None or model.alpha != 0
             or model.design_clip is not None or model.penalty_matrix is not None or len(responses) != 2):
         raise ValueError("Composed covariance requires shared-key protected people and one unweighted OLS response")
     blocked = {name for name in (model.person, model.time) if name is not None}
     pairs = tuple(tuple(sorted(keys)) for keys, _ in blocks)
     groups = tuple(sorted(set(pairs) - {(model.person,)}))
-    columns, refs = model._column_refs(rows)
     if (any(blocked.intersection(keys) for keys in groups)
-            or any(name in rows.columns or name in refs for name in blocked.union(*groups))):
+            or any(name in domain.row_domain.columns or name in raw_refs for name in blocked.union(*groups))):
         raise ValueError("Grouping and time roles must be distinct from design fields")
     if source is None and ((domain.time_key is None) != (model.time is None) or domain.slots != model.slots):
         raise ValueError("The grouped domain must match the declared time axis and slot count")
     if source is not None:
-        if not set(groups).issubset(source._groups) or dict(source._linear_release[1]) != labels:
+        if not set(groups).issubset(source._groups) or dict(source._fixed_labels[0]) != labels:
             raise ValueError("The mixed release does not cover these named grouping or design roles")
         groups = source._groups
-    projected = source._projected_keys if source is not None else packed and batch_roles is None
+    projected = (source._projected_keys if source is not None else
+                 not isinstance(input_domain, Space) and batch_roles is None)
     value = _linear_design_value((flags, (responses, terms)))
     if factor is not None:
         value = _pair(value, _factor_value(factor))
@@ -1760,8 +1913,7 @@ def _mixed_fit_plan(model, domain, metric, blocks, source=None, *, physical_gain
                         any(f.column == i for f in _factor_columns(rows.factor))):
                     raise ValueError(f"Expected an unambiguous bounded numeric random term, got {name!r}")
         j = 0 if group == (model.person,) else groups.index(group)
-        slot = 0 if group == (model.person,) else (
-            j + 1 + int(not projected and domain.time_key is not None and j >= domain.time_key))
+        slot = 0 if group == (model.person,) else j + 1
         native_blocks.append(_pair(_encode(_Code.NAT, slot), _linear_terms_value(tuple(refs[n] for n in t) for t in axes)))
         names = tuple(":".join(term) if term else "(Intercept)" for term in axes)
         label = ":".join(keys)
@@ -1769,37 +1921,50 @@ def _mixed_fit_plan(model, domain, metric, blocks, source=None, *, physical_gain
             label += "[" + ",".join(names) + "]"
         label_blocks.append((label, names))
     desc = _moment_list(native_blocks)
-    lag = model.time is not None
+    lag = model.residual_covariance == 'lag_one'
     if source is not None:
-        specs = _moment_list((value, desc, _encode(_Code.BOOL, lag)))
+        specs = _moment_list([value, desc, _encode(_Code.BOOL, lag)] + ([] if header is None else [header]))
         return replace(source, _specifications=specs, _blocks=tuple(label_blocks), _lag=lag, _panel=())
     panel = _panel_options(model.panel)
-    space = _space(domain, metric)
-    constructor = "make_mixed_fit_layout"
+    panel_request = panel_labels = None
+    if model.panel_formula is not None:
+        parsed, iv = _parse_formula(model.panel_formula)
+        if (not windowed or not panel or parsed[3] or iv is not None or parsed[4] is not None
+                or _uses_lag(parsed[1]) or any(_lag_ref(y)[1] for y in parsed[0])):
+            raise ValueError('panel_formula needs raw unweighted OLS alongside windowed covariance')
+        panel_model = LinearModel(model.panel_formula, columns=raw_refs, person=model.person,
+                                  response_gram=model.response_gram)
+        design, settings, _, panel_factor, panel_labels = _grouped_linear_spec(
+            panel_model, domain, panel)
+        panel_request = _pair(design, settings)
+        source_factors = tuple(sorted(set(source_factors).union(f.column for f in _factor_columns(panel_factor))))
     if projected:
         names = _mixed_key_columns(groups, model.time, domain.time_key)
         batch_roles = tuple(int(n is not None and n == model.time) for n in names)
-        slots = _moment_list(_encode(_Code.NAT_LIST, [names.index(n) for n in group]) for group in groups)
-        desc = _pair(desc, slots)
-        constructor = "make_projected_mixed_fit_layout"
+        key_slots = [[names.index(n) for n in group] for group in groups]
+    else:
+        # The logical oracle and explicit batch adapters supply one lane per group.
+        time = domain.time_key
+        key_slots = [[j + int(time is not None and j >= time)] for j in range(len(groups))]
+    request = [desc, _moment_list(_encode(_Code.NAT_LIST, lanes) for lanes in key_slots)]
+    if header is not None:
+        request.append(header)
+    if panel_request is not None:
+        request.append(panel_request)
     if batch_roles is not None:
-        factors = tuple(f.column for f in _factor_columns(factor)) if projected else ()
-        space = _moment_batch_space(space, batch_roles, factors=factors)
+        lanes = source_factors if windowed else tuple(f.column for f in _factor_columns(factor))
+        space = _moment_batch_space(space, batch_roles, factors=lanes if projected else ())
     allocation = (_encode(_Code.FLOAT, float(model.pooled_gain)) if physical_gains is None else
                   _encode(_Code.F64_ARRAY, physical_gains))
-    mode = int(lag) + sum(2 << _PANEL_EFFECTS.index(effect) for effect in panel)
-    tx = _with_domain(Transformation(_call(constructor, space._h, value._h, desc._h, allocation._h,
-                                          mode)), domain)
-    schema, _ = _decode(_Value(_call("moment_views", tx._h)))
-    base = schema[1][0]
-    if base[0][0] == 4:
-        base = base[1][0]
-    _, checked_design = base[1]
-    adapter = (checked_design, tuple(labels.items()), None if factor is None else (factor, rows.columns),
-               len(rows.fields), rows.columns)
+    mode = int(lag) + (0 if panel_request is not None else sum(2 << _PANEL_EFFECTS.index(e) for e in panel))
+    spec = _moment_list(request)
+    tx = _with_domain(Transformation(_call("make_mixed_fit_layout", space._h, value._h, spec._h,
+                                          allocation._h, mode)), domain)
+    labels = (tuple(labels.items()), None if factor is None else (factor, rows.columns), len(rows.fields), rows.columns)
     root = _encode(_Code.NAT, 0)
-    return _MixedFitPlan(tx, tx, root, (), adapter, _groups=groups, _blocks=tuple(label_blocks), _lag=lag,
-                         _root_spec=root, _panel=panel, _projected_keys=projected)
+    return _MixedFitPlan(tx, tx, root, (), None, _groups=groups, _blocks=tuple(label_blocks), _lag=lag,
+                         _root_spec=root, _panel=panel, _fixed_labels=labels, _raw_panel_labels=panel_labels,
+                         _projected_keys=projected, _window=window, _person=model.person)
 
 
 def _predict_temporal(state, targets, history, recursive):
@@ -1826,7 +1991,10 @@ def _predict_temporal(state, targets, history, recursive):
     seen = {}
     for t, fields in map(record, history):
         seen[t] = None if t in seen else fields
-    used = {dict(state._labels)[ref] for term in state._terms for ref in term}
+    labels = dict(state._labels)
+    factors = _factor_columns(state._factor)
+    categorical = {state._columns[f.column] for f in factors}
+    used = {labels[ref] for term in state._terms for ref in term if ref[0] < state._field_count} | categorical
     if state._offset is not None:
         used.add(state._offset)
     refs = {label: _lag_ref(label) for label in sorted(used)}
@@ -1853,7 +2021,7 @@ def _predict_temporal(state, targets, history, recursive):
                 reason = f'ambiguous history at slot {t-h}'
             elif name not in source:
                 reason = f'missing {name} at slot {t-h}'
-            elif not math.isfinite(float(source[name])):
+            elif label not in categorical and not math.isfinite(float(source[name])):
                 reason = f'nonfinite {name} at slot {t-h}'
             else:
                 row[label] = source[name]
@@ -1870,12 +2038,8 @@ def _predict_temporal(state, targets, history, recursive):
 
 
 @dataclass(frozen=True)
-class ReleasedTemporalMoments:
+class ReleasedTemporalMoments(_PhysicalFitRelease):
     """One tagged temporal draw; projected views retain the original noise coordinates."""
-    _plan: object
-    _source: object
-    _draw: tuple
-    noise: FitMomentNoise
 
     @property
     def statistics(self):
@@ -1883,155 +2047,124 @@ class ReleasedTemporalMoments:
 
 
 @dataclass(frozen=True)
-class _TemporalFitPlan(FitPlan):
+class _TemporalFitPlan(_PhysicalFitPlan):
+    _fit_kind = "temporal"
+    _retained_kind = 3
+    _release_type = ReleasedTemporalMoments
     _order: tuple = ()
     _offsets: tuple = ()
     _roles: tuple = ()
     _logical_space: object = None
     _partitions: object = None
 
-    def make_moment_measurement(self, *, scale):
-        scale = _fit_scale(scale)
-        from .measurements import then_gaussian
-        result = self.transformation >> then_gaussian(scale=scale)
-        return result.postprocess(lambda draw: self._physical_release(draw, scale, measured=True))
+    def _measurement_states(self, value):
+        return self._temporal_states(_completed(value))
 
-    def make_measurement(self, *, scale, retain_moments=False):
-        scale = _fit_scale(scale)
-        handle = self._fit_handle("temporal", scale, retain_moments)
+    @property
+    def _retained_tag(self):
+        return self._partitions
 
-        def finish(value):
-            value = _completed(value)
-            if retain_moments:
-                states, draw = value
-                return self._temporal_states(states), self._physical_release(draw, scale, measured=True)
-            return self._temporal_states(value)
+    def _retained_space(self):
+        return self._logical_space
 
-        return _with_domain(Measurement(handle, finish), self.transformation.input_domain)
-
-    def moments_from_release(self, release, *, scale=None):
-        return self._physical_release(release, None if scale is None else _fit_scale(scale))
-
-    def _physical_release(self, release, scale, *, measured=False):
-        noise = _fit_noise(self._bound, release, scale, measured=measured)
-        return ReleasedTemporalMoments(self, self, noise._draw, noise)
-
-    def _check_release_roles(self, release):
+    def _read_retained(self, release, *, mode=None, penalties=None):
         if not isinstance(release, ReleasedTemporalMoments) or self._roles != release._plan._roles:
             raise ValueError('Expected compatible protected person, time and numeric roles')
-
-    def _selection_args(self, release):
-        self._check_release_roles(release)
-        return (release._source._bound._h, self._logical_space._h,
-                release._plan._partitions._h, self._partitions._h)
-
-    def _selection(self, release):
         try:
-            value = _Value(_call('temporal_fit_selection', *self._selection_args(release)))
+            return super()._read_retained(release, mode=mode, penalties=penalties)
         except OpenDPException as err:
             raise ValueError('The release does not cover this temporal sample and design') from err
-        return _decode(value)
-
-    def project_moments(self, release):
-        indices = self._selection(release)
-        noise = release.noise
-        return replace(release, _plan=self, noise=replace(noise, view=replace(
-            noise.view, rows=tuple(noise.view.rows[i] for i in indices))))
 
     def fit_from_moments(self, release, *, first_stage=False):
         """Reconstruct temporal states, or the IV first stages on the same windows."""
-        self._check_release_roles(release)
-        draw = _encode(_Code.F64_ARRAY, release.noise._draw)
-        try:
-            value = _Value(_call('fit_temporal_release', *self._selection_args(release),
-                                 draw._h, int(bool(first_stage))))
-        except OpenDPException as err:
-            raise ValueError('The release does not cover this temporal sample and design') from err
-        return self._temporal_states(_decode(value), first_stage=first_stage)
+        values = self._read_retained(release, mode=int(bool(first_stage)))
+        return self._temporal_states(values)
 
-    def _temporal_states(self, groups, *, first_stage=False):
+    _refit_current = fit_from_moments
+
+    def _fit_from_path(self, release, penalties, *, first_stage):
+        path = self._read_retained(release, mode=int(bool(first_stage)), penalties=penalties)
+        return tuple(map(self._temporal_states, path))
+
+    def _temporal_states(self, groups):
         values = [value for group in groups for value in group]
         states = [None]*len(values)
         for (value, (invalid_mass, diagnostics)), position, label, offsets in zip(
                 values, self._order, self._consumers, self._offsets, strict=True):
             if value is not None:
-                if first_stage:
-                    label = (value[0][1][1], *label[1:])
-                states[position] = replace(_linear_state(value, *label), temporal_slots=self._roles[2],
+                adapter = _fit_adapter(value[0], label)
+                states[position] = replace(_linear_state(value, *adapter), temporal_slots=self._roles[2],
                                            _temporal_person=self._roles[0],
                                            temporal_offsets=(0, *offsets), temporal_diagnostics=diagnostics,
                                            fixed_status=('invalid_mass',) if invalid_mass else ())
         return tuple(states)
 
 
-def _temporal_fit_plan(model, domain, metric, *, packed=True, projection=False):
+def _temporal_fit_plan(model, input_domain, metric, *, projection=False):
+    input_space = _fit_space(input_domain, metric)
+    domain = input_space.domain
     if model.pooled_gain != 1 or isinstance(model.pooled_gain, bool):
         raise ValueError('pooled_gain is only available on composed covariance fits')
     if (not isinstance(domain, MomentGroupedDomain) or domain.time_key is None or domain.slots != model.slots
-            or domain.row_domain.fixed or domain.row_domain.factor is not None or model.schema is not None
-            or model.design_clip is not None or model.panel is not None or model.residual_covariance is not None):
-        raise ValueError('Temporal formulas need variable-size timed person records and numeric fields')
+            or domain.row_domain.fixed or model.design_clip is not None or model.panel is not None
+            or model.residual_covariance is not None):
+        raise ValueError('Temporal formulas need variable-size timed person records')
     if any(v is not None for v in (model.responses, model.terms, model.intercept)):
         raise ValueError('Supply a formula or an explicit design; timed fits require a formula')
     params = model._parameter_snapshot()
     formula = params['formula']
     if not isinstance(formula, (str, Mapping)):
         raise ValueError('Timed fits require a formula')
-    equations = tuple(formula.values()) if isinstance(formula, Mapping) else (formula,)
     source = domain.row_domain
+    if model.schema is not None and source.factor != model._default_domain(None).row_domain.factor:
+        raise ValueError('The estimator and domain factor schemas disagree')
+    factors = {f.column: f for f in _factor_columns(source.factor)}
     _, aliases = model._column_refs(source)
     if model.person in aliases or model.time in aliases:
         raise ValueError('Person and time are not numeric design fields')
-    weight = model.weight
-    if weight is not None and not isinstance(weight, str):
-        raise ValueError('Temporal weights need a named contemporaneous field')
     partitions = {}
-    defaults = params['alpha'], params['response_gram'], params['penalty_matrix']
-    for pos, equation in enumerate(equations):
-        text, alpha, gram, matrix, override = (equation, *defaults, None) if isinstance(equation, str) else equation
-        if override is not None:
-            raise ValueError('Temporal equations use the shared weight')
+    for pos, (text, alpha, gram, matrix, weight, sample) in enumerate(_configured_equations(params)):
+        if sample not in (None, 'rows', 'windows'):
+            raise ValueError("sample must be 'rows' or 'windows'")
+        if weight is not None and (not isinstance(weight, str) or _lag_ref(weight)[1]):
+            raise ValueError('Temporal weights need a named contemporaneous field')
         parsed, iv = _parse_formula(text)
         ys, terms, _, random, offset = parsed
-        if random or any(not isinstance(ref, str) for term in terms for ref in term):
-            raise ValueError('Temporal predictors do not support random effects or factors')
-        names = {*ys, *(ref for term in terms for ref in term), *(iv[0]+iv[1] if iv else ()),
+        if random:
+            raise ValueError('Temporal predictors do not support random effects')
+        names = {*ys, *(ref if isinstance(ref, str) else ref[0] for term in terms for ref in term),
+                 *(iv[0]+iv[1] if iv else ()),
                  *(name for name in (weight, offset) if name is not None)}
-        coords = {}
-        for name in sorted(names):
-            field, h = _lag_ref(name)
-            if field not in aliases or not 0 <= h < domain.slots:
-                raise ValueError(f'Invalid temporal column or offset: {name!r}')
-            i, j = aliases[field]
-            if not 0 <= i < len(source.fields) or not 0 <= j < source.fields[i][0]:
-                raise ValueError(f'Invalid bounded numeric component: {field!r}')
-            coords[name] = i, j, h
-        if weight is not None and _lag_ref(weight)[1]:
-            raise ValueError('Temporal weights must refer to the current slot')
+        coords = _window_coordinates(names, aliases, source.fields)
         hs = tuple(sorted({h for _, _, h in coords.values() if h}))
-        if domain.max_rows_per_unit <= len(hs):
-            raise ValueError('No complete window can fit the public row cap')
-        partitions.setdefault(hs, []).append((pos, text, alpha, gram, matrix, coords))
+        raw = sample == 'rows'
+        if raw and hs:
+            raise ValueError("sample='rows' does not support lagged terms")
+        partitions.setdefault((not raw, hs), []).append((pos, text, alpha, gram, matrix, weight, coords))
     wire, consumers, order, offsets = [], [], [], []
-    for hs, part in sorted(partitions.items()):
+    for (window, hs), part in sorted(partitions.items()):
         refs = sorted({(i, h) for *_, coords in part for i, _, h in coords.values()})
-        flat = moments_domain([source.fields[i] for i, _ in refs], max_rows=source.max_rows, fixed=False)
-        models = [LinearModel(text, columns={name: (refs.index((i,h)), j) for name, (i,j,h) in coords.items()},
-                              alpha=alpha, response_gram=gram, penalty_matrix=matrix, weight=weight)
-                  for _, text, alpha, gram, matrix, coords in part]
+        aliases_flat = {name: (refs.index((i,h)), j) for *_, coords in part for name, (i,j,h) in coords.items()}
+        flat = _window_row_domain(source, refs, aliases_flat, factors)
+        models = [LinearModel(text, columns={name: aliases_flat[name] for name in coords} |
+                              (aliases_flat if flat.factor else {}), alpha=alpha, response_gram=gram,
+                              penalty_matrix=matrix, weight=weight)
+                  for _, text, alpha, gram, matrix, weight, coords in part]
         specs, labels, _, _, _ = _fit_specifications(flat, models, 0, None, None, allow_unavailable=True)
-        flat_space = _fit_space(flat, metric)
-        tags = _decode(_Value(_call('fit_consumer_tags', flat_space._h, specs._h)))
-        adapters = [_fit_adapter(output, label) for (_, output), label in zip(tags, labels, strict=True)]
-        wire.append(_pair(_pair(_encode(_Code.NAT_LIST, hs), _linear_term_value(refs)), specs))
-        consumers.extend(adapters)
+        support = _encode(_Code.NAT_LIST, hs) if window else _encode(_Code.NAT, 0)
+        wire.append(_pair(_pair(support, _linear_term_value(refs)), specs))
+        consumers.extend(labels)
         order.extend(row[0] for row in part)
         offsets.extend([hs]*len(part))
-    logical_space = _fit_space(domain, metric)
+    logical_space = (_space(domain, input_space.metric)
+                     if input_space._carrier == _Code.MOMENT_BATCH else input_space)
     partitions = _moment_list(wire)
     bound = None
+    if factors:
+        partitions = _pair(_factor_value(source.factor), partitions)
     if not projection:
-        space = _moment_batch_space(logical_space, (0,) * domain.time_key + (1,)) if packed else logical_space
+        space = (input_space if isinstance(input_domain, Space) else
+                 _moment_batch_space(input_space, (0,) * domain.time_key + (1,), factors=tuple(factors)))
         bound = _with_domain(Transformation(_call('make_temporal_fit_layout', space._h, partitions._h)), domain)
     roles = (model.person, model.time, domain.slots, tuple(sorted(aliases.items())))
     return _TemporalFitPlan(bound, bound, None, tuple(consumers), None, _parameters=params,
@@ -2067,8 +2200,17 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     An optional design_clip maps the expanded predictors into a bounded
     training field using a radius and ordered public center and scale.
     Use factor(column) for named fields with public vocabularies declared
-    in moments_domain. Multiple factors require ordinary row fits, an
-    intercept, and hierarchical interactions. The convenience bounds route
+    in moments_domain. Timed equations also accept factor(lag(column, k)),
+    including as IV controls and in interactions. In a timed fixed-effect
+    model, an equation with sample='rows' uses every original row, including
+    duplicate slots, and cannot contain lags. By default (sample='windows'),
+    even a zero-lag equation uses only unique occupied slots. Named equations
+    can request both samples in one calibrated release. With windowed mixed
+    covariance, panel_formula specifies a lag-free unweighted OLS panel design
+    on all original rows; omit it to use the covariance window sample for the
+    panel effects. Multiple factors require
+    an intercept and hierarchical interactions, including in the fixed
+    design of composed covariance fits. The convenience bounds route
     also accepts schema, with None as the bound for each factor slot. For whole-person records,
     declare person and public max_units and max_rows_per_unit, or supply a
     grouped domain. A matching (1 | person) adds moment variance components
@@ -2076,7 +2218,14 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     blocks with distinct axes, including crossed keys or nested key tuples.
     In data-frame fits, statistical grouping columns use exact signed
     64-bit integer IDs. The protected person identifier may also be a label.
-    Experimental residual_covariance='lag_one' requires time and slots.
+    With time and slots, a formula such as y ~ lag(x, 1) + (1 | site)
+    fits both terms on the same complete windows using one moment release.
+    Grouping and random axes come from the current row. Fixed predictors
+    may include public factors at current or lagged slots. This combination
+    supports unweighted OLS and optional panel views of the same complete
+    windows, but not residual_covariance='lag_one'. Use predict_temporal for population-mean
+    predictions with public history. Experimental lag-one residual covariance
+    without lagged predictors also requires time and slots.
     On a composed fit, pooled_gain is a positive public gain on the physical
     coordinates used by the pooled normal equations, before calibration.
     With composed covariance, panel requests share the draw and return
@@ -2091,7 +2240,10 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     def __init__(self, formula=None, *, columns=None, responses=None, terms=None,
                  intercept=None, weight=None, alpha=0., bounds=None, max_rows=None, design_clip=None, schema=None,
                  response_gram=False, retain_moments=False, person=None, max_units=None, max_rows_per_unit=None,
-                 panel=None, penalty_matrix=None, time=None, slots=None, residual_covariance=None, pooled_gain=1.):
+                 panel=None, penalty_matrix=None, time=None, slots=None, residual_covariance=None, pooled_gain=1.,
+                 sample=None, panel_formula=None):
+        self.panel_formula = panel_formula
+        self.sample = sample
         self.pooled_gain = pooled_gain
         self.time, self.slots = time, slots
         self.residual_covariance = residual_covariance
@@ -2115,20 +2267,19 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         self.penalty_matrix = penalty_matrix
 
     def _random_blocks(self):
-        blocks = _parse_formula(self.formula)[0][3] if isinstance(self.formula, str) else ()
+        parsed = _parse_formula(self.formula)[0] if isinstance(self.formula, str) else None
+        blocks = parsed[3] if parsed is not None else ()
         if (self.person is not None and (not isinstance(self.person, str) or not self.person)) or (blocks and self.person is None):
             raise ValueError("Random effects require an explicitly declared protected person")
         if self.residual_covariance not in (None, 'lag_one') or (self.residual_covariance == 'lag_one' and
-                (not blocks or self.time is None)) or (blocks and self.time is not None and self.residual_covariance is None):
-            raise ValueError("Use residual_covariance='lag_one' for random effects with a time column")
+                (not blocks or self.time is None or _uses_lag(parsed[1]))) or (
+                blocks and self.time is not None and self.residual_covariance is None and not _uses_lag(parsed[1])):
+            raise ValueError("Timed random effects require lagged predictors or residual_covariance='lag_one', not both")
         if (self.time is None) != (self.slots is None) or (self.time is not None and (
                 self.person is None or not isinstance(self.time, str) or not self.time or self.time == self.person
                 or isinstance(self.slots, bool) or index(self.slots) < 2)):
             raise ValueError('Timed fits require a distinct time column and at least two public slots')
         return blocks
-
-    def _legacy_random(self, blocks):
-        return self.time is None and blocks == (((self.person,), ((),)),)
 
     @staticmethod
     def _coordinate(ref):
@@ -2271,14 +2422,15 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
                     raise ValueError("Expected nonempty equation names")
                 if type(equation) is LinearModel:
                     child = equation.get_params(deep=False)
-                    for key in child.keys() - {"formula", "alpha", "response_gram", "penalty_matrix", "weight"}:
+                    for key in child.keys() - {"formula", "alpha", "response_gram", "penalty_matrix", "weight", "sample"}:
                         if child[key] is not defaults[key].default:
                             raise ValueError(f"Set {key} on the shared model, not equation {name!r}")
                     if not isinstance(child["formula"], str):
                         raise ValueError("An equation must specify one formula")
                     matrix = child["penalty_matrix"]
                     matrix = None if matrix is None else _penalty_matrix(matrix)
-                    equation = child["formula"], child["alpha"], bool(child["response_gram"]), matrix, child["weight"]
+                    equation = (child["formula"], child["alpha"], bool(child["response_gram"]), matrix,
+                                child["weight"], child["sample"])
                 elif not isinstance(equation, str):
                     raise ValueError("Expected a formula or single-formula LinearModel")
                 equations[name] = equation
@@ -2292,46 +2444,43 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         if isinstance(params["formula"], Mapping):
             params["formula"] = {name: equation if isinstance(equation, str) else
                                  LinearModel(equation[0], alpha=equation[1], response_gram=equation[2],
-                                             penalty_matrix=equation[3], weight=equation[4])
+                                             penalty_matrix=equation[3], weight=equation[4], sample=equation[5])
                                  for name, equation in params["formula"].items()}
         return type(self)(**params)
 
-    def _fit_plan(self, domain, metric, *, packed=True):
+    def _fit_plan(self, input_domain, metric=None):
+        domain = _fit_space(input_domain, metric).domain if isinstance(input_domain, Space) else input_domain
+        grouped = isinstance(domain, MomentGroupedDomain)
+        blocks = self._random_blocks()
+        covariance = grouped and bool(blocks)
+        if self.panel_formula is not None and not (covariance and isinstance(self.panel_formula, str)
+                and self.time is not None and self.residual_covariance is None and self.panel):
+            raise ValueError('panel_formula requires a windowed mixed model and panel effects')
         if (not isinstance(self.pooled_gain, Real) or isinstance(self.pooled_gain, bool)
                 or not 2.**-32 <= self.pooled_gain <= 2.**32):
             raise ValueError("pooled_gain must be a number in [2^-32, 2^32]")
-        if self.pooled_gain != 1 and not (isinstance(domain, MomentGroupedDomain) and
-                (blocks := self._random_blocks()) and not self._legacy_random(blocks)):
+        if self.pooled_gain != 1 and not covariance:
             raise ValueError("pooled_gain is only available on composed covariance fits")
-        if self.time is not None and self.residual_covariance is None:
-            self._random_blocks()
-            return _temporal_fit_plan(self, domain, metric, packed=packed)
+        if self.time is not None and not blocks:
+            return _temporal_fit_plan(self, input_domain, metric)
+        if self.sample is not None:
+            raise ValueError('sample is only available on timed fixed-effect equations')
         if isinstance(self.formula, Mapping):
-            if (isinstance(domain, MomentGroupedDomain) or self.person is not None or self.panel is not None
-                    or any(v is not None for v in (self.time, self.slots, self.residual_covariance))):
+            if grouped or self.person is not None or self.panel is not None:
                 raise ValueError("Named formula plans require an ordinary row domain")
             params = self._parameter_snapshot()
-            defaults = params["alpha"], params["response_gram"], params["penalty_matrix"]
-            shared = {k: v for k, v in params.items() if k not in {"formula", "alpha", "response_gram", "penalty_matrix", "weight"}}
-            equations = tuple(params["formula"].values())
-            models = [LinearModel(formula, alpha=alpha, response_gram=gram, penalty_matrix=matrix,
-                                  weight=self.weight if w is None else None if w is False else w, **shared)
-                      for formula, alpha, gram, matrix, w in
-                      (e if not isinstance(e, str) else (e, *defaults, None) for e in equations)]
-            plan = _compile_fit(domain, metric, models, response_gram=None,
-                                allow_unavailable=True, packed=packed)
+            plan = _compile_fit(input_domain, metric, _configured_models(params), response_gram=None,
+                                allow_unavailable=True)
             return replace(plan, _parameters=params)
-        if isinstance(domain, MomentGroupedDomain):
-            blocks = self._random_blocks()
-            if blocks and not self._legacy_random(blocks):
-                return _mixed_fit_plan(self, domain, metric, blocks, packed=packed)
-            return _grouped_linear_plan(self, domain, metric, bool(blocks), _panel_options(self.panel), packed=packed)
-        self._random_blocks()
+        if covariance:
+            return _mixed_fit_plan(self, input_domain, metric, blocks)
+        if grouped:
+            return _grouped_linear_plan(self, input_domain, metric, _panel_options(self.panel))
         if self.panel is not None:
             raise ValueError("Panel fits require a whole-person domain")
         if self.person is not None:
             raise ValueError("Use a whole-person domain with a declared protected person")
-        return _compile_fit(domain, metric, models=[self], response_gram=self.response_gram, packed=packed)
+        return _compile_fit(input_domain, metric, models=[self], response_gram=self.response_gram)
 
     def plan(self, domain=None, input_metric=None):
         """Build an explicit checked plan for the public formula and domain."""
@@ -2340,36 +2489,37 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         return plan if plan._parameters is not None else replace(plan, _parameters=self._parameter_snapshot())
 
     def make_measurement(self, input_domain, input_metric, output_measure, d_in, d_out):
-        return self._formula_measurement(input_domain, input_metric, output_measure, d_in, d_out, packed=False)
+        return self._formula_measurement(_fit_space(input_domain, input_metric), None, output_measure, d_in, d_out)
 
     def _make_direct_measurement(self, domain, metric, measure, distance, budget):
-        return self._formula_measurement(domain, metric, measure, distance, budget, packed=True)
+        return self._formula_measurement(domain, metric, measure, distance, budget)
 
-    def _formula_measurement(self, input_domain, input_metric, output_measure, d_in, d_out, *, packed):
+    def _formula_measurement(self, source, metric, output_measure, d_in, d_out):
         budget = privacy_budget(output_measure, d_out)
+        input_domain, input_metric = (source.domain, source.metric) if isinstance(source, Space) else (source, metric)
         distance = input_distance(input_domain, input_metric, d_in)
-        plan = self._fit_plan(input_domain, input_metric, packed=packed)
+        plan = self._fit_plan(source, metric)
         if plan._parameters is None:
             plan = replace(plan, _parameters=self._parameter_snapshot())
         # Named equations share this estimator's input column aliases. The
         # release itself has no single equation's design or prediction labels.
         if isinstance(plan, _TemporalFitPlan):
             self._record_labels = {ref: name for name, ref in reversed(plan._roles[3])}
+        elif isinstance(plan, _MixedFitPlan):
+            if plan._window is None:
+                self._record_labels = dict(plan._fixed_labels[0])
+            else:
+                _, refs = self._column_refs(input_domain.row_domain)
+                self._record_labels = {ref: name for name, ref in reversed(tuple(refs.items()))}
         else:
-            adapter = plan._consumers[0] if plan._linear_release[0] is None else plan._linear_release
+            adapter = plan._linear_release
+            if adapter[0] is None and plan._consumers:
+                adapter = plan._consumers[0]
             self._record_labels = dict(adapter[1])
         retain = bool(self.retain_moments)
-        formula = plan._parameters["formula"]
-        equation_names = (tuple(formula) if isinstance(formula, Mapping) else
-                          plan._equation_names if isinstance(plan, _MixedFitPlan) else getattr(plan, "_panel", ()))
         measurement = calibrate(lambda scale: plan.make_measurement(scale=scale, retain_moments=retain),
                                 distance, budget)
-        def result(states):
-            if equation_names:
-                return dict(zip(equation_names, states, strict=True))
-            return states[0]
-
-        finish = (lambda x: (result(x[0]), x[1])) if retain else result
+        finish = (lambda x: (plan._format_states(x[0]), x[1])) if retain else plan._format_states
         return _with_domain(record_budget_certificate(measurement, budget).postprocess(finish), input_domain)
 
     def _ingest_release(self, state):
@@ -2428,45 +2578,83 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
             raise ValueError("Fit with retain_moments=True to project a release")
         if isinstance(self.moments_, ReleasedMixedMoments):
             return self._mixed_target(formula).project_moments(self.moments_)
-        submodel = self.__sklearn_clone__()
-        submodel.formula, submodel.alpha, submodel.penalty_matrix = formula, 0., None
-        submodel.responses = submodel.terms = submodel.intercept = None
-        if response_gram is not None:
-            submodel.response_gram = response_gram
+        submodel = self._formula_target(formula, response_gram)
         if isinstance(self.moments_, ReleasedTemporalMoments):
-            source = self.moments_._source.transformation
-            target = _temporal_fit_plan(submodel, source.input_domain, source.input_metric, projection=True)
-            return target.project_moments(self.moments_)
+            return self._temporal_target(submodel).project_moments(self.moments_)
+        target = self._linear_target(submodel, structural=structural)
+        payload, noise = _select_fit_moments(target.schema, self.moments_)
+        return ReleasedLinearMoments(payload, target, noise)
+
+    def _formula_target(self, formula, response_gram, *, alpha=None, penalty_matrix=None):
+        model = self.__sklearn_clone__()
+        if formula is not None:
+            model.formula, model.alpha, model.penalty_matrix = formula, 0., None
+            model.responses = model.terms = model.intercept = None
+        if alpha is not None:
+            model.alpha = alpha
+        if penalty_matrix is not None:
+            model.penalty_matrix = penalty_matrix
+        if response_gram is not None:
+            model.response_gram = response_gram
+        return model
+
+    def _temporal_target(self, submodel):
+        source = self.moments_._source.transformation
+        return _temporal_fit_plan(submodel, source.input_domain, source.input_metric, projection=True)
+
+    def _linear_target(self, submodel, *, structural=False):
         source = self.moments_._plan.transformation
         domain, metric = source.input_domain, source.input_metric
         space = _fit_space(domain, metric)
-        random, panel = False, ()
-        if isinstance(domain, MomentGroupedDomain):
-            blocks = submodel._random_blocks()
-            if blocks and not submodel._legacy_random(blocks):
-                raise ValueError("Select a grouped linear target on a grouped linear release")
-            random, panel = bool(blocks), _panel_options(submodel.panel)
-            design, spec, _, _, labels = _grouped_linear_spec(submodel, domain, random, panel)
+        panel = ()
+        grouped = isinstance(domain, MomentGroupedDomain)
+        if grouped:
+            if submodel._random_blocks():
+                raise ValueError("Select a fixed-effects target on a grouped linear release")
+            panel = _panel_options(submodel.panel)
+            design, spec, _, _, labels = _grouped_linear_spec(submodel, domain, panel)
             schema = _Value(_call("grouped_projection_target", space._h, design._h, spec._h))
-            adapter = _fit_adapter(_decode(schema)[1][1], labels)
+            adapter = (None, *labels)
         else:
             specs, labels, _, _, _ = _fit_specifications(domain, [submodel], 0, None, submodel.response_gram)
             schema = _Value(_call("fit_projection_target", space._h, specs._h, int(structural)))
             adapter = _fit_adapter(_decode(schema), (*labels[0][:-1], None))
         if adapter[4] != self.moments_._plan._linear_release[4]:
             raise ValueError("Incompatible named columns in linear moments")
-        payload, noise = _select_fit_moments(schema, self.moments_)
-        return ReleasedLinearMoments(payload, _LinearProjection(schema, adapter, random, panel), noise)
+        return _LinearProjection(schema, adapter, panel, grouped=grouped)
+
+    def _refit_row_formulas(self, release, model, *, penalties=None):
+        source = release._plan.transformation
+        domain = source.input_domain
+        if isinstance(domain, MomentGroupedDomain) or any(
+                v is not None for v in (model.time, model.slots, model.residual_covariance)):
+            raise ValueError("This refit requires an ordinary row release")
+        named = isinstance(model.formula, Mapping)
+        models = _configured_models(model._parameter_snapshot()) if named else [model]
+        gram = None if named else model.response_gram
+        space = _fit_space(domain, source.input_metric)
+        allow_unavailable = named or (penalties is not None and len(penalties) > 1)
+        specs, labels, _, _, _ = _fit_specifications(domain, models, 0, None, gram, allow_unavailable=allow_unavailable)
+        columns = release._plan._linear_release[4]
+        if any(label[3] != columns for label in labels):
+            raise ValueError("Incompatible named columns in linear moments")
+        path = None if penalties is None else _encode(_Code.F64_ARRAY, penalties)
+        values = _read_retained_fit(release._value(), specs, kind=1, space=space, data=path, mode=0)
+
+        def states(value):
+            fitted = tuple(None if state is None else _linear_state(state, *_fit_adapter(state[0], label))
+                           for state, label in zip(value[1], labels, strict=True))
+            return dict(zip(model.formula, fitted, strict=True)) if named else fitted[0]
+        return states(values) if path is None else tuple(map(states, values))
 
     def _mixed_target(self, formula):
         source = self.moments_._plan
         if formula is None and self._parameter_snapshot() == source._parameters:
             return source
         formula = self.formula if formula is None else formula
-        model = self.__sklearn_clone__()
-        model.formula, model.alpha, model.penalty_matrix = formula, 0., None
+        model = self._formula_target(formula, None)
         blocks = _parse_formula(formula)[0][3]
-        if not blocks:
+        if not blocks and source._window is None:
             model.time = model.slots = model.residual_covariance = None
         params = source._parameters
         if model.person != params["person"] or (model.time is not None and
@@ -2494,8 +2682,7 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
                 states = moments._panel(ordered, fit=True)
                 return dict(zip(ordered, states, strict=True))
             target = self._mixed_target(formula)
-            states = target.fit_from_moments(moments)
-            return dict(zip(target._equation_names, states, strict=True)) if target._panel else states[0]
+            return target._format_states(target.fit_from_moments(moments))
         if panel is not None:
             raise ValueError("Use a panel plan for a non-mixed release")
         plan = moments._plan
@@ -2508,42 +2695,27 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         except (TypeError, ValueError):
             unchanged = False
         if unchanged and all(v is None for v in (formula, alpha, penalties, response_gram, penalty_matrix)):
-            planned_formula = parameters["formula"]
-            states = (plan.fit_from_moments(moments, first_stage=first_stage)
-                      if isinstance(moments, ReleasedTemporalMoments) else plan.fit_from_moments(moments))
-            names = tuple(planned_formula) if isinstance(planned_formula, Mapping) else getattr(plan, "_panel", ())
-            return dict(zip(names, states, strict=True)) if names else states[0]
+            return plan._format_states(plan._refit_current(moments, first_stage=first_stage))
+        if alpha is not None and penalties is not None:
+            raise ValueError('Supply alpha or penalties')
+        path = None if penalties is None else tuple(penalties)
+        if path == ():
+            raise ValueError('Supply at least one penalty')
         if isinstance(moments, ReleasedTemporalMoments):
-            target = self.__sklearn_clone__()
-            if formula is not None:
-                target.formula, target.alpha, target.penalty_matrix = formula, 0., None
-            if response_gram is not None:
-                target.response_gram = response_gram
-            if penalty_matrix is not None:
-                target.penalty_matrix = penalty_matrix
-            if alpha is not None and penalties is not None:
-                raise ValueError('Supply alpha or penalties')
+            target = self._formula_target(formula, response_gram, alpha=0. if path is not None else alpha,
+                                          penalty_matrix=penalty_matrix)
             if isinstance(target.formula, Mapping) and (alpha is not None or penalties is not None) and any(
                     isinstance(e, LinearModel) for e in target.formula.values()):
                 raise ValueError('Supply a target formula to override independently configured equations')
-            source = moments._source.transformation
-            def refit(q):
-                target.alpha = q
-                logical = _temporal_fit_plan(target, source.input_domain, source.input_metric, projection=True)
-                fitted = logical.fit_from_moments(moments, first_stage=first_stage)
-                return dict(zip(target.formula, fitted, strict=True)) if isinstance(target.formula, Mapping) else fitted[0]
-            if penalties is not None:
-                path = tuple(penalties)
-                if not path:
-                    raise ValueError('Supply at least one penalty')
-                return tuple(map(refit, path))
-            return refit(target.alpha if alpha is None else alpha)
+            logical = self._temporal_target(target)
+            if path is None:
+                return logical._format_states(logical._refit_current(moments, first_stage=first_stage))
+            return tuple(map(logical._format_states, logical._fit_from_path(moments, path, first_stage=first_stage)))
         if getattr(plan, "_panel", ()) or self.panel is not None:
             if any(v is not None for v in (alpha, penalties, formula, response_gram, penalty_matrix)):
                 raise ValueError("Use an explicit panel target plan to change a panel refit")
-            source = plan.transformation
-            target = self.plan(source.input_domain, source.input_metric)
-            states = target.fit_from_moments(moments)
+            target = self._linear_target(self)
+            states = target._refit_linear(moments, (self.alpha,))
             names = getattr(target, "_panel", ())
             return dict(zip(names, states, strict=True)) if names else states[0]
         if formula is None and isinstance(self.formula, Mapping):
@@ -2551,73 +2723,45 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
                 raise ValueError("Supply a single target formula when changing its response Gram or penalty matrix")
             if self.penalty_matrix is not None and (alpha is not None or penalties is not None):
                 raise ValueError("Supply either scalar penalties or a penalty matrix")
-            if penalties is not None and alpha is not None:
-                raise ValueError("Supply alpha or penalties")
-            equations = current["formula"]
-            if (alpha is not None or penalties is not None) and any(not isinstance(e, str) for e in equations.values()):
+            if (alpha is not None or path is not None) and any(not isinstance(e, str) for e in self.formula.values()):
                 raise ValueError("Supply a target formula to override penalties on independently configured equations")
-            if (penalties is not None or (alpha is not None and alpha != 0)) and any(
-                    _parse_formula(f)[1] is not None for f in equations.values()):
+            if (path is not None or alpha not in (None, 0.)) and any(
+                    _parse_formula(f)[1] is not None for f in self.formula.values()):
                 raise ValueError("IV does not support penalties")
-            path = tuple(penalties) if penalties is not None else (self.alpha if alpha is None else alpha,)
-            if not path:
-                raise ValueError("Supply at least one penalty")
-            source = moments._plan.transformation
-            results = []
-            for penalty in path:
-                model = self.__sklearn_clone__()
-                model.alpha = penalty
-                names = tuple(model.formula)
-                states = model.plan(source.input_domain, source.input_metric).fit_from_moments(moments)
-                results.append(dict(zip(names, states, strict=True)))
-            return tuple(results) if penalties is not None else results[0]
+            model = self._formula_target(None, None, alpha=0. if path is not None else alpha)
+            return self._refit_row_formulas(moments, model, penalties=path)
         target_formula = self.formula if formula is None else formula
         matrix = self.penalty_matrix if penalty_matrix is None and formula is None else penalty_matrix
-        has_offset = isinstance(target_formula, str) and _parse_formula(target_formula)[0][4] is not None
+        parsed, iv = _parse_formula(target_formula) if isinstance(target_formula, str) else (None, None)
+        has_offset = parsed is not None and parsed[4] is not None
         if matrix is not None or has_offset:
             if (matrix is not None and alpha is not None and alpha != 0) or penalties is not None:
                 raise ValueError("Supply either scalar penalties or a penalty matrix")
-            model = self.__sklearn_clone__()
-            model.formula, model.penalty_matrix = target_formula, matrix
-            model.alpha = 0. if matrix is not None else (self.alpha if formula is None else 0.) if alpha is None else alpha
-            if response_gram is not None:
-                if formula is None:
-                    raise ValueError("Supply a target formula when changing its response Gram")
-                model.response_gram = response_gram
-            source = plan.transformation
-            return model.plan(source.input_domain, source.input_metric).fit_from_moments(moments)[0]
-        if isinstance(target_formula, str) and _parse_formula(target_formula)[1] is not None:
-            if penalties is not None or (alpha is not None and alpha != 0):
-                raise ValueError("IV does not support penalties")
-            model = self.__sklearn_clone__()
-            if formula is None and response_gram is not None:
-                raise ValueError("Supply a target formula when changing its response Gram")
-            model.formula, model.alpha = target_formula, 0.
-            if response_gram is not None:
-                model.response_gram = response_gram
-            source = moments._plan.transformation
-            return model.plan(source.input_domain, source.input_metric).fit_from_moments(moments)[0]
-        if formula is not None:
-            moments = self.project(formula, response_gram=response_gram)
-        elif response_gram is not None:
+        elif iv is not None and (penalties is not None or (alpha is not None and alpha != 0)):
+            raise ValueError("IV does not support penalties")
+        if formula is None and response_gram is not None:
             raise ValueError("Supply a target formula when changing its response Gram")
-        if penalties is not None and alpha is not None:
-            raise ValueError("Supply alpha or penalties")
-        if alpha is None:
-            alpha = self.alpha if formula is None else 0.
-        path = tuple(penalties) if penalties is not None else (alpha,)
-        if formula is None and parameters is not None and not unchanged:
-            source = plan.transformation
-            states = self.plan(source.input_domain, source.input_metric)._refit_linear(moments, path)
+        special = matrix is not None or has_offset or iv is not None
+        changed = formula is not None or (parameters is not None and not unchanged)
+        if special or changed:
+            model = self._formula_target(formula, response_gram,
+                                         alpha=0. if matrix is not None or iv is not None or path is not None else alpha,
+                                         penalty_matrix=matrix)
+            domain = moments._plan.transformation.input_domain
+            if special or not isinstance(domain, MomentGroupedDomain):
+                return self._refit_row_formulas(moments, model, penalties=path)
+            target = self._linear_target(model)
+            states = target._refit_linear(moments, (model.alpha,) if path is None else path)
         else:
-            states = moments.fit(*path)
-        return states if penalties is not None else states[0]
+            states = moments.fit(self.alpha if alpha is None else alpha) if path is None else moments.fit(*path)
+        return states[0] if path is None else states
 
     def summary(self, equation=None):
-        """Describe a fitted equation; optional diagnostics use retained moments only.
+        """Describe a fitted equation and diagnostics from its released moments.
 
-        Request ``retain_moments`` for conditioning and ``response_gram`` on
-        the equation for residual cross-products and per-response R-squared.
+        For row and grouped fits, request ``retain_moments`` for conditioning.
+        Residual cross-products and per-response R-squared require a response
+        Gram, which mixed covariance fits already include.
         No-intercept R-squared uses uncentered response squares.
         """
         state = self.state_
@@ -2631,17 +2775,13 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
             return {"unavailable": "The equation solve was unavailable"}
         result = {"coefficients": state.named_coefficients, "rank": state.rank_}
         if isinstance(state.variance_components, MixedVarianceComponents):
-            return {**result, "variance_components": state.variance_components, "fixed_status": state.fixed_status}
+            result["variance_components"] = state.variance_components
         if state.temporal_slots is not None:
-            info = state.temporal_diagnostics
-            result.update(temporal_offsets=state.temporal_offsets, fixed_status=state.fixed_status)
-            if info is None:
-                return {**result, 'unavailable': 'The release lacks checked structural moments for diagnostics'}
-            condition, residual, ratios, centered = info
-            return {**result, 'condition_number': condition, 'residual_crossproducts': residual,
-                    'r_squared': None if ratios is None else dict(zip(state.response_names_, ratios, strict=True)),
-                    'r_squared_kind': 'centered' if centered else 'uncentered',
-                    'unavailable': None if residual is not None else 'No usable response Gram'}
+            result["temporal_offsets"] = state.temporal_offsets
+        if state._mixed_diagnostics is not None or state.temporal_slots is not None:
+            result["fixed_status"] = state.fixed_status
+            info = state._mixed_diagnostics if state._mixed_diagnostics is not None else state.temporal_diagnostics
+            return self._diagnostic_summary(state, result, info)
         moments = getattr(self, "moments_", None)
         if moments is None:
             return {**result, "unavailable": "Fit with retain_moments=True for moment diagnostics"}
@@ -2657,7 +2797,7 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         offset = _encode(_Code.NAT_LIST, state._offset_ref or ())
         panel = 0 if state._panel_effect is None else 1 + _PANEL_EFFECTS.index(state._panel_effect)
         try:
-            condition, residual, ratios, centered = _decode(_Value(
+            info = _decode(_Value(
                 _call("linear_fit_diagnostics", release._h, fitted._h, offset._h, panel)))
         except OpenDPException:
             return {**result, "unavailable": "The release lacks checked structural moments for diagnostics"}
@@ -2669,12 +2809,22 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
             result["gram_noise_ratio"] = ratio
             if ratio is not None and ratio > .1:
                 result["rank_warning"] = "The weakest within direction is noise dominated"
+        return self._diagnostic_summary(state, result, info)
+
+    @staticmethod
+    def _diagnostic_summary(state, result, info):
+        if info is None:
+            return {**result, "unavailable": "The release lacks checked structural moments for diagnostics"}
+        condition, residual, ratios, centered = info
+        if state.temporal_slots is not None and state._mixed_diagnostics is None:
+            reason = "No usable response Gram" if residual is None else None
+        else:
+            reason = ("The fitted equation did not retain a usable response Gram" if residual is None
+                      else "Invalid response scatter or residual variance" if
+                      ratios is None or any(x is None for x in ratios) else None)
         return {**result, "condition_number": condition, "residual_crossproducts": residual,
                 "r_squared": None if ratios is None else dict(zip(state.response_names_, ratios, strict=True)),
-                "r_squared_kind": "centered" if centered else "uncentered",
-                "unavailable": ("The fitted equation did not retain a usable response Gram" if residual is None
-                                else "Invalid response scatter or residual variance" if
-                                ratios is None or any(x is None for x in ratios) else None)}
+                "r_squared_kind": "centered" if centered else "uncentered", "unavailable": reason}
 
     def contrast(self, weights, *, equation=None, response=None, level=0.95):
         """Approximate prespecified OLS contrast for bounded, independent homoskedastic rows.
@@ -2871,12 +3021,14 @@ class LinearRegression(_LinearPrediction, _ArrayEstimator):
     def _center_response(self):
         return self.fit_intercept
 
-    def _fit_plan(self, domain, metric, *, packed=False):
+    def _fit_plan(self, domain, metric=None):
+        space = _space(domain, metric)
+        domain = space.domain
         if len(domain.fields) < 2 or any(w != 1 for w, _, _ in domain.fields[1:]):
             raise ValueError("LinearRegression requires one feature field and scalar response fields")
         model = LinearModel(terms=[[(0, j)] for j in range(domain.fields[0][0])],
                             responses=range(1, len(domain.fields)), intercept=self.fit_intercept)
-        return _compile_fit(domain, metric, models=[model], packed=packed)
+        return _compile_fit(space, None, models=[model])
 
     def predict(self, X):
         return self.state_.predict([row] for row in X)

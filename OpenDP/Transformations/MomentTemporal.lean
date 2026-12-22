@@ -230,15 +230,54 @@ theorem MomentWindow.align_valid (d : MomentCalendarDomain) (w : MomentWindow) (
         using hv
   · simpa only [MomentWindow.align,List.length_map] using w.targets_le d.slots rows xs hn
 
-def MomentPersonCalendar.windowMap {d : MomentGroupedDomain (List Nat)}
+/-- A complete window inherits grouping keys from its current observation.
+    Lagged observations contribute fields, not group memberships. -/
+def MomentWindow.alignGrouped {d : MomentFieldDomain} (w : MomentWindow) (slots : Nat)
+    (refs : Array (MomentWindowField d w)) (xs : List (Nat × (List Nat × Array FloatArray))) :
+    List (List Nat × Array FloatArray) :=
+  let m := momentSlotIndex xs
+  (w.targets slots m).map fun t =>
+    let key := ((momentSlotLookup m t).map Prod.fst).getD []
+    (key,refs.map fun r =>
+      momentField (((momentSlotLookup m (t-r.offset)).map Prod.snd).getD #[]) r.field)
+
+theorem MomentWindow.alignGrouped_erase {d : MomentFieldDomain} (w : MomentWindow) (slots : Nat)
+    (refs : Array (MomentWindowField d w)) (xs : List (Nat × (List Nat × Array FloatArray))) :
+    (w.alignGrouped slots refs xs).map (fun r => ([],r.2)) =
+      w.align slots refs (xs.map fun (t,r) => (t,r.2)) := by
+  simp [alignGrouped,align,List.map_map,targets_map,momentSlotLookup_map,Function.comp_def]
+
+/-- Pull back a grouped reduction on complete windows to whole-person
+    adjacency. Every derived row remains in its original protected unit. -/
+def MomentPersonCalendar.groupedWindowMap {d : MomentGroupedDomain (List Nat)}
     (p : MomentPersonCalendar d) (w : MomentWindow)
     (refs : Array (MomentWindowField p.domain.row w)) (fixed : Bool) :=
   let b := d.vector.elementDomain.maxRows
   makeMomentUnitMap d.vector.elementDomain
     (momentDatasetDomain (⟨w.fields refs,none⟩ : MomentKeyedRowDomain (List Nat))
       (w.cap p.slots b) false) d.maxRows fixed
-    (w.align p.slots refs ∘ p.project) (fun xs hx =>
-      MomentWindow.align_valid p.domain w b refs _ (p.valid xs hx)
-        (by simpa [MomentPersonCalendar.project,b] using hx.2))
+    (fun (xs : List (List Nat × Array FloatArray)) =>
+      w.alignGrouped p.slots refs (xs.map fun r => (r.1[p.time]?.getD p.slots,r)))
+    (fun xs hx => by
+      let keyed := xs.map fun r => (r.1[p.time]?.getD p.slots,r)
+      have hv := MomentWindow.align_valid p.domain w b refs (p.project xs) (p.valid xs hx)
+        (by simpa [MomentPersonCalendar.project,b] using hx.2)
+      have hp : keyed.map (fun (t,r) => (t,r.2)) = p.project xs := by
+        unfold keyed MomentPersonCalendar.project
+        rw [List.map_map]
+        rfl
+      have he := w.alignGrouped_erase p.slots refs keyed
+      have he' : (w.alignGrouped p.slots refs keyed).map (fun r => ([],r.2)) =
+          w.align p.slots refs (p.project xs) := he.trans (congrArg (w.align p.slots refs) hp)
+      change Domain.member (momentDatasetDomain (⟨w.fields refs,none⟩ : MomentKeyedRowDomain (List Nat))
+        (w.cap p.slots b) false) (w.align p.slots refs (p.project xs)) at hv
+      rw [← he'] at hv
+      change Domain.member (momentDatasetDomain (⟨w.fields refs,none⟩ : MomentKeyedRowDomain (List Nat))
+        (w.cap p.slots b) false) (w.alignGrouped p.slots refs keyed)
+      refine ⟨⟨trivial,?_⟩,?_⟩
+      · intro row hr
+        have hm := hv.1.2 _ (List.mem_map_of_mem hr)
+        exact ⟨hm.1,fun _ h => by cases h⟩
+      · simpa only [List.length_map] using hv.2)
 
 end OpenDP

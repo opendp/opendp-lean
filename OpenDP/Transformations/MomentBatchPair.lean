@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Transformations.MomentBatchReference
 public import OpenDP.Transformations.MomentLagPair
+public import OpenDP.Transformations.MomentDatasetProgram
 
 @[expose] public section
 
@@ -25,8 +26,7 @@ def MomentBatchRowMap.unitTransformation? {s dst} (raw : MomentGroupedDomain (Li
     (m : MomentBatchRowMap s raw.vector.elementDomain.vector.elementDomain.row dst) :
     Option {t : Transformation MomentBatchDomain SymmetricDistance
       (MomentGroupedDomain (List Nat)) SymmetricDistance //
-      t.inputDomain = .units raw s ∧ t.outputDomain.vector.elementDomain.vector.elementDomain.row = dst ∧
-      ∀ b, t.eval b = b.mapUnitRows (fun i =>
+      t.inputDomain = .units raw s ∧ ∀ b, t.eval b = b.mapUnitRows (fun i =>
         ((b.keyedAt i).1,m.row (b.designAt s i)))} := do
   let unit := raw.vector.elementDomain
   let src := unit.vector.elementDomain
@@ -53,36 +53,12 @@ def MomentBatchRowMap.unitTransformation? {s dst} (raw : MomentGroupedDomain (Li
         id trivial trivial (fun b hb => all.valid b.units (hd ▸ hb.2.2))
         (fun x y k hx hy hc => all.stable x.units y.units k
           (hd ▸ hx.2.2) (hd ▸ hy.2.2) (hd ▸ hc))
-    return ⟨t,rfl,rfl,fun b => by
+    return ⟨t,rfl,fun b => by
       change b.units.map (List.map leaf) = _
       rw [← b.mapUnitRows_eq]
       apply congrArg b.mapUnitRows
       funext i
       simp only [leaf,MomentBatch.designAt,b.keyAt_eq, MomentBatch.keyedAt]⟩
-  else none
-
-/-- Execute a mapped unit program through its indexed evaluator, transferring
-    the map and numerical certificate of the checked logical composition. -/
-def MomentBatchDomain.runUnitsAfter? (raw : MomentGroupedDomain (List Nat)) (s : MomentInputSchema)
-    (bridge : Transformation MomentBatchDomain SymmetricDistance
-      (MomentGroupedDomain (List Nat)) SymmetricDistance)
-    (input : bridge.inputDomain = .units raw s)
-    (t : Transformation (MomentGroupedDomain (List Nat)) SymmetricDistance
-      FloatArrayDomain (L2Distance Rat)) (run : MomentBatch → FloatArray)
-    (sound : ∀ b, b.schema = s → run b = t.eval (bridge.eval b)) :
-    Option (Transformation MomentBatchDomain SymmetricDistance FloatArrayDomain (L2Distance Rat)) := do
-  if h : bridge.outputDomain = t.inputDomain then
-    let chain := chainCompatible bridge t h (by cases bridge.outputMetric; cases t.inputMetric; rfl)
-    let schemaOf b (hb : Domain.member bridge.inputDomain b) : b.schema = s :=
-      (show Domain.member (.units raw s) b from input ▸ hb).1
-    return .ofPure chain.inputDomain chain.inputMetric chain.outputDomain chain.outputMetric
-      run chain.map chain.inputCompatible chain.outputCompatible
-      (fun b hb => by
-        rw [sound b (schemaOf b hb)]
-        exact chain.valid b hb)
-      (fun x y k hx hy hc => by
-        rw [sound x (schemaOf x hx),sound y (schemaOf y hy)]
-        exact chain.stable x y k hx hy hc)
   else none
 
 /-- The row-local fields consumed by packed protected-unit reductions. Keys
@@ -105,6 +81,32 @@ def MomentBatchRowMap.unitReader {s src dst} (m : MomentBatchRowMap s src dst)
 def MomentBatchUnitReader.units {d} (r : MomentBatchUnitReader d) (b : MomentBatch) :=
   b.mapUnitRows fun i => ((b.keyedAt i).1,r.fields i)
 
+/-- Execute a checked unit program through its indexed reader. The row map
+    and program are composed only for their validity and stability certificates. -/
+def MomentBatchRowMap.runUnitProgram? {s dst} {target : MomentGroupedDomain (List Nat)}
+    (raw : MomentGroupedDomain (List Nat))
+    (m : MomentBatchRowMap s raw.vector.elementDomain.vector.elementDomain.row dst)
+    (program : MomentDatasetProgram target)
+    (run : MomentBatch → MomentBatchUnitReader dst → FloatArray)
+    (sound : ∀ b reader, run b reader = ⟨(program.compute (reader.units b)).val⟩) :
+    Option (Transformation MomentBatchDomain SymmetricDistance FloatArrayDomain (L2Distance Rat)) := do
+  let bridge ← m.unitTransformation? raw
+  let t ← program.toTransformationWithEval?
+  if h : bridge.val.outputDomain = t.val.inputDomain then
+    let checked := chainCompatible bridge.val t.val h
+      (by cases bridge.val.outputMetric; cases t.val.inputMetric; rfl)
+    let eval b := if hs : b.schema = s then run b (m.unitReader b hs) else ⟨#[]⟩
+    have agrees b (hb : Domain.member bridge.val.inputDomain b) : eval b = t.val.eval (bridge.val.eval b) := by
+      have hs : b.schema = s := (show Domain.member (.units raw s) b from bridge.property.1 ▸ hb).1
+      dsimp only [eval]
+      rw [dite_eq_left hs,sound,t.property,bridge.property.2]
+      rfl
+    return .ofPure checked.inputDomain checked.inputMetric checked.outputDomain checked.outputMetric
+      eval checked.map checked.inputCompatible checked.outputCompatible
+      (fun b hb => by rw [agrees b hb]; exact checked.valid b hb)
+      (fun x y k hx hy hc => by rw [agrees x hx,agrees y hy]; exact checked.stable x y k hx hy hc)
+  else none
+
 @[simp] theorem MomentBatch.unitReader_units (b : MomentBatch) (d) : (b.unitReader d).units b = b.units := by
   rw [MomentBatchUnitReader.units]
   exact b.mapUnitRows_eq id |>.trans (by simp)
@@ -124,12 +126,6 @@ theorem MomentBatchUnitReader.observe_eq {d} (r : MomentBatchUnitReader d) (b : 
   by_cases hj : j < features.size
   · simp only [dite_eq_left hj,r.sound]
   · simp [hj]
-
-theorem MomentBatchRowMap.cast_row {s src dst dst'} (m : MomentBatchRowMap s src dst)
-    (h : dst = dst') (x : List Nat × Array FloatArray) :
-    (h ▸ m : MomentBatchRowMap s src dst').row x = m.row x := by
-  cases h
-  rfl
 
 /-- Read the original equality keys and the indexed fields in protected-row order. -/
 def MomentBatchUnitReader.pairRows {d} (r : MomentBatchUnitReader d) (b : MomentBatch)

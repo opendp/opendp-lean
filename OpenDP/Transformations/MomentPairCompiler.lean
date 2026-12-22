@@ -499,6 +499,19 @@ def momentPairT (a : MomentPairComponent) (l r : List Nat) : MomentCovarianceReq
   | .equality g => .equality (a.kernel.map fun (q,u,v) => ⟨g,.all,u++l,v++r,q⟩)
   | .lagOne => .lag (a.kernel.flatMap fun (q,u,v) => momentLagSymmetricTerm none .none q (u++l) (v++r))
 
+/-- For the symmetric kernels used by mixed T, both endpoint orders
+    represent the same statistic. Keep the orientation the equality basis
+    search would have considered first in the full square layout. Lag T
+    already emits both forward contractions in one request. -/
+def momentPairSymmetricT (a : MomentPairComponent) (l r : List Nat) : MomentCovarianceRequest :=
+  let forward := momentPairT a l r
+  let reverse := momentPairT a r l
+  match forward,reverse with
+  | .equality x,.equality y =>
+    let key := momentPairRequestOrderKey ∘ List.map MomentPairTerm.rowRepresentative
+    if (compare (key x) (key y)).isLE then forward else reverse
+  | _,_ => forward
+
 def momentPairD (a b : MomentPairComponent) : MomentCovarianceRequest :=
   let kernel := a.kernel.flatMap fun (q,u,v) => b.kernel.map fun (s,x,y) => (q*s,u++y,v++x)
   let lag (g : MomentPairGroup) (normalized : Bool) : MomentCovarianceRequest :=

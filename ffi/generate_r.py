@@ -1,5 +1,5 @@
 """Generate the R .Call dispatcher from the public C ABI."""
-def generate_r(out, signatures, handles, errors, metrics, carrier_tags, partition_tags):
+def generate_r(out, signatures, handles, optional_handles, errors, metrics, carrier_tags, partition_tags):
     prefixes = dict(zip("TMVSD", ("dyn", "measure", "value", "space", "domain")))
     lines = []
     for kind, prefix in prefixes.items():
@@ -31,6 +31,9 @@ def generate_r(out, signatures, handles, errors, metrics, carrier_tags, partitio
             expr = f"VECTOR_ELT(args, {i})"
             if t in handles:
                 lines.append(f'        const {handles[t]} *{a} = handle({expr}, "{t}");')
+            elif t in optional_handles:
+                kind = optional_handles[t]
+                lines.append(f'        const {handles[kind]} *{a} = {expr} == R_NilValue ? NULL : handle({expr}, "{kind}");')
             elif t.startswith("callback") or t == "host_ref":
                 factory = "host_owner" if t == "host_ref" else "callback_owner"
                 lines.append(f"        SEXP owner_{a} = PROTECT({factory}({expr}));")

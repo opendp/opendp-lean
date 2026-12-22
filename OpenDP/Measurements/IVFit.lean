@@ -17,7 +17,7 @@ def validIVDesigns (reduced structural : LinearFitDesign) : Bool := Id.run do
   let roles := reduced.responses ++ instruments.flatten
   return !endogenous.isEmpty && structural.responses == [response] &&
     structural.terms == controls ++ endogenous.map (fun ref => [ref]) &&
-    reduced.weight.isNone && structural.weight.isNone &&
+    reduced.eligible .instrumental && structural.eligible .instrumental &&
     reduced.intercept == structural.intercept && reduced.terms.take controls.length == controls &&
     endogenous.length ≤ instruments.length && instruments.all (fun term => term.length == 1) &&
     roles.eraseDups == roles && controls.flatten.all (fun ref => !roles.contains ref)

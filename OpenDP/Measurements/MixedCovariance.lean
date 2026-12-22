@@ -32,6 +32,39 @@ structure MixedCovarianceResult where
   noiseRatio : Option Float := none
   deriving Inhabited
 
+/-- Mass and nonempty-person count must give two independent columns in
+    the random-intercept covariance system. Counts are released statistics. -/
+structure PersonInterceptCounts where
+  mass : Rat
+  people : Rat
+  valid : 0 < people ∧ people < mass
+
+def PersonInterceptCounts.bind? (mass people : Rat) : Option PersonInterceptCounts :=
+  if h : 0 < people ∧ people < mass then some ⟨mass,people,h⟩ else none
+
+structure PersonInterceptSolution where
+  person : Rat
+  residual : Rat
+
+def PersonInterceptSolution.boundary (x : PersonInterceptSolution) : Bool :=
+  x.person == 0 || x.residual == 0
+
+def PersonInterceptSolution.round? (x : PersonInterceptSolution) : Option (Float × Float) := do
+  return (← fitRound? x.person,← fitRound? x.residual)
+
+/-- Exact two-column nonnegative least squares. Keep the ordering of the
+    two rays and the origin to preserve the tie rule on the boundary. -/
+def PersonInterceptCounts.solve (c : PersonInterceptCounts) (rp ri : Rat) : PersonInterceptSolution := Id.run do
+  let n := c.mass
+  let g := c.people
+  let raw := ((n*rp-g*ri)/(n*(n-g)), (ri-rp)/(n-g))
+  if 0 ≤ raw.1 && 0 ≤ raw.2 then return ⟨raw.1,raw.2⟩
+  let first := (max 0 ((rp+ri)/(2*n)),0)
+  let second := (0,max 0 ((g*rp+n*ri)/(g^2+n^2)))
+  let loss (v : Rat × Rat) := (n*v.1 + g*v.2 - rp)^2 + (n*v.1 + n*v.2 - ri)^2
+  let (v,e) := [first,second].foldl (fun best v => if loss v < loss best then v else best) (0,0)
+  return ⟨v,e⟩
+
 def mixedDot (a b : Array Float) : Float :=
   (a.zipWith (· * ·) b).foldl (· + ·) 0
 

@@ -31,9 +31,50 @@ def FitPlanLayout.moments (l : FitPlanLayout) : FitLayout :=
   | .linear source,some c => .linear (source.mapped c)
   | source,_ => source
 
+/-- The clipped coordinates depend on ordered terms, not on a response,
+    a weight, or which summary blocks a consumer reads. -/
+structure FitRowClip where
+  terms : List LinearTerm
+  config : DesignClip
+  deriving DecidableEq
+
+/-- A row map and its bounded input, independently of any estimator. -/
+structure FitRowMap where
+  inputDomain : MomentDatasetDomain MomentFieldDomain
+  clip : Option FitRowClip := none
+  factor : Option FitFactorSet := none
+  deriving DecidableEq
+
+def FitRowMap.mapped (m : FitRowMap) : Bool := m.clip.isSome || m.factor.isSome
+
+def FitRowMap.factorDomain (m : FitRowMap) : MomentDatasetDomain MomentFieldDomain :=
+  m.factor.elim m.inputDomain (·.domain m.inputDomain)
+
+def FitRowMap.outputDomain (m : FitRowMap) : MomentDatasetDomain MomentFieldDomain :=
+  let d := m.factorDomain
+  m.clip.elim d fun c =>
+    momentDatasetDomain ⟨d.vector.elementDomain.fields.push (c.config.field c.terms.length)⟩
+      d.maxRows d.vector.size.isSome
+
+def FitRowMap.allows (m : FitRowMap) (ref : LinearFieldRef) : Bool :=
+  m.factor.all (fun fs => fs.factors.all (fun f => ref.1 != f.column))
+
+def FitRowMap.valid (m : FitRowMap) : Bool :=
+  let d := m.inputDomain
+  (d.vector.size.isNone || d.vector.size == some d.maxRows) &&
+    m.factor.all (·.validSlot d.vector.elementDomain) &&
+    m.clip.all (fun c => c.config.validWidth c.terms.length && c.terms.all (!·.isEmpty) &&
+      c.terms.flatten.all (fun ref => m.allows ref && (ref.index? m.factorDomain.vector.elementDomain).isSome))
+
+def FitPlanLayout.rowMap (l : FitPlanLayout) : FitRowMap :=
+  ⟨l.inputDomain,l.clip.map (fun c => ⟨l.source.summaryLayout.features,c⟩),l.factor⟩
+
 def FitPlanLayout.requests (l : FitPlanLayout) : List RowMomentRequest :=
   match l.source,l.factor,l.clip with
-  | .linear source,some ⟨[_]⟩,none => factorFitRequests source l.inputDomain.vector.elementDomain.fields.size
+  | .linear source,some fs,none =>
+    let start := l.inputDomain.vector.elementDomain.fields.size
+    if fs.factors.length == 1 then factorFitRequests source start else
+    (fs.fitRequests? source.fields start source.summaryLayout.monomials).getD l.moments.requests
   | _,_,_ => l.moments.requests
 
 /-- Physical binding still requires the certified map for the source design. -/
@@ -72,19 +113,20 @@ def FitPlanLayout.sameLinearAxes (a b : FitPlanLayout) : Bool :=
 
 /-- Translate locally appended indicator fields into the release's factor basis.
     The original schema and each public vocabulary are checked before reading. -/
-def FitPlanLayout.translateSummary? (source target : FitPlanLayout) : Option FitSummaryLayout := do
-  if source.inputDomain != target.inputDomain || source.clip != target.clip then none else
+def FitRowMap.translateSummary? (source : FitRowMap) (target : FitPlanLayout) : Option FitSummaryLayout := do
+  let localMap := target.rowMap
+  if source.inputDomain != localMap.inputDomain || source.clip != localMap.clip then none else
   if source.clip.isSome then
-    if source.compatibleRows target then some target.moments.summaryLayout else none
+    if source.factor == localMap.factor then some target.moments.summaryLayout else none
   else
-    match source.source,target.source with
-    | .linear _,.linear _ =>
+    match target.source with
+    | .linear _ =>
       let n := source.inputDomain.vector.elementDomain.fields.size
       let sf := source.factor.elim [] (·.factors)
       let tf := target.factor.elim [] (·.factors)
       let translate (ref : LinearFieldRef) : Option LinearFieldRef := do
         if ref.1 < n then
-          if sf.any (fun f => f.column == ref.1) then none else some ref
+          if source.allows ref then some ref else none
         else
           let f ← tf[ref.1 - n]?
           let found := (sf.zipIdx).filter (fun (g,_) => f == g)
@@ -95,7 +137,13 @@ def FitPlanLayout.translateSummary? (source target : FitPlanLayout) : Option Fit
         features := ← s.features.mapM (fun term => (term.mapM translate).map normalizeLinearTerm)
         responses := ← s.responses.mapM translate
         weight := ← s.weight.mapM translate }
-    | _,_ => if !source.mapped && !target.mapped then some target.moments.summaryLayout else none
+    | .vector _ => if !source.mapped && !target.mapped then some target.moments.summaryLayout else none
+
+def FitPlanLayout.translateSummary? (source target : FitPlanLayout) : Option FitSummaryLayout :=
+  if let (.linear _,.linear _) := (source.source,target.source) then source.rowMap.translateSummary? target
+  else if source.inputDomain == target.inputDomain && !source.mapped && !target.mapped then
+    some target.moments.summaryLayout
+  else none
 
 structure FitPlanSelection (source target : FitPlanLayout) where
   translated : FitSummaryLayout
@@ -115,24 +163,29 @@ def FitPlanLayout.bindSelection (source : FitPlanLayout) :
 def FitPlanLayout.selection? (source target : FitPlanLayout) : Option (FitPlanSelection source target) :=
   source.bindSelection target
 
-/-- The outer option checks coverage without looking at a draw. The bound
-    read checks numerical availability only when supplied with release slots. -/
+/-- Select checked release slots without looking at a draw. Projection reads
+    the slots in order; fitting also decodes them as the target summary. -/
 structure FitSummaryReader where
   width : Nat
-  bind : FitPlanLayout → Option (Array (Option Rat) → Option FitSummary)
+  select : FitPlanLayout → Option (List (Fin width))
+
+/-- A consumer selects all its slots from a single compatible block. A
+    projected reader therefore cannot recover a sibling's hidden slots. -/
+def FitSummaryReader.append (a b : FitSummaryReader) : FitSummaryReader :=
+  ⟨a.width + b.width, fun target =>
+    ((a.select target).map (List.map (Fin.castAdd b.width))) <|>
+      ((b.select target).map (List.map (Fin.natAdd a.width)))⟩
 
 def FitSummaryReader.selector? (source : FitSummaryReader) (data : Array (Option Rat)) :
     Option (FitPlanLayout → Option FitSummary) :=
-  if data.size != source.width then none else
-    some fun target => (source.bind target).bind (· data)
+  if h : data.size = source.width then some fun target => do
+    let indices ← source.select target
+    target.moments.summaryLayout.decodeBlocks? (← (fitReadSlots indices data h).mapM id)
+  else none
 
 def FitPlanLayout.summaryReader (source : FitPlanLayout) : FitSummaryReader :=
   let bind := source.bindSelection
-  ⟨source.moments.summaryLayout.width, fun target => do
-    let selected ← bind target
-    return fun data => do
-      let xs ← selected.selection.read? data
-      target.moments.summaryLayout.decodeBlocks? (← xs.mapM id)⟩
+  ⟨source.moments.summaryLayout.width, fun target => (bind target).map (·.selection.indices)⟩
 
 inductive LinearEstimator where
   | leastSquares (penalty : Rat)
@@ -161,13 +214,35 @@ def LinearFitConsumer.auxiliary (c : LinearFitConsumer) : List FitPlanLayout :=
   | .iv structural => if structural.design.responseGram then [c.outputTag] else []
   | _ => []
 
+def LinearFitConsumer.firstStage? (c : LinearFitConsumer) : Option LinearFitConsumer :=
+  match c.estimator with
+  | .iv _ =>
+    let layout := { c.layout with design := { c.layout.design with responses := c.layout.design.responses.dropLast } }
+    some { c with layout, estimator := .leastSquares 0 }
+  | _ => none
+
+def LinearFitConsumer.diagnosticSummary? (c : LinearFitConsumer) (select : FitPlanLayout → Option FitSummary) :
+    Option FitSummary :=
+  match c.estimator with
+  | .iv _ => select c.outputTag
+  | _ => if c.offset then (select c.tag).bind FitSummary.subtractOffset? else select c.tag
+
 structure FitConsumers where
   vector : Option (MomentFitLayout × List MomentFitModel)
   linear : List LinearFitConsumer
   allowUnavailable : Bool
 
+/-- Replace the scalar penalty on each equation without changing its read.
+    IV and quadratic equations admit only the zero override. -/
+def FitConsumers.withPenalty? (c : FitConsumers) (penalty : Rat) : Option FitConsumers := do
+  let linear ← c.linear.mapM fun request =>
+    match request.estimator with
+    | .leastSquares _ => some { request with estimator := .leastSquares penalty }
+    | _ => if penalty == 0 then some request else none
+  return { c with linear }
+
 def FitConsumers.coveredByReader (c : FitConsumers) (source : FitSummaryReader) : Bool :=
-  let covers := fun target => (source.bind target).isSome
+  let covers := fun target => (source.select target).isSome
   c.vector.all (fun (l,_) => covers ⟨.vector l,none,none⟩) &&
     c.linear.all (fun request => covers request.tag && request.auxiliary.all covers)
 

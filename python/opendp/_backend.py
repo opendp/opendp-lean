@@ -2138,6 +2138,11 @@ def _encode_sparse_moment_row(row):
     return _moment_tuple((_encode(_Code.NAT, len(entries)), *entries))
 
 
+def _moment_view_proposal(*args):
+    header, payload = _encode(_Code.NAT_LIST, [1]), _moment_tuple(args)
+    return _Value(_call("value_pair", header._h, payload._h))
+
+
 def _compile_sparse_row_moment_views(input_domain, input_metric=None, *, physical, consumers):
     """Check a caller-proposed sparse quotient of a row workload.
 
@@ -2158,8 +2163,8 @@ def _compile_sparse_row_moment_views(input_domain, input_metric=None, *, physica
     packed = _pack_moment_requests(map(_moment_request_args, physical))
     original = _pack_moment_requests(logical, prune_channels=False)
     proposed = _moment_tuple(proposals)
-    transform = _construct(Transformation, "make_sparse_row_moment_views", space, None,
-                           packed._h, original._h, proposed._h)
+    envelope = _moment_view_proposal(packed, original, proposed)
+    transform = _construct(Transformation, "compile_row_moment_views", space, None, envelope._h)
     checked = iter(_decode(_Value(_call("moment_views", transform._h))))
     size = transform.output_domain.size
 
@@ -2221,7 +2226,8 @@ def _compile_checked_calendar_views(space, consumers):
                     for fields, modes in sorted(centered.items()) if modes)
     requests = _pack_moment_requests(map(_moment_request_args, physical))
     original = _pack_moment_requests(logical)
-    tx = _construct(Transformation, "make_calendar_moment_views", space, None, requests._h, original._h)
+    envelope = _moment_view_proposal(requests, original)
+    tx = _construct(Transformation, "make_moments", space, None, envelope._h)
     groups = _decode(_Value(_call("moment_views", tx._h)))
     size = tx.output_domain.size
     return tx, {name: _SparseMomentView(tuple(tuple((j, -q if neg else q) for j, (neg, q) in row)
@@ -2480,8 +2486,7 @@ def make_calendar_pack(input_domain, input_metric=None, *, occupancy=False):
     """
     if type(occupancy) is not bool:
         raise TypeError("occupancy must be Boolean")
-    name = "make_calendar_pack_occupied" if occupancy else "make_calendar_pack"
-    return _construct(Transformation, name, input_domain, input_metric)
+    return _construct(Transformation, "make_calendar_pack", input_domain, input_metric, int(occupancy))
 
 
 def then_calendar_pack(*, occupancy=False):

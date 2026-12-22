@@ -81,6 +81,17 @@ def lowerTransformation (i o : SpaceKey) (t : i.PureTrans o) (premise : Prop := 
       cases ha; cases hb; cases hs
       exact t.stable x y d hx hy hc⟩)
 
+-- Execution plans are distinct from decoder metadata. Each constructor
+-- records the logical evaluator that it is allowed to replace.
+inductive RowExecution : (i o : SpaceKey) → i.PureTrans o → Type where
+  | design {s source target} (m : MomentBatchRowMap s source target) (n : Nat) (fixed : Bool) :
+    RowExecution ⟨.momentBatch,.symmetric⟩ ⟨.momentRows,.symmetric⟩ (m.toTransformation n fixed)
+  | reduce (d : MomentFieldDomain) (blocks : List (CertifiedMomentBlock d))
+      (t : SpaceKey.PureTrans ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩)
+      (sound : ∀ xs, t.eval xs = ⟨(blocks.flatMap fun b => b.program.run
+        (momentFieldCoordinate d) xs).toArray⟩) :
+    RowExecution ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
+
 /-- The claim and its proof are erased. Keeping them at the private packing
     boundary makes a new source of certification a proof obligation. -/
 structure Packed where
@@ -91,6 +102,8 @@ structure Packed where
   momentViews : Option Value
   rowMomentTerms : Option ((d : MomentFieldDomain) ×
     Array (MomentCoordinate (MomentFieldIndex d)) × Std.HashMap (List Nat) (List (Nat × Rat)))
+  rowExecution : Option ((t : input.PureTrans output) ×
+    {_plan : RowExecution input output t // value = lowerTransformation input output t})
   certified : Prop
   sound : certified → input.Builtin ∧ output.Builtin ∧
     ∃ (t : input.PureTrans output) (premise : Prop), value = lowerTransformation input output t premise

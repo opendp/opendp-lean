@@ -108,19 +108,158 @@ def momentUnavailableSlot : Float := Float.ofBits 0x7ff8000000000000
 
 def momentSlotValid (x : Float) : Bool := x.isFinite || x.isNaN
 
+/-- Apply the same rounding boundary whether the slots are serialized or
+    immediately read by a consumer. Keep failure local to the decoded row. -/
+def momentMapRoundedSlots (exact : Array Rat) (rows : List (List (Nat × Rat)))
+    (read : Option Float → α) : Array α :=
+  rows.toArray.map fun row => read (momentRoundSparse? exact row)
+
 /-- Decode a finite physical draw into logical slots. The quiet NaN is an
     unavailability marker in the retained summary, never a numeric estimate.
     A finite selected subset can still be read at the same rounding boundary. -/
 def momentDecodeSparseSlots? (release : FloatArray) (rows : List (List (Nat × Rat))) :
     Option FloatArray := do
   let exact ← release.data.mapM decodeFloat
-  return ⟨(rows.map fun row => (momentRoundSparse? exact row).getD momentUnavailableSlot).toArray⟩
+  return ⟨momentMapRoundedSlots exact rows (·.getD momentUnavailableSlot)⟩
 
-/-- Shared native decoder for a checked block of rational view rows. -/
+/-- Strict read of a checked block of rational view rows. -/
+def momentRoundSparseRows? (exact : Array Rat) (rows : List (List (Nat × Rat))) : Option FloatArray := do
+  return ⟨(← rows.mapM (momentRoundSparse? exact)).toArray⟩
+
 def momentDecodeSparseRows? (release : FloatArray) (rows : List (List (Nat × Rat))) :
     Option FloatArray := do
-  let exact ← release.data.mapM decodeFloat
-  let rounded ← rows.mapM (momentRoundSparse? exact)
-  return ⟨rounded.toArray⟩
+  momentRoundSparseRows? (← release.data.mapM decodeFloat) rows
+
+/-- The physical Gaussian carrier and the ordered logical decoder are
+    independent of the estimator. Logical slots may alias physical ones. -/
+structure MomentReleaseLayout where
+  physicalWidth : Nat
+  rows : Array (List (Nat × Rat))
+  deriving BEq
+
+def MomentReleaseLayout.physical? (l : MomentReleaseLayout) (draw : FloatArray) : Option (Array Rat) :=
+  if draw.size != l.physicalWidth then none else draw.data.mapM decodeFloat
+
+/-- Target indices are relative to the visible view, never the root.
+    An absent root map denotes the full root (identity). -/
+structure MomentReleaseSelection where
+  visibleToRoot : Option (Array Nat)
+  targetToVisible : List Nat
+
+def MomentReleaseSelection.read? (s : MomentReleaseSelection) (root : Nat → Option α) : Option (List α) :=
+  s.targetToVisible.mapM fun i => do
+    let j ← s.visibleToRoot.elim (some i) (fun view => view[i]?)
+    root j
+
+def MomentReleaseSelection.readArray? (s : MomentReleaseSelection) (root : Array α)
+    (limit : Option Nat := none) : Option (Array α) :=
+  (s.read? (fun i => if limit.all (i < ·) then root[i]? else none)).map List.toArray
+
+/-- Compose checked schema lookups through the visible schema. With no
+    explicit view, the target is selected directly from the source. -/
+def MomentReleaseSelection.bindView? (source : σ) (visible : Option σ) (target : σ)
+    (select : σ → σ → Option (List Nat)) : Option MomentReleaseSelection := do
+  let targetToVisible ← select (visible.getD source) target
+  let visibleToRoot ← visible.mapM (fun view => (select source view).map List.toArray)
+  return ⟨visibleToRoot,targetToVisible⟩
+
+def MomentReleaseLayout.select? (l : MomentReleaseLayout) (s : MomentReleaseSelection)
+    (limit : Option Nat := none) : Option MomentReleaseLayout := do
+  let rows ← s.readArray? l.rows limit
+  return { l with rows }
+
+def MomentReleaseLayout.rounded? (l : MomentReleaseLayout) (draw : FloatArray) : Option FloatArray := do
+  let exact ← l.physical? draw
+  return ⟨l.rows.map fun row => (momentRoundSparse? exact row).getD momentUnavailableSlot⟩
+
+private theorem getElem?_of_mapM {read : Nat → Option α} {indices : List Nat} {slots : List α}
+    (h : indices.mapM read = some slots) (i : Nat) : slots[i]? = indices[i]?.bind read := by
+  induction indices generalizing slots i with
+  | nil => simp at h; subst slots; rfl
+  | cons j js ih =>
+    cases hj : read j <;> cases hs : js.mapM read <;> simp [List.mapM_cons,hj,hs] at h
+    subst slots
+    cases i with
+    | zero => simp [hj]
+    | succ i => simpa using ih hs i
+
+/-- Selecting from the materialized view agrees with following its root map,
+    including failed reads and the original root limit. -/
+theorem MomentReleaseLayout.select_nested (root view : MomentReleaseLayout)
+    (visible target : List Nat) (limit : Option Nat)
+    (h : root.select? ⟨none,visible⟩ limit = some view) :
+    view.select? ⟨none,target⟩ = root.select? ⟨some visible.toArray,target⟩ limit := by
+  let read := fun i => if limit.all (i < ·) then root.rows[i]? else none
+  cases hs : visible.mapM read with
+  | none => simp [select?,MomentReleaseSelection.readArray?,MomentReleaseSelection.read?,read,hs] at h
+  | some slots =>
+    simp [select?,MomentReleaseSelection.readArray?,MomentReleaseSelection.read?,read,hs] at h
+    subst view
+    have lookup (i : Nat) : slots.toArray[i]? = visible.toArray[i]?.bind read := by
+      simpa using getElem?_of_mapM hs i
+    simp [select?,MomentReleaseSelection.readArray?,MomentReleaseSelection.read?,lookup,read]
+
+private theorem mapM_option_map (indices : List Nat) (read : Nat → Option α) (f : α → β) :
+    indices.mapM (fun i => (read i).map f) = (indices.mapM read).map (List.map f) := by
+  induction indices with
+  | nil => rfl
+  | cons i rest ih =>
+    simp only [List.mapM_cons,ih]
+    cases read i <;> cases rest.mapM read <;> rfl
+
+theorem MomentReleaseSelection.readArray_map (s : MomentReleaseSelection) (root : Array α)
+    (limit : Option Nat) (f : α → β) :
+    s.readArray? (root.map f) limit = (s.readArray? root limit).map (·.map f) := by
+  let read (i : Nat) := (s.visibleToRoot.elim (some i) (fun view => view[i]?)).bind
+    (fun j => if limit.all (j < ·) then root[j]? else none)
+  have lookup (i : Nat) : (s.visibleToRoot.elim (some i) (fun view => view[i]?)).bind
+      (fun j => if limit.all (j < ·) then (root.map f)[j]? else none) = (read i).map f := by
+    unfold read
+    cases s.visibleToRoot.elim (some i) (fun view => view[i]?) with
+    | none => rfl
+    | some j => by_cases h : limit.all (j < ·) <;> simp [h]
+  simp only [readArray?,read?,show (fun i => do
+    let j ← s.visibleToRoot.elim (some i) (fun view => view[i]?)
+    if limit.all (j < ·) then (root.map f)[j]? else none) = fun i => (read i).map f from funext lookup]
+  change Option.map List.toArray (s.targetToVisible.mapM (fun i => (read i).map f)) =
+    ((s.targetToVisible.mapM read).map List.toArray).map (·.map f)
+  simp only [mapM_option_map,Option.map_map,Function.comp_def,List.map_toArray]
+
+/-- Selecting a rounded cache gives the same floats as selecting the decoder
+    first, including the very same quiet NaN for each unavailable slot. -/
+theorem MomentReleaseLayout.select_rounded (root : MomentReleaseLayout) (s : MomentReleaseSelection)
+    (limit : Option Nat) (draw : FloatArray) :
+    (do
+      let cache ← root.rounded? draw
+      return FloatArray.mk (← s.readArray? cache.data limit)) =
+    (do
+      let view ← root.select? s limit
+      view.rounded? draw) := by
+  have physical (rows) : ({root with rows}).physical? draw = root.physical? draw := rfl
+  cases hp : root.physical? draw <;> cases hs : s.readArray? root.rows limit <;>
+    simp [rounded?,select?,physical,hp,hs,MomentReleaseSelection.readArray_map]
+
+/-- Rounded caches and physical decoders share slot selection. The kind keeps
+    each consumer's numerical boundary explicit. -/
+inductive MomentReleaseKind where
+  | rounded
+  | physical
+
+def MomentReleaseKind.Backing : MomentReleaseKind → Type
+  | .rounded => FloatArray
+  | .physical => MomentReleaseLayout
+
+structure BoundMomentRelease (Schema : Type) (kind : MomentReleaseKind) where
+  schema : Schema
+  backing : kind.Backing
+
+def BoundMomentRelease.select? {kind : MomentReleaseKind} (source : BoundMomentRelease σ kind)
+    (target : τ) (selection : MomentReleaseSelection) (limit : Option Nat := none) :
+    Option (BoundMomentRelease τ kind) :=
+  match kind,source with
+  | .rounded,⟨_,slots⟩ => do
+    return ⟨target,⟨← selection.readArray? slots.data limit⟩⟩
+  | .physical,⟨_,layout⟩ => do
+    return ⟨target, ← layout.select? selection limit⟩
 
 end OpenDP
