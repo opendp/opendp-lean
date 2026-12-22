@@ -17,7 +17,7 @@ from opendp._backend import (
     Space, Transformation, _Code, _Value, _call, _decode, _encode, _moment_batch_value,
     _pack_moment_words, _result, _space,
 )
-from opendp.fitting import _linear_terms_value, _mixed_fit_plan
+from opendp.fitting import _fit_space, _linear_terms_value, _mixed_fit_plan
 
 
 def profile_stages(pack, into_lean, member, checked_reduce, fit, constructor, expected_draw, heap=None):
@@ -121,7 +121,7 @@ def run(mode, timed, ordinary, people, repetitions, profile=False, dense_timed=F
     metric = dp.symmetric_distance()
     if ordinary:
         domain = dp.moments_domain({"x": 1., "y": 3.}, max_rows=people*rows, fixed=False)
-        plan = dp.LinearModel("y ~ x", response_gram=True)._fit_plan(domain, metric, packed=False)
+        plan = dp.LinearModel("y ~ x", response_gram=True)._fit_plan(_fit_space(domain, metric))
         space = _space(domain, metric)
         transform = plan.transformation
         if mode == "packed":
@@ -142,7 +142,7 @@ def run(mode, timed, ordinary, people, repetitions, profile=False, dense_timed=F
         )
         roles = (1, 0) if timed else (0,)
         if mode == "legacy":
-            plan = model._fit_plan(domain, metric, packed=False)
+            plan = model._fit_plan(_fit_space(domain, metric))
         else:
             plan = _mixed_fit_plan(model, domain, metric, model._random_blocks(), batch_roles=roles)
         transform = plan.transformation

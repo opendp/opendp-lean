@@ -4,6 +4,8 @@ Run `PYTHONPATH=python OPENDP_LEAN_LIBRARY=build/libopendp.dylib python experime
 
 We use the native person-level privacy check to calibrate each workload, then add seeded ideal Gaussian noise to its physical values. The **split** strategy spends half the same total ρ on the composed fit and half on a separate pooled fit used for prediction. The intercept-only baseline omits the other covariance components, so its intercept and residual comparisons at those same generating parameters are descriptive under misspecification. The no-noise oracle uses the true fixed effects, while the no-noise plug-in uses released-statistic OLS without added noise. The plug-in minus oracle difference isolates the effect of using fitted coefficients on the same samples and constraints. Independent SciPy SLSQP, using a two-dimensional PSD inequality instead of the native cone projection, agreed with the native plug-in objective in all 48 no-noise trials.
 
+The tables below are historical: the intercept-only baseline used the former rounded reader, which did not screen for noise dominance. The current script uses the mixed reader for that baseline too. These tables are not measurements of its current availability or utility.
+
 ## Availability and calibration
 
 | Scenario | Physical width (composed / intercept / pooled) | Scales at ρ=1 (composed / intercept / split composed / split pooled) | Covariance available at ρ=1 (composed / intercept / split) | Covariance available at ρ=10⁸ | Boundary at ρ=10⁸ |

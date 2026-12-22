@@ -116,10 +116,10 @@ def run(n, imbalance, crossing, slope_range, h, rho, trials, seed):
     rng = np.random.default_rng(seed)
     lag = h != 0
     mixed = plan(n,"y ~ x+t+(1+t | id)+(1 | site)",lag)
-    legacy = plan(n,"y ~ x+t+(1 | id)")
+    intercept = plan(n,"y ~ x+t+(1 | id)")
     pooled = plan(n,"y ~ x+t")
     scale_m, scale_l, split_m, split_p = (scale(p,r) for p,r in
-                                        [(mixed,rho),(legacy,rho),(mixed,rho/2),(pooled,rho/2)])
+                                        [(mixed,rho),(intercept,rho),(mixed,rho/2),(pooled,rho/2)])
     records = defaultdict(list)
     flags = defaultdict(Counter)
     truth = {"person":.25, "cross":.08, "slope":.16, "site":.09, "residual":.5, "lag":h}
@@ -127,7 +127,7 @@ def run(n, imbalance, crossing, slope_range, h, rho, trials, seed):
         people = generate(rng,n,imbalance,crossing,slope_range,h)
         mixed_raw = mixed.transformation([[([slot,key] if lag else [key],row) for slot,key,row in u] for u in people])
         base = [[([],row) for _,_,row in u] for u in people]
-        legacy_raw, pooled_raw = legacy.transformation(base), pooled.transformation(base)
+        intercept_raw, pooled_raw = intercept.transformation(base), pooled.transformation(base)
         independent = fit(pooled,pooled_raw,split_p,rng)
         no_noise = fit(mixed,mixed_raw,0,rng)
         t, d = component_system(mixed,mixed_raw)
@@ -151,7 +151,7 @@ def run(n, imbalance, crossing, slope_range, h, rho, trials, seed):
                     records["plugin_delta",k].append(val-expected)
         outputs = [("no_noise",no_noise,None),
                    ("mixed",fit(mixed,mixed_raw,scale_m,rng),None),
-                   ("intercept",fit(legacy,legacy_raw,scale_l,rng),None),
+                   ("intercept",fit(intercept,intercept_raw,scale_l,rng),None),
                    ("split",fit(mixed,mixed_raw,split_m,rng),independent)]
         for name, state, prediction_state in outputs:
             if state is None:
@@ -159,8 +159,9 @@ def run(n, imbalance, crossing, slope_range, h, rho, trials, seed):
             v = None if state is None else state.variance_components
             if v is not None:
                 flags[name][v.status] += 1
-                if name == "intercept" and v.person is not None:
-                    records[name,"person"].append(v.person-truth["person"])
+                if name == "intercept" and v.blocks is not None:
+                    person = v.blocks["id"]["(Intercept)","(Intercept)"]
+                    records[name,"person"].append(person-truth["person"])
                     records[name,"residual"].append(v.residual-truth["residual"])
                 if name != "intercept" and v.condition is not None:
                     records[name,"condition"].append(v.condition)
@@ -171,7 +172,7 @@ def run(n, imbalance, crossing, slope_range, h, rho, trials, seed):
             if fixed is not None and name != "no_noise":
                 records[name,"prediction"].append(fixed.predict([{"x":.5,"t":-.5}])[0]-.55)
     print(f"n={n} imbalance={imbalance} crossing={crossing} t_range={slope_range} h={h} rho={rho:g} trials={trials}")
-    print("widths", *(p.transformation.output_domain.size for p in (mixed,legacy,pooled)),
+    print("widths", *(p.transformation.output_domain.size for p in (mixed,intercept,pooled)),
           "scales", *(f"{s:.5g}" for s in (scale_m,scale_l,split_m,split_p)))
     for name in ("oracle","plugin_delta","no_noise","mixed","intercept","split"):
         print(name, dict(flags[name]), " ".join(
