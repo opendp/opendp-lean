@@ -632,6 +632,8 @@ def Value.validScalarDistance (metric : MetricKey) : Value → Bool
 def Value.validDistance (metric : MetricKey) : Value → Bool
   | .mk (.partition q) (_,x,y) =>
     (Value.mk q x).validScalarDistance metric && (Value.mk q y).validScalarDistance metric
+  -- A bound set must imply a total row change, so every map is finite.
+  | .mk .momentBounds bs => (momentTotal? bs).isSome
   | v => v.validScalarDistance metric
 
 /-- Self-coverage tests precisely the radius precondition in the metric
@@ -758,6 +760,7 @@ def Value.distanceLE (a b : Value) : Option Bool :=
     let h₁ ← (Value.mk q x).scalarDistanceLE (.mk q u)
     let h₂ ← (Value.mk q y).scalarDistanceLE (.mk q v)
     return decide (n ≤ m) && h₁ && h₂
+  | .mk .momentBounds x => (b.as .momentBounds).map (fun y => decide (momentBoundsCover x y))
   | _ => a.scalarDistanceLE b
 
 /-- A common witness relates the executable computation to the typed privacy

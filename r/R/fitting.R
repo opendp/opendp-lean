@@ -13,6 +13,46 @@
     if (length(factors)) schema <- .fit_pair(schema, .fit_encode("natList", factors))
     make_space(.domain(.call("domain_moment_batch", native, schema)), metric)
 }
+# Contribution bounds as in OpenDP Polars: a list of (grouping, L0, L-inf)
+# pairs, each a list with `by` (zero-based key lanes) and optional
+# `num_groups` (L0) and `per_group` (L-inf). Total rows is `per_group` on `by=c()`.
+.moment_bound_words <- function(bounds) {
+    words <- length(bounds)
+    for (bound in bounds) {
+        lanes <- as.numeric(bound$by)
+        words <- c(words, length(lanes), lanes)
+        for (key in c("num_groups", "per_group"))
+            words <- c(words, if (is.null(bound[[key]])) 0 else c(1, bound[[key]]))
+    }
+    words
+}
+# Public facts about a grouping: `by`, an optional `key_range` (one exclusive
+# bound per index lane), and optional `lengths`, a list of list(key, count).
+.moment_invariant_words <- function(invariants) {
+    dec <- function(x) format(x, scientific = FALSE, trim = TRUE)
+    words <- dec(length(invariants))
+    for (invariant in invariants) {
+        lanes <- as.numeric(invariant$by)
+        words <- c(words, dec(length(lanes)), dec(lanes))
+        words <- c(words, if (is.null(invariant$key_range)) "0" else c("1", dec(invariant$key_range)))
+        if (is.null(invariant$lengths)) { words <- c(words, "0"); next }
+        words <- c(words, "1", dec(length(invariant$lengths)))
+        for (entry in invariant$lengths)
+            words <- c(words, vapply(entry[[1L]], function(k) dec(.unword(.word(k, TRUE), 0L)), ""), dec(entry[[2L]]))
+    }
+    words
+}
+# A moment table over a row space's fields, with a bounds distance. The row
+# domain's cap and fixed size carry over; `invariants` add more.
+.moment_table_space <- function(space, roles = integer(), factors = integer(), invariants = list()) {
+    native <- .call("space_domain", space$handle)
+    schema <- .fit_encode("natList", c(roles, rep.int(2L, length(factors))))
+    if (length(factors)) schema <- .fit_pair(schema, .fit_encode("natList", factors))
+    declared <- .call("encode_words", .moment_invariant_words(invariants), FALSE, FALSE)
+    make_space(.domain(.call("domain_moment_table", native, schema, declared)), .metric("MOMENT_BOUNDS"))
+}
+# The table as row data (an oracle bridge to the row stack).
+.moment_table_rows <- function(space) .trans(.call("make_moment_table_rows", space$handle))
 .lm_factor_slots <- function(tag) {
     if (identical(as.integer(tag[[1L]]), c(6L, 4L)))
         return(sort(unique(unlist(lapply(tag[[2L]], .lm_factor_slots)))))

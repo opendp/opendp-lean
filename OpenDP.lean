@@ -54,5 +54,7 @@ public import OpenDP.QueryableRefinement
 public import OpenDP.Dynamic.QueryableRefinement
 public import OpenDP.Dynamic.Reporting
 public import OpenDP.Dynamic.Interchange
+public import OpenDP.Dynamic.MomentTable
+public import OpenDP.Transformations.MomentTerm
 public import OpenDP.Dynamic.Noise
 public import OpenDP.Dynamic.FitRelease

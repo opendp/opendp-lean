@@ -669,7 +669,11 @@ def _moment_batch_value(n, fields, roles, numeric, keys, offsets=None, *, factor
 
 
 def _encode_moment_batch(space, data):
-    segmented, (widths, (roles, factor_slots)) = _decode(_Value(_call("space_moment_batch_schema", space._h)))
+    schema = _optional_value("space_moment_batch_schema", space._h)
+    if schema is None:
+        # A moment table packs as an unsegmented batch.
+        schema = _decode(_Value(_call("space_moment_table_schema", space._h)))
+    segmented, (widths, (roles, factor_slots)) = schema
     data = _factor_records(space._declared_domain, data)
     factor_columns = dict(zip(factor_slots, (i for i, role in enumerate(roles) if role == 2), strict=True))
     if not segmented and hasattr(data, "itertuples"):
@@ -1176,6 +1180,78 @@ def _moment_batch_space(space, roles=(), *, factors=()):
     return packed
 
 
+def _moment_bound_words(bounds):
+    """Contribution bounds as in OpenDP Polars: a set of (grouping, L0, L∞)
+    pairs, each a dict with `by` (key lanes), and optional `num_groups` (L0)
+    and `per_group` (L∞). The total row change is `per_group` on `by=()`."""
+    bounds = list(bounds)
+    words = [len(bounds)]
+    for bound in bounds:
+        lanes = list(bound.get("by", ()))
+        words += [len(lanes), *lanes]
+        for key in ("num_groups", "per_group"):
+            value = bound.get(key)
+            words += [0] if value is None else [1, value]
+    return words
+
+
+def _encode_distance(space, value):
+    """A distance in a space's metric. Bounds are read against the table's key columns."""
+    if space._distance != _Code.MOMENT_BOUNDS:
+        return _encode(space._distance, value)
+    words = _encode(_Code.NAT_LIST, _moment_bound_words(value))
+    result = _call("value_moment_bounds", space._h, words._h)
+    if not result:
+        raise ValueError("Bounds must group by key columns of the table")
+    return _Value(result)
+
+
+def _moment_invariant_words(invariants):
+    """Public facts about a grouping: dicts with `by`, an optional `key_range`
+    (one exclusive upper bound per index lane), and optional `lengths`
+    (a mapping from group key to its exact row count)."""
+    invariants = list(invariants)
+    words = [len(invariants)]
+    for invariant in invariants:
+        lanes = list(invariant["by"])
+        words += [len(lanes), *lanes]
+        key_range = invariant.get("key_range")
+        words += [0] if key_range is None else [1, *key_range]
+        lengths = invariant.get("lengths")
+        if lengths is None:
+            words.append(0)
+            continue
+        words += [1, len(lengths)]
+        for key, count in lengths.items():
+            key = key if isinstance(key, tuple) else (key,)
+            words += [*(_word(k, signed=True) for k in key), count]
+    return words
+
+
+def _moment_table_space(space, roles=(), *, factors=(), invariants=()):
+    """A moment table over a row space's fields, with a bounds distance.
+    The row domain's cap and fixed size carry over; `invariants` add more."""
+    roles = (*roles, *((2,) * len(factors)))
+    schema = _encode(_Code.NAT_LIST, roles)
+    if factors:
+        fields = _encode(_Code.NAT_LIST, factors)
+        schema = _Value(_call("value_pair", schema._h, fields._h))
+    declared = _encode(_Code.NAT_LIST, _moment_invariant_words(invariants))
+    domain = _call("domain_moment_table", _call("space_domain", space._h), schema._h, declared._h)
+    if not domain:
+        raise ValueError("Inconsistent moment table roles or invariants")
+    packed = Space(_call("space_new", domain, Metric.MOMENT_BOUNDS))
+    packed._declared_domain = space.domain
+    return packed
+
+
+def _moment_table_rows(space):
+    """The table as row data (an oracle bridge to the row stack)."""
+    rows = Transformation(_call("make_moment_table_rows", space._h))
+    rows._declared_domain = space._declared_domain
+    return rows
+
+
 class _Computation(_Owned):
     @property
     def _input_space(self):
@@ -1207,8 +1283,7 @@ class _Computation(_Owned):
     __call__ = invoke
 
     def map(self, distance):
-        code = self._input_space._distance
-        v = _encode(code, distance)
+        v = _encode_distance(self._input_space, distance)
         return _decode(_Value(_result(self._prefix + "_map", self._h, v._h)))
 
 
@@ -1239,8 +1314,8 @@ class Transformation(_Computation):
         return self._output_space.metric
 
     def check(self, d_in, d_out, *, debug=False):
-        actual = _encode(self._input_space._distance, d_in)
-        bound = _encode(self._output_space._distance, d_out)
+        actual = _encode_distance(self._input_space, d_in)
+        bound = _encode_distance(self._output_space, d_out)
         allowed = bool(_status("dyn_check", self._h, actual._h, bound._h))
         if debug and not allowed:
             raise OpenDPException("RelationDebug", "stability bound is not satisfied")
@@ -2682,7 +2757,7 @@ def make_adaptive_composition(input_domain, input_metric, d_in, d_mids):
     The privacy map is defined at input distances no greater than d_in.
     """
     space = _space(input_domain, input_metric)
-    distance = _encode(space._distance, d_in)
+    distance = _encode_distance(space, d_in)
     d_mids = list(d_mids)
     if not all(isinstance(budget, PrivacyBudget) for budget in d_mids):
         raise TypeError("expected PrivacyBudget")
@@ -2802,7 +2877,7 @@ class OdometerQueryable(Queryable):
         Missing certificates are not treated as zero. A distance used in a
         privacy-loss argument must be fixed independently of the transcript.
         """
-        d = _encode(self._space._distance, d_in)
+        d = _encode_distance(self._space, d_in)
         return RealizedPrivacyLoss(_Value(_result("odometer_privacy_loss", self._value._h, d._h)))
 
 
@@ -2817,7 +2892,7 @@ def make_fully_adaptive_composition(input_domain, input_metric, d_in=None):
     if d_in is None:
         v = _Value(_call("make_odometer", space._h))
     else:
-        d = _encode(space._distance, d_in)
+        d = _encode_distance(space, d_in)
         v = _Value(_result("make_odometer_at", space._h, d._h))
     return Odometer(space, v)
 
@@ -2837,7 +2912,7 @@ def make_privacy_filter(odometer, d_in, d_out):
         raise TypeError("expected PrivacyBudget")
     kind, params = d_out._kind, d_out._parameters
     space = odometer._space
-    distance = _encode(space._distance, d_in)
+    distance = _encode_distance(space, d_in)
     cap = _budget_float(params[-2])
     if kind == "renyiDP":
         grid = _encode(_Code.F64_ARRAY, [float(params[0])])

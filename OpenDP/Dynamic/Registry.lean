@@ -6,6 +6,7 @@ public import OpenDP.Transformations.MomentBlocks
 public import OpenDP.Transformations.MomentGroupedCalendar
 public import OpenDP.Transformations.MomentGroupedProgram
 public import OpenDP.Transformations.MomentBatchReference
+public import OpenDP.Transformations.MomentTable
 
 @[expose] public section
 
@@ -106,6 +107,7 @@ inductive Code where
   | momentSharedGroups
   | momentBatch
   | bytes
+  | momentBounds
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -134,6 +136,7 @@ abbrev Code.denote : Code → Type
   | .momentSharedGroups => List (List (List Nat × Array FloatArray))
   | .momentBatch => MomentBatch
   | .bytes => ByteArray
+  | .momentBounds => List MomentBound
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -162,6 +165,7 @@ def Code.tag : Code → UInt64
   | .momentSharedGroups => 27
   | .momentBatch => 28
   | .bytes => 29
+  | .momentBounds => 30
 
 /-- Domain and metric type identities are independent. -/
 inductive DomainKey where
@@ -190,6 +194,7 @@ inductive DomainKey where
   | momentGrouped
   | momentShared
   | momentBatch
+  | momentTable
   deriving DecidableEq
 
 /-- Public numerical distance dtypes, independent of metric geometry. -/
@@ -240,6 +245,7 @@ inductive MetricKey where
   | lInf (q : NumericDType) (monotonic : Bool)
   | l0pInf (q : NumericDType) (squared : Bool)
   | discrete
+  | momentBounds
   | host
   deriving DecidableEq
 
@@ -427,6 +433,8 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
       MomentBatchDomain.memberDecidable (fun
         | .rows d _ => {size := d.vector.size}
         | .units d _ => {size := d.vector.size})
+  | .momentTable => registerDomain MomentTableDomain .momentBatch rfl
+      MomentTableDomain.memberDecidable (fun d => {size := d.rowCount})
 
 structure MetricSpec where
   M : Type
@@ -480,10 +488,11 @@ abbrev MetricKey.spec : MetricKey → MetricSpec
       (L0PInfDistance (if squared then 2 else 1) (AbsoluteDistance q.code.denote))
       (.partition q.code) rfl (q.partitionSelectorBase + if squared then 1 else 0) ⟨.unit⟩
   | .discrete => registerMetric DiscreteDistance .bool rfl 6 .unit
+  | .momentBounds => registerMetric MomentBoundsDistance .momentBounds rfl 81 .unit
 
 /-- The finite registry is the source for selector decoding and ABI metadata. -/
 def MetricKey.all : List MetricKey :=
-  [.absoluteRat, .l2Rat, .directional, .length, .symmetric, .discrete] ++
+  [.absoluteRat, .l2Rat, .directional, .length, .symmetric, .discrete, .momentBounds] ++
     ([.nat, .f64, .f32, .i8, .i16, .i32, .i64, .u8, .u16, .u32] : List NumericDType).flatMap
       (fun q => [.absolute q, .l1 q, .l2 q, .lInf q false, .lInf q true, .l01Inf q, .l02Inf q])
 

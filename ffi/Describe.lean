@@ -32,6 +32,7 @@ def metricName : MetricKey → String
   | .l01Inf q => "L01INF" ++ dtypeSuffix q
   | .l02Inf q => "L02INF" ++ dtypeSuffix q
   | .discrete => "DISCRETE"
+  | .momentBounds => "MOMENT_BOUNDS"
   | .host => "EXTRINSIC"
 
 /-- Only the explicit, narrow ABI shapes are supported. Reject everything
@@ -110,7 +111,7 @@ run_cmd do
      ("accountant", .accountant), ("rat", .rat),
      ("pair", .pair .nat .nat), ("radius", .radius), ("float", .float),
      ("float32", .float32), ("f32List", .f32List), ("map", .map .nat .nat),
-     ("partition", .partition .nat), ("host", .host), ("hostQueryable", .hostQueryable), ("hostMetric", .hostMetric), ("momentRows", .momentRows), ("momentCalendar", .momentCalendar), ("momentGroupedCalendar", .momentGroupedCalendar), ("momentSharedGroups", .momentSharedGroups), ("momentBatch", .momentBatch), ("bytes", .bytes)]
+     ("partition", .partition .nat), ("host", .host), ("hostQueryable", .hostQueryable), ("hostMetric", .hostMetric), ("momentRows", .momentRows), ("momentCalendar", .momentCalendar), ("momentGroupedCalendar", .momentGroupedCalendar), ("momentSharedGroups", .momentSharedGroups), ("momentBatch", .momentBatch), ("bytes", .bytes), ("momentBounds", .momentBounds)]
   let tags := codes.map (fun (name, code) => s!"{name}\t{code.tag}") ++
     [s!"list\t{OpenDP.Dynamic.Value.listTag}", s!"queryable\t{OpenDP.Dynamic.Value.queryableTag}", s!"optional\t{OpenDP.Dynamic.Value.optionalTag}"]
   let carrierTags := codes.map (fun (_, code) => code.tag) ++

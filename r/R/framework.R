@@ -153,6 +153,14 @@ space_metric <- function(space) {
     name <- names(odp_metrics)[match(m, odp_metrics)]
     c(tag, odp_partition[[name]])
 }
+.encode_distance <- function(s, x) {
+    code <- .distance(s)
+    if (code[[1L]] != odp_tags[["momentBounds"]]) return(.encode(code, x))
+    # Bounds are read against the table's key columns.
+    v <- .odp("value_moment_bounds", s, .call("encode_words", .moment_bound_words(x), FALSE, FALSE))
+    if (is.null(v)) stop("bounds must group by key columns of the table")
+    v
+}
 .encode <- function(code, x) {
     tag <- code[[1L]]
     if (tag == odp_tags[["map"]]) {
@@ -286,7 +294,9 @@ output_metric <- function(x) space_metric(output_space(x))
     .encode_moment_rows(s, data)
 }
 .encode_moment_batch <- function(s, data, domain) {
-    schema <- .decode(.call("space_moment_batch_schema", s))
+    schema <- .odp("space_moment_batch_schema", s)
+    # A moment table packs as an unsegmented batch.
+    schema <- .decode(if (is.null(schema)) .call("space_moment_table_schema", s) else schema)
     widths <- schema[[2L]][[1L]]
     roles <- schema[[2L]][[2L]][[1L]]
     factor_slots <- schema[[2L]][[2L]][[2L]]
@@ -359,12 +369,12 @@ invoke <- function(x, data) {
 }
 map <- function(x, distance) {
     s <- input_space(x)$handle
-    .decode(.call(paste0(.prefix(x), "_map"), x$handle, .encode(.distance(s), distance)))
+    .decode(.call(paste0(.prefix(x), "_map"), x$handle, .encode_distance(s, distance)))
 }
 check <- function(x, d_in, d_out) {
     if (inherits(x, "odp_measurement")) return(allows(map(x, d_in), d_out))
-    a <- .encode(.distance(input_space(x)$handle), d_in)
-    b <- .encode(.distance(output_space(x)$handle), d_out)
+    a <- .encode_distance(input_space(x)$handle, d_in)
+    b <- .encode_distance(output_space(x)$handle, d_out)
     as.logical(.status("dyn_check", x$handle, a, b))
 }
 .construct <- function(name, domain, metric, ..., transformation = FALSE) {
@@ -580,7 +590,7 @@ new_queryable <- function(transition) {
 }
 make_adaptive_composition <- function(input_domain, input_metric = NULL, d_in, d_mids) {
     s <- .as_space(input_domain, input_metric)$handle
-    d <- .encode(.distance(s), d_in)
+    d <- .encode_distance(s, d_in)
     budgets <- lapply(d_mids, .as_budget)
     kinds <- vapply(budgets, function(b) b$kind, character(1))
     if (length(unique(kinds)) > 1L) stop("expected homogeneous budgets")
@@ -597,13 +607,13 @@ make_adaptive_composition <- function(input_domain, input_metric = NULL, d_in, d
 make_fully_adaptive_composition <- function(input_domain, input_metric = NULL, d_in = NULL) {
     space <- .as_space(input_domain, input_metric)
     h <- if (is.null(d_in)) .call("make_odometer", space$handle)
-        else .call("make_odometer_at", space$handle, .encode(.distance(space$handle), d_in))
+        else .call("make_odometer_at", space$handle, .encode_distance(space$handle, d_in))
     .wrap(h, "odp_odometer", space = space)
 }
 make_privacy_filter <- function(odometer, d_in, d_out) {
     o <- .h(odometer, "odp_odometer")
     s <- odometer$space$handle
-    d <- .encode(.distance(s), d_in)
+    d <- .encode_distance(s, d_in)
     b <- .as_budget(d_out)
     p <- b$parameters
     h <- if (b$kind == "renyiDP") .call("make_exact_rdp_filter", o, d, .encode(odp_tags[["f64Array"]], p[1L]),
@@ -618,7 +628,7 @@ make_privacy_filter <- function(odometer, d_in, d_out) {
 privacy_loss <- function(queryable, d_in) {
     h <- .h(queryable, "odp_queryable")
     if (is.null(queryable$space)) stop("expected an odometer queryable", call. = FALSE)
-    d <- .encode(.distance(queryable$space$handle), d_in)
+    d <- .encode_distance(queryable$space$handle, d_in)
     .wrap(.call("odometer_privacy_loss", h, d), "odp_realized_loss")
 }
 .loss <- function(loss, kind, order = 0)
