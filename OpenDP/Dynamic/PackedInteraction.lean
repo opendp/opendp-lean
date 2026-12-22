@@ -4,6 +4,7 @@ public import OpenDP.Dynamic.PackedNested
 public import OpenDP.Dynamic.RecursiveRegistry
 public import OpenDP.InteractiveLeaves
 public import OpenDP.Protocols.Startup
+public import OpenDP.ConcurrentProduct
 import all OpenDP.Dynamic.RegistryGrowth
 import all OpenDP.Dynamic.Definitions
 
@@ -28,6 +29,14 @@ abbrev PackedMeasurement.ProtocolMapSound (p : PackedMeasurement) (s : PackedSpa
   ∀ (d : Metric.Distance s.kind.M) g (x y : ValidInput s.domain),
     (p.onSpace s space).map d = .ok g →
     MetricSpace.close s.domain s.metric x.val y.val d → spec.TranscriptPrivate x y g
+
+/-- The stronger, reusable accountant obligation at the exact executable's
+    partial map. It does not assert that the ABI implements `spec`. -/
+abbrev PackedMeasurement.RosterMapSound (p : PackedMeasurement) (s : PackedSpace)
+    (space : p.inputSpace = s) (spec : Protocol (ValidInput s.domain) Q A) : Prop :=
+  ∀ (d : Metric.Distance s.kind.M) g (x y : ValidInput s.domain),
+    (p.onSpace s space).map d = .ok g →
+    MetricSpace.close s.domain s.metric x.val y.val d → RosterLeafPrivacy spec x y g
 
 /-- A certified serial mode must be installed on the actual returned
     cell, at the same preparation radius and with the same charge. -/
@@ -640,6 +649,71 @@ theorem Packed.thenMeasurement_start (p : Packed) (q r : PackedMeasurement)
   change EIO.adapt Error.code (runRelease (r.value.eval (show Domain.Carrier r.input.D from key.symm ▸ x.val))) =
     EIO.adapt Error.code (runRelease (q.value.eval (t.eval x.val)))
   exact congrArg (fun rel => EIO.adapt Error.code (runRelease rel)) he
+
+private theorem rosterPrivacy_contramap {p : Protocol X Q A} {x y : Y} {g : PrivacyGuarantee}
+    (f : Y → X) (h : RosterLeafPrivacy p (f x) (f y) g) : RosterLeafPrivacy (p.contramap f) x y g := by
+  refine ⟨fun a n => by simpa only [Protocol.contramap_view] using h.views a n,?_,?_,?_⟩
+  · intro rev b e field decoded pos lt
+    cases rev
+    · simpa [Protocol.StrongMixture,Protocol.contramap_view] using h.approxDP false b e field decoded pos lt
+    · simpa [Protocol.StrongMixture,Protocol.contramap_view] using h.approxDP true b e field decoded pos lt
+  · intro rev b field pos lt
+    cases rev
+    · simpa [Protocol.StrongMixture,Protocol.contramap_view] using h.renyi false b field pos lt
+    · simpa [Protocol.StrongMixture,Protocol.contramap_view] using h.renyi true b field pos lt
+  · intro rev b field pos lt
+    cases rev
+    · simpa [Protocol.StrongMixture,Protocol.contramap_view] using h.zcdp false b field pos lt
+    · simpa [Protocol.StrongMixture,Protocol.contramap_view] using h.zcdp true b field pos lt
+
+/-- The certified ordinary constructor supplies the reusable roster bound
+    for the very same sampler used by its native observation theorem. -/
+theorem PackedMeasurement.oneShot_rosterView (p : PackedMeasurement) (cert : p.certified) (Q : Type)
+    (value : ValidInput p.inputSpace.domain → Value)
+    (session : ValidInput p.inputSpace.domain → Entropy.Session)
+    (decoded : ∀ x, p.inputSpace.readMember (value x) = .ok x.val)
+    (source : ∀ x, ∀ᵐ ω ∂Entropy.iid, let s := session x
+      Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω)) :
+    ∃ (m : p.input.SamplerMeas Value) (hm : p.input.MeasurementRefines p.value m),
+      let f : ValidInput p.inputSpace.domain → ValidInput m.inputDomain := fun x =>
+        ⟨x.val,hm.domain ▸ (show Domain.member p.value.inputDomain x.val from x.property)⟩
+      let spec := (m.reveal Q).protocol.contramap f
+      p.RosterMapSound p.inputSpace rfl spec ∧
+      p.ViewRefines p.inputSpace spec
+        (fun x analyst n => (nativeReleaseLaw p (value x) (session x)).push fun a => revealTrace a analyst n []) := by
+  obtain ⟨m,hm,view⟩ := p.oneShot_view cert Q value session decoded source
+  refine ⟨m,hm,?_,view⟩
+  intro d g x y mapped close
+  change p.value.map d = .ok g at mapped
+  have mapEq : m.map d = g := Except.ok.inj ((hm.map d).symm.trans mapped)
+  have related : @MetricSpace.close p.input.D p.input.M p.input.domainInst p.input.metricInst
+      p.input.spaceInst m.inputDomain m.inputMetric x.val y.val d := by
+    rw [← hm.domain,← hm.metric]
+    exact close
+  rw [← mapEq]
+  exact rosterPrivacy_contramap _ (m.reveal_rosterLeafPrivacy Q _ _ d related)
+
+#print axioms PackedMeasurement.oneShot_rosterView
+
+/-- Checked `thenMeasurement` preserves accountant eligibility as well
+    as the exact invocation and map. This reuses the existing executable
+    equality; no native refinement or observation is postulated here. -/
+theorem Packed.thenMeasurement_rosterMap (p : Packed) (q r : PackedMeasurement)
+    (cert : p.certified) (made : p.thenMeasurement q = .ok r) (builtin : q.input.Builtin)
+    {spec : Protocol (ValidInput q.inputSpace.domain) Q A}
+    (child : q.RosterMapSound q.inputSpace rfl spec) :
+    ∃ (f : ValidInput p.inputSpace.domain → ValidInput q.inputSpace.domain) (space : r.inputSpace = p.inputSpace),
+      r.RosterMapSound p.inputSpace space (spec.contramap f) ∧
+      ∀ (x : ValidInput p.inputSpace.domain) v w,
+        p.inputSpace.readMember v = .ok x.val → q.inputSpace.readMember w = .ok (f x).val →
+        ffiMeasureInvoke r v = ffiMeasureInvoke q w := by
+  obtain ⟨f,stability,space,map,stable,start⟩ := p.thenMeasurement_start q r cert made builtin
+  refine ⟨f,space,?_,start⟩
+  intro d g x y claim close
+  rw [map] at claim
+  exact rosterPrivacy_contramap f (child (stability d) g (f x) (f y) claim (stable x y d close))
+
+#print axioms Packed.thenMeasurement_rosterMap
 
 /-- Preprocess a child observation without altering its adaptive
     continuation, partial map or return world. -/

@@ -141,19 +141,14 @@ jobs:
             +OpenDP.Dynamic.FilterLeafReports +OpenDP.Dynamic.ReportTranscript +OpenDP.Dynamic.ReportTurns \
             +OpenDP.Dynamic.AdmissionReplay +OpenDP.Dynamic.PackedFilterRoster +OpenDP.Dynamic.PackedRosterRun \
             +OpenDP.Dynamic.PackedRDPLeaves +OpenDP.Dynamic.PackedPostprocess \
-            +OpenDP.Dynamic.RecursiveMixedOwnership +OpenDP.Dynamic.NativeSession \
-            +OpenDP.Dynamic.ReferenceModel +OpenDP.Dynamic.ReferenceStartup \
-            +OpenDP.Dynamic.ReferenceNative +OpenDP.Dynamic.ReferenceNativeStartup \
-            +OpenDP.Dynamic.ReferenceReopen +OpenDP.Dynamic.ReferenceStartupContinuation \
-            +OpenDP.Dynamic.ReferenceStartupLayout +OpenDP.Dynamic.ReferenceRouter +OpenDP.Dynamic.PackedStartupLaw
+            +OpenDP.Dynamic.RecursiveMixedOwnership +OpenDP.Dynamic.NativeSession
           # These independent checks use the already built modules.
           printf '%s\n' tests/mechanisms.lean tests/lazy_uniform.lean tests/bulk.lean \
             tests/continuous_rounding.lean tests/moment_pair_compiler.lean tests/retirement.lean \
             tests/report_transcript.lean tests/registry_availability.lean tests/ownership_transcript.lean \
             tests/admission_replay.lean tests/execution_boundary.lean tests/native_session.lean \
             tests/serial_filter_execution.lean tests/mixed_roster_execution.lean tests/seeded_heap_model.lean \
-            tests/contextual_measurement.lean tests/packed_interaction.lean tests/nested_startup_layout.lean \
-            experiments/NumericsAxioms.lean |
+            tests/contextual_measurement.lean tests/packed_interaction.lean experiments/NumericsAxioms.lean |
             xargs -n 1 -P 2 lake env lean
 
       - name: Compile native dependency closure

@@ -170,9 +170,9 @@ example (p r : PackedMeasurement) (finish : Value → Value)
 
 -- The whole mass remains observable when a release always declares an error.
 example {env : Entropy.Stream → Entropy.Session} (hs : NativeSession.Opened g env) :
-    NativeSession.coins (NativeSession.outcomeEvent env (pure (.error Error.callback) : Release (Except Error Nat))
+    NativeSession.coins (terminalOutcomeEvent env (pure (.error Error.callback) : Release (Except Error Nat))
       (fun | .error _ => true | .ok _ => false)) = 1 := by
-  rw [NativeSession.actual_outcome_law hs (NativeSession.ret (.error Error.callback : Except Error Nat))]
+  rw [terminalOutcome_law hs (NativeSession.ret (.error Error.callback : Except Error Nat))]
   rw [PMF.pure_map]
   exact PMF.pure_apply_self true
 
@@ -234,7 +234,7 @@ private def fromExcept : Except UInt64 A → IO A
 
 private def checkContextual : IO Unit := do
   let declared := (pure (.error Error.callback) : Release (Except Error Nat))
-  match ← (runReleaseOutcome declared).toBaseIO with
+  match ← (runTerminalOutcome declared).toBaseIO with
   | .error .callback => pure ()
   | _ => throw (IO.userError "a declared terminal error was not returned")
   let pre ← fromExcept (ffiThenMeasurement (identityAt 1) (host (space 1)))

@@ -150,78 +150,6 @@ theorem runTurns_add [Monad M] [LawfulMonad M] (step : S → Q → M (S × B))
     | none => cases m <;> simp [runTurns,decision]
     | some q => simp only [runTurns,decision,bind_assoc]; congr 1; funext ⟨t,a⟩; exact ih t _
 
-open OpenDP.Dynamic in
-/-- Execute the two sides of `runTurns` on the same reached history. Native
-    continuations use the exact return world and residual frame of each
-    trace, rather than starting a new independent stream experiment. The
-    observation includes the retained state and handles horizon zero. -/
-theorem runTurns_onHistory {Ω : Type} [MeasurableSpace Ω] {μ : Measure Ω} [IsProbabilityMeasure μ]
-    (native : (S × NativeSession.World) → Q → Id ((S × NativeSession.World) × B))
-    (step : S → Q → Compact.Sampler (S × B)) (analyst : Analyst Q B)
-    (ready : S → History Q B → NativeSession.Guard) (norm : ∀ s q, (step s q).Normalized)
-    (refines : ∀ s h q (D : Set Ω) (frame : Ω → NativeSession.Frame),
-      NativeSession.Good μ (ready s h) D frame →
-      ∀ (r : S × B) (trace : Sampling.Trace (step s q).logical r),
-        ∃ after : Ω → NativeSession.Frame,
-          NativeSession.Good μ (ready r.1 ((q,r.2)::h)) (NativeSession.block D frame trace.val []) after ∧
-          ∀ᵐ z ∂μ, z ∈ NativeSession.block D frame trace.val [] →
-            native (s,(frame z).world) q = ((r.1,(after z).world),r.2))
-    (n : Nat) (s : S) (h : History Q B) (D : Set Ω) (frame : Ω → NativeSession.Frame)
-    (good : NativeSession.Good μ (ready s h) D frame) (out : S × History Q B) :
-    let evt := {z : Ω | let r := (runTurns native analyst n (s,(frame z).world) h).run
-      (r.1.1,r.2) = out}
-    ∃ M : Set Ω, MeasurableSet M ∧ M ⊆ D ∧
-      μ M = μ D * (runTurns step analyst n s h).law out ∧ M =ᵐ[μ] D ∩ evt := by
-  classical
-  have terminal (s : S) (h : History Q B) (D : Set Ω) (meas : MeasurableSet D) :
-      ∃ M : Set Ω, MeasurableSet M ∧ M ⊆ D ∧
-        μ M = μ D * Law.dirac (s,h) out ∧ M =ᵐ[μ] D ∩ { _z : Ω | (s,h) = out} := by
-    by_cases e : (s,h) = out
-    · refine ⟨D,meas,Set.Subset.rfl,by simp [Law.dirac,e.symm],?_⟩
-      simp [e]
-    · exact ⟨∅,MeasurableSet.empty,Set.empty_subset _,by simp [Law.dirac,Ne.symm e],by simp [e]⟩
-  induction n generalizing s h D frame with
-  | zero =>
-    change ∃ M, MeasurableSet M ∧ M ⊆ D ∧ μ M = μ D * (Compact.Sampler.pure (s,h)).law out ∧
-      M =ᵐ[μ] D ∩ {_z | (s,h) = out}
-    rw [Compact.Sampler.pure_law_dirac]
-    exact terminal s h D good.measurable
-  | succ n ih =>
-    cases decide : analyst h with
-    | none =>
-      simp only [runTurns,decide]
-      change ∃ M, MeasurableSet M ∧ M ⊆ D ∧ μ M = μ D * (Compact.Sampler.pure (s,h)).law out ∧
-        M =ᵐ[μ] D ∩ {_z | (s,h) = out}
-      rw [Compact.Sampler.pure_law_dirac]
-      exact terminal s h D good.measurable
-    | some q =>
-      let evt := {z : Ω | let r := (runTurns native analyst (n+1) (s,(frame z).world) h).run
-        (r.1.1,r.2) = out}
-      let tail (r : S × B) := (runTurns step analyst n r.1 ((q,r.2)::h)).law out
-      obtain ⟨M,meas,sub,mass,eq⟩ := NativeSession.trace_continue (norm s q) good evt tail (by
-        intro r trace
-        obtain ⟨after,live,call⟩ := refines s h q D frame good r trace
-        obtain ⟨M,hm,sm,prob,eventEq⟩ := ih r.1 ((q,r.2)::h) _ after live
-        refine ⟨M,hm,sm,prob,?_⟩
-        filter_upwards [call,eventEq] with z hc he hz
-        have tailEvent : _ := he.symm
-        simp only [Set.mem_inter_iff,hz,true_and] at tailEvent
-        change (let v := (runTurns native analyst (n+1) (s,(frame z).world) h).run
-          (v.1.1,v.2) = out) ↔ z ∈ M
-        rw [runTurns,decide]
-        change (let ret := (native (s,(frame z).world) q).run
-          let v := (runTurns native analyst n ret.1 ((q,ret.2)::h)).run
-          (v.1.1,v.2) = out) ↔ z ∈ M
-        rw [show (native (s,(frame z).world) q).run = _ from hc hz]
-        exact tailEvent)
-      refine ⟨M,meas,sub,?_,eq⟩
-      rw [mass,runTurns,decide]
-      change _ = μ D * ((step s q).bind (fun r => runTurns step analyst n r.1 ((q,r.2)::h))).law out
-      rw [Compact.Sampler.bind_law]
-      rfl
-
-#print axioms runTurns_onHistory
-
 structure TurnReturn (S B W : Type) where
   observed : S × B
   world : W
@@ -2591,12 +2519,13 @@ theorem LiveRegistry.rosterStep_replay {I H X Q A : Type} {Slot : I → Type} [D
     refinement. Only the reachable execution obligations and child
     contracts remain: no equality of maps or full transcript laws is an
     input. `startup` must be the joint native observation and state law,
-    not a fresh draw conditioned just on the released startup values. -/
+    not a fresh draw conditioned just on the released startup values.
+    Repeated operands are accounted for once per ordered occurrence. -/
 theorem PackedMeasurement.listRoster_nativeStartupPrivacy [DecidableEq I] (s : PackedSpace)
     (p : I → {p : PackedMeasurement // p.input = s.kind}) (i j : I) (ids : List I)
-    (distinct : (i::j::ids).Nodup) (r : PackedMeasurement)
+    (r : PackedMeasurement)
     (made : PackedMeasurement.compose ((i::j::ids).map fun k => (p k).val) = .ok r)
-    (space : r.inputSpace = s) (builtin : s.kind.Builtin)
+    (space : r.inputSpace = s)
     (child : I → Protocol (ValidInput s.domain) Q A)
     (leaves : ∀ k ∈ i::j::ids, ∀ d g (x y : ValidInput s.domain),
       (show s.kind.Meas Value from (p k).property ▸ (p k).val.value).map d = .ok g →
@@ -2620,8 +2549,7 @@ theorem PackedMeasurement.listRoster_nativeStartupPrivacy [DecidableEq I] (s : P
     let view z := (startup z).bind fun (b,t) => (native.run z (later b) n t []).push (b, ·)
     g.Holds (view x) (view y) := by
   let cfg := concurrentProtocol child fixedRosterCharge (i::j::ids)
-  have refines := PackedMeasurement.listRoster_viewRefines s p i j ids distinct r made space builtin child
-    cfg.view (fun _ _ _ => rfl) leaves
+  have actual := (r.nativeMap_iff s space d raw decoded g).mp mapped
   let requests := rosterStartupRequests read 0 (i::j::ids)
   let initial := rosterStartupVisible (A := A) read (i::j::ids)
   have eq z : (startup z).bind (fun (b,t) => (native.run z (later b) n t []).push (b, ·)) =
@@ -2631,6 +2559,9 @@ theorem PackedMeasurement.listRoster_nativeStartupPrivacy [DecidableEq I] (s : P
       (valid z) (live z) (step z) (closed z) later n
   dsimp only
   rw [eq x,eq y]
-  exact refines.native_startup_privacy d raw decoded mapped x y close requests initial later n
+  exact PackedMeasurement.compose_rosterStartup s p i j ids r made space child leaves
+    _ g x y actual close read later n
+
+#print axioms PackedMeasurement.listRoster_nativeStartupPrivacy
 
 end OpenDP.Dynamic

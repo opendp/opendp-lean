@@ -1,7 +1,7 @@
 module
 
 public import OpenDP.Dynamic.ContextualLaw
-public import OpenDP.Dynamic.ObservationDefinitions
+public import OpenDP.Dynamic.Core
 import all OpenDP.Dynamic.Definitions
 
 @[expose] public section
@@ -20,7 +20,9 @@ local instance terminalOutcomeSpace (k : SpaceKey) : @MetricSpace k.D k.M k.doma
 
 /-- The terminal adapter and its law share the same boundary as submission. -/
 abbrev runTerminalOutcome (r : Release (Except Error A)) := runReleaseOutcome r
-abbrev terminalResult (r : EST.Out Error IO.RealWorld A) := resultTag r
+def terminalResult : EST.Out Error IO.RealWorld A → Except Error A
+  | .ok a _ => .ok a
+  | .error e _ => .error e
 abbrev terminalOutcomeEvent := @NativeSession.outcomeEvent
 
 theorem terminalOutcome_law {g : NativeSession.Guard} {env : Entropy.Stream → Entropy.Session}

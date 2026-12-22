@@ -71,7 +71,7 @@ decoder for routed returns.
 | `ffiOdometerInvoke` | `ffiOdometerInvoke_allocated` / `ffiOdometerInvoke_stores` identify startup under actual allocation premises. | No standalone privacy map or StrongMixture for unrestricted future submissions; no full raw-error, ownership or nesting certificate from startup alone. |
 | `ffiNewUserQueryable` | Wraps a foreign transition in a host handle. | Callback correctness and all transcript/privacy coverage unproven. |
 | `ffiMakeExtrinsicQueryableMeasurement` | Wraps a foreign initializer and map. | Interactive startup, submit, errors, reports, ownership, nesting and StrongMixture unproven; callback opt-in is not proof. |
-| `ffiThenMeasurement` | `Packed.thenMeasurement_worldRoster` and `Packed.thenMeasurement_worldBinaryRoster` carry a scoped roster observation through verified deterministic preprocessing. | General interactive policy transport is out of scope. |
+| `make_chain_mt` (`ffiThenMeasurement`) | The packed `chainMT` observation retains the child observation at the exact preprocessed program. `Packed.thenMeasurement_rosterMap` transports the accountant obligation under verified deterministic preprocessing. | The tag is not by itself a complete public-observation or admission certificate; the preprocessor and child must meet the proof's premises. |
 | `ffiMeasurePair` | `PackedMeasurement.binaryRoster_nativePrivacy` covers scoped binary startup and turns under its native premises. `ffiMeasurePair_projected_sound` covers pure payload observations of ordinary releases given contextual payload laws for both operands. | Arbitrary handle combinations, raw errors, ownership, nesting and a general packed StrongMixture contract remain outside this scope. |
 | `ffiMeasureCompose` | `PackedMeasurement.flatRoster_nativePrivacyWithin` covers scoped flat startup and turns under its native premises. `ffiMeasureCompose_projected_sound` covers a pure elementwise payload observation in execution order, including repeated occurrences. | The roster guarantee is limited to the represented serialized schedule and its checked child contracts. |
 
@@ -106,11 +106,37 @@ submission catalogue. Report replay and native framing remain separate
 proofs, with the premises above. These ABI paths have no unchecked fallback.
 Foreign queryables remain explicitly unchecked.
 
-`ffiThenMeasurement_unchecked`, `ffiMeasurePair_unchecked`, and
-`ffiMeasureCompose_unchecked` characterize the exact observation tag on
-successful ABI results: any interactive operand makes the result
-`uncheckedInteractive`, even if the operand has an attached policy. These
-combinators still execute; they do not transport a checked interactive
-contract. `ffiMakeExtrinsicQueryableMeasurement_unchecked` likewise holds
-for every foreign initializer and claimed map. Native entry, source, and
-frame premises remain separate from the packed policy witness.
+`ffiThenMeasurement_unchecked` shows that `make_chain_mt` preserves the
+child's unchecked interactive tag exactly. When a child carries a serial or
+`chainMT` observation, the constructor instead retains it in a `chainMT`
+observation indexed by the exact executable. Its descriptor equation has a
+local comparator premise, automatically discharged for built-in descriptors.
+One-shot chaining still uses the existing one-shot contract.
+
+`ffiMeasurePair_unchecked` and `ffiMeasureCompose_unchecked` still give
+`uncheckedInteractive` for any interactive operand, even one with an attached
+policy. `ffiMakeExtrinsicQueryableMeasurement_unchecked` holds for every
+foreign initializer and claimed map. Native entry, source, and frame premises
+remain separate from the packed policy witness.
+
+The proof-side `PackedMeasurement.RosterMapSound` obligation is indexed by
+an exact packed measurement and quantifies over successful evaluations of
+its executable map. It retains common-good protocols before the analyst
+or horizon is selected. `oneShot_rosterView` supplies this obligation for
+the same sampler used by the certified one-shot native observation.
+`thenMeasurement_rosterMap` transports that
+obligation along verified preprocessing and identifies the entire invocation
+with the child's invocation on the transformed valid input.
+`binary_rosterMap` and `compose_rosterMap` combine operand obligations using
+the actual emitted map; `singletonList_rosterMap` preserves the operand's
+map and witness. Occurrence tags in `compose_rosterMap` are proof-only.
+`listRoster_nativeStartupPrivacy` also handles repeated operands and horizon
+zero, conditional on its joint startup, reachable-step and closure premises.
+It does not derive those premises from a successful ABI constructor call.
+
+The `chainMT` tag does not change `PackedQueryable.submit`.
+The ABI checks descriptors and charges the actual child map, but does not
+require `RosterMapSound` or prove that the child implements its logical
+protocol. In particular, successful reservation of an unchecked foreign
+map or a composite with an unchecked interactive observation is not
+covered by the proof-side accounting result.

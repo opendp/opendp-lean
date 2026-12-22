@@ -818,7 +818,9 @@ theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
       let m := Contextual.preprocess f (q.rekeyLive rfl)
         (q.input.DescriptorAgreement f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric)
         (checkDescriptors_eq hc)
-      .ok (.ofProgram p.input m.toProgram q.interactive (p.certified ∧ q.certified) (by
+      .ok (.ofChainMTProgram q f
+        (q.input.DescriptorAgreement f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric)
+        (checkDescriptors_eq hc) (p.certified ∧ q.certified) (by
         intro ⟨hp,hq⟩
         obtain ⟨hi,_,t,pt,ht⟩ := p.sound hp
         obtain ⟨hk,hni,u,hu⟩ := q.sound hq
@@ -828,7 +830,6 @@ theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
         rw [ht',hu.domain,hu.metric] at hc
         obtain ⟨hd,hm⟩ := q.input.checkDescriptors_sound hk.1 hk.2 _ _ _ _ hc
         refine ⟨hi,hni,thenMeasurementCompatible (h ▸ t) u hd hm,?_⟩
-        change p.input.MeasurementRefines (f.thenMeasurementUnchecked q.value Contextual.liftEval) _
         rw [ht']
         refine ⟨rfl,rfl,?_,?_⟩
         · intro d
@@ -874,7 +875,7 @@ theorem Packed.thenMeasurement_certified (p : Packed) (q r : PackedMeasurement)
   split at hr <;> try contradiction
   dsimp only at hr
   split at hr <;> cases hr
-  exact PackedMeasurement.ofProgram_certified ..
+  exact PackedMeasurement.ofChainMTProgram_certified ..
 
 theorem PackedMeasurement.pair_certified (p q r : PackedMeasurement) (hr : p.pair q = .ok r) :
     r.certified ↔ p.certified ∧ q.certified := by
@@ -892,7 +893,7 @@ theorem Packed.thenMeasurement_assumptions (p : Packed) (q r : PackedMeasurement
   rename_i h
   dsimp only at hr
   split at hr <;> cases hr
-  rw [PackedMeasurement.ofProgram_assumptions]
+  rw [PackedMeasurement.ofChainMTProgram_assumptions]
   have ht := transform_assumptions_rekey h p.value
   exact ⟨fun ⟨hp,hq,_⟩ => ⟨Eq.mp ht hp,hq⟩,
     fun ⟨hp,hq⟩ => ⟨Eq.mpr ht hp,hq,SpaceKey.DescriptorAgreement.ofBuiltin hk⟩⟩
@@ -3454,16 +3455,30 @@ def ffiMeasureCompose (ps : Array PackedMeasurement) : Except UInt64 PackedMeasu
 def ffiMeasurePair (p q : PackedMeasurement) : Except UInt64 PackedMeasurement :=
   (p.pair q).mapError Error.code
 
-/-- Generic preprocessing does not transport an interactive policy. -/
-theorem ffiThenMeasurement_unchecked (p : Packed) (q r : PackedMeasurement)
-    (h : ffiThenMeasurement p q = .ok r) :
-    r.observation = .uncheckedInteractive ↔ q.interactive = true := by
+/-- `make_chain_mt` does not change whether the child returns an interactive handle. -/
+theorem ffiThenMeasurement_interactive (p : Packed) (q r : PackedMeasurement)
+    (h : ffiThenMeasurement p q = .ok r) : r.interactive = q.interactive := by
   have hr := mapError_ok h
   unfold Packed.thenMeasurement at hr
   split at hr <;> try contradiction
   dsimp only at hr
   split at hr <;> cases hr
-  exact PackedMeasurement.ofProgram_unchecked ..
+  exact PackedMeasurement.ofChainMTProgram_interactive ..
+
+/-- `make_chain_mt` preserves an explicit unchecked interactive opt-in
+    without discarding the observations of built-in interactive children. -/
+theorem ffiThenMeasurement_unchecked (p : Packed) (q r : PackedMeasurement)
+    (h : ffiThenMeasurement p q = .ok r) :
+    r.observation = .uncheckedInteractive ↔ q.observation = .uncheckedInteractive := by
+  have hr := mapError_ok h
+  unfold Packed.thenMeasurement at hr
+  split at hr <;> try contradiction
+  dsimp only at hr
+  split at hr <;> cases hr
+  exact PackedMeasurement.ofChainMTProgram_unchecked ..
+
+#print axioms ffiThenMeasurement_interactive
+#print axioms ffiThenMeasurement_unchecked
 
 /-- A successful generic pair does not inherit either child's interactive policy. -/
 theorem ffiMeasurePair_unchecked (p q r : PackedMeasurement) (h : ffiMeasurePair p q = .ok r) :

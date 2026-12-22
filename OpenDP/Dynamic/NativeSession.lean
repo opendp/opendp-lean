@@ -121,17 +121,6 @@ structure Good (μ : Measure Ω) (g : Guard) (D : Set Ω) (s : Ω → Frame) : P
   law : ∀ xs ys, MeasurableSet (block D s xs ys) ∧
     μ (block D s xs ys) = μ D * Sampling.weight xs * Sampling.weight ys
 
-/-- An effect that changes only the world and its offset witness leaves
-    every residual-source cylinder intact. Its primitive frame proof must
-    supply readiness at the new world, possibly under a new guard. -/
-theorem Good.reworld {μ : Measure Ω} {g g' : Guard} {D : Set Ω} {s : Ω → Frame}
-    (h : Good μ g D s) (world : Ω → World) (offset : Ω → Nat → World → Prop)
-    (ready : ∀ᵐ z ∂μ, z ∈ D → Frame.ready g' {s z with world := world z, offset := offset z}) :
-    Good μ g' D (fun z => {s z with world := world z, offset := offset z}) :=
-  ⟨h.measurable,ready,h.law⟩
-
-#print axioms Good.reworld
-
 def passes (r : Release A) (s : Frame) (test : A → Bool) : Prop :=
   ∃ a d u, r s.handle s.cursor s.world = .ok (a,d) u ∧ test a = true
 
@@ -177,21 +166,6 @@ theorem passes_bind {r : Release A} {s t : Frame} {a : A} (h : goes r s a t)
 
 variable [IsProbabilityMeasure μ]
 
-private theorem ae_cover {I : Type} [Countable I] (part : I → Set Ω)
-    (sub : ∀ i, part i ⊆ D) (meas : ∀ i, MeasurableSet (part i))
-    (total : μ (⋃ i, part i) = μ D) :
-    ∀ᵐ z ∂μ, z ∈ D → ∃ i, z ∈ part i := by
-  have hzero : μ (D \ ⋃ i, part i) = 0 := by
-    rw [measure_sdiff (iUnion_subset sub) (MeasurableSet.iUnion meas).nullMeasurableSet
-      (measure_ne_top _ _), total, tsub_self]
-  rw [ae_iff]
-  apply measure_mono_null _ hzero
-  intro z hz
-  simp only [mem_ofPred_eq, not_imp] at hz
-  exact ⟨hz.1, fun h => hz.2 (mem_iUnion.mp h)⟩
-
-#print axioms ae_cover
-
 /-- Split only on the current operation. The branches contain no facts
     about the continuation. Native branches will be successful traces. -/
 private theorem split_law {I : Type} [Countable I] (_good : Good μ g D s)
@@ -211,7 +185,15 @@ private theorem split_law {I : Type} [Countable I] (_good : Good μ g D s)
   have total : μ (⋃ i, part i) = μ D := by
     rw [measure_iUnion dis meas]
     simpa only [mul_one, PMF.tsum_coe] using mass (fun _ => 1)
-  have cover := ae_cover part sub meas total
+  have cover : ∀ᵐ z ∂μ, z ∈ D → ∃ i, z ∈ part i := by
+    have hzero : μ (D \ ⋃ i, part i) = 0 := by
+      rw [measure_sdiff (iUnion_subset sub) (MeasurableSet.iUnion meas).nullMeasurableSet
+        (measure_ne_top _ _), total, tsub_self]
+    rw [ae_iff]
+    apply measure_mono_null _ hzero
+    intro z hz
+    simp only [mem_ofPred_eq, not_imp] at hz
+    exact ⟨hz.1, fun h => hz.2 (mem_iUnion.mp h)⟩
   choose M hm sm prob event using fun i => hk i (part i) (t i) (gt i) test
   refine ⟨⋃ i, M i, MeasurableSet.iUnion hm, iUnion_subset fun i => (sm i).trans (sub i), ?_, ?_⟩
   · rw [measure_iUnion (fun i j h => (dis h).mono (sm i) (sm j)) hm,
@@ -464,127 +446,6 @@ private theorem after_trace {r : Release A} {p : Compact.Sampler A}
   rw [eq, (good.law u.val []).2, (good.law (u.val ++ x) y).2, Sampling.weight_append]
   exact ⟨(good.law _ _).1, by simp [Sampling.weight, mul_assoc]⟩
 
-omit [IsProbabilityMeasure μ] in
-/-- The successful native traces have the sampler's exact weighted mass,
-    relative to any history carrying the joint residual law. -/
-theorem trace_mass (p : Compact.Sampler A) (good : Good μ g D s) (f : A → ℝ≥0∞) :
-    (∑' i : Σ a, Sampling.Trace p.logical a, μ (block D s i.2.val []) * f i.1) =
-      μ D * ∑' a, p.law a * f a := by
-  rw [tsum_sigma', ← ENNReal.tsum_mul_left]
-  apply tsum_congr
-  intro a
-  change _ = μ D * ((∑' t : Sampling.Trace p.logical a, Sampling.weight t.val) * f a)
-  rw [← ENNReal.tsum_mul_right, ← ENNReal.tsum_mul_left]
-  apply tsum_congr
-  intro t
-  rw [(good.law _ _).2]
-  simp [Sampling.weight, mul_assoc]
-
-/-- Normalization covers the history almost surely by disjoint native
-    trace cylinders. No extra conditioning is needed, even at mass zero. -/
-theorem trace_cover {p : Compact.Sampler A} (hp : p.Normalized) (good : Good μ g D s) :
-    ∀ᵐ z ∂μ, z ∈ D → ∃ i : Σ a, Sampling.Trace p.logical a, z ∈ block D s i.2.val [] := by
-  let I := Σ a, Sampling.Trace p.logical a
-  let _ : Countable I := (Sampling.successfulEquiv p.logical).injective.countable
-  let part (i : I) := block D s i.2.val []
-  have total : μ (⋃ i, part i) = μ D := by
-    rw [measure_iUnion (trace_disjoint p D s) (fun i => (good.law i.2.val []).1)]
-    have mass := trace_mass p good (fun _ => 1)
-    simp only [mul_one] at mass
-    rw [mass,show (∑' a, p.law a) = 1 from hp,mul_one]
-  exact ae_cover part (fun _ _ hz => hz.1) (fun i => (good.law i.2.val []).1) total
-
-#print axioms trace_mass
-#print axioms trace_cover
-
-/-- Glue continuation events measured on the exact residual trace
-    cylinders. The continuation's mass can depend on the observed outcome
-    but does not depend on the physical trace used to realize it. The result
-    supplies a measurable representative for another application upstream. -/
-theorem trace_continue {p : Compact.Sampler A} (hp : p.Normalized) (good : Good μ g D s)
-    (event : Set Ω) (tail : A → ℝ≥0∞)
-    (agrees : ∀ a (u : Sampling.Trace p.logical a),
-      ∃ M : Set Ω, MeasurableSet M ∧ M ⊆ block D s u.val [] ∧
-        μ M = μ (block D s u.val []) * tail a ∧
-        (∀ᵐ z ∂μ, z ∈ block D s u.val [] → (z ∈ event ↔ z ∈ M))) :
-    ∃ M : Set Ω, MeasurableSet M ∧ M ⊆ D ∧
-      μ M = μ D * (∑' a, p.law a * tail a) ∧ M =ᵐ[μ] D ∩ event := by
-  let I := Σ a, Sampling.Trace p.logical a
-  let _ : Countable I := (Sampling.successfulEquiv p.logical).injective.countable
-  choose part meas sub mass eventEq using fun i : I => agrees i.1 i.2
-  refine ⟨⋃ i, part i,MeasurableSet.iUnion meas,iUnion_subset fun i z h => (sub i h).1,?_,?_⟩
-  · rw [measure_iUnion (fun i j hn => (trace_disjoint p D s hn).mono (sub i) (sub j)) meas]
-    exact (tsum_congr mass).trans (trace_mass p good tail)
-  · filter_upwards [trace_cover hp good,ae_all_iff.mpr eventEq] with z cover ok
-    simp only [Set.mem_inter_iff,Set.mem_iUnion]
-    constructor
-    · rintro ⟨i,hi⟩
-      exact ⟨(sub i hi).1,(ok i (sub i hi)).mpr hi⟩
-    · rintro ⟨hd,he⟩
-      obtain ⟨i,hi⟩ := cover hd
-      exact ⟨i,(ok i hi).mp he⟩
-
-#print axioms trace_continue
-
-/-- Transfer any event read from the actual return to the sampler law on
-    the current history. The trace correspondence, not an independently
-    chosen experiment, determines which return satisfies the event. -/
-theorem trace_event {p : Compact.Sampler A} (hp : p.Normalized) (good : Good μ g D s)
-    (event : Set Ω) (test : A → Prop) [DecidablePred test]
-    (agrees : ∀ a (u : Sampling.Trace p.logical a),
-      ∀ᵐ z ∂μ, z ∈ block D s u.val [] → (z ∈ event ↔ test a)) :
-    μ (D ∩ event) = μ D * ∑' a, if test a then p.law a else 0 := by
-  obtain ⟨M,_,_,mass,eq⟩ := trace_continue hp good event (fun a => if test a then 1 else 0) (by
-    intro a tr
-    by_cases h : test a
-    · exact ⟨_,(good.law tr.val []).1,Subset.rfl,by simp [h],
-        (agrees a tr).mono fun _ he hz => (he hz).trans (by simp [h,hz])⟩
-    · exact ⟨∅,MeasurableSet.empty,empty_subset _,by simp [h],
-        (agrees a tr).mono fun _ he hz => (he hz).trans (by simp [h])⟩)
-  rw [← measure_congr eq,mass]
-  congr 1
-  apply tsum_congr
-  intro a
-  by_cases h : test a <;> simp [h]
-
-#print axioms trace_event
-
-omit [MeasurableSpace Ω] [IsProbabilityMeasure μ] in
-/-- Lift a deterministic, no-draw frame transition (such as denial or a
-    report) into the trace interface without introducing an entropy read. -/
-theorem pure_trace_frame (a b : A) (tr : Sampling.Trace (Compact.Sampler.pure a).logical b) :
-    b = a ∧ block D s tr.val [] = D := by
-  have ret := tr.property
-  change some (a,(Compact.cursor tr.val).view) = some (b,[]) at ret
-  rw [Compact.view_cursor] at ret
-  have eq := Option.some.inj ret
-  refine ⟨(congrArg Prod.fst eq).symm,?_⟩
-  have empty := congrArg Prod.snd eq
-  change tr.val = [] at empty
-  rw [empty]
-  ext z
-  simp [block,slice_zero]
-
-#print axioms pure_trace_frame
-
-/-- Each successful trace provides a ready frame at the returned cursor
-    and world. The normalized sampler covers the history almost surely. -/
-theorem follows_ready {r : Release A} {p : Compact.Sampler A}
-    (follow : Follows r p.logical) (hp : p.Normalized) (good : Good μ g D s) :
-    ∀ᵐ z ∂μ, z ∈ D → ∃ a t, goes r (s z) a t ∧ t.ready g := by
-  let I := Σ a, Sampling.Trace p.logical a
-  let _ : Countable I := (Sampling.successfulEquiv p.logical).injective.countable
-  let part (i : I) := block D s i.2.val []
-  have cover := trace_cover hp good
-  choose t rest step using fun i : I => after_trace (p := p) follow good i.1 i.2
-  have ready : ∀ᵐ z ∂μ, ∀ i : I, z ∈ part i → (t i z).ready g :=
-    ae_all_iff.mpr fun i => (rest i).ready
-  filter_upwards [cover,ae_all_iff.mpr step,ready] with z pick run live hz
-  obtain ⟨i,hi⟩ := pick hz
-  exact ⟨i.1,t i z,run i hi,live i hi⟩
-
-#print axioms follows_ready
-
 private theorem follows_bind_on_support {r : Release A} {p : Compact.Sampler A}
     (follow : Follows r p.logical) (hp : p.Normalized) (k : A → Release B) (q : A → PMF B)
     (hk : ∀ a, a ∈ (normalized p hp).support → observe μ g (k a) (q a)) :
@@ -600,7 +461,16 @@ private theorem follows_bind_on_support {r : Release A} {p : Compact.Sampler A}
     have pos : 0 < Sampling.weight i.2.val := by
       exact pos_iff_ne_zero.mpr (pow_ne_zero _ (ne_of_gt (ENNReal.div_pos one_ne_zero (by norm_num))))
     exact ne_of_gt (pos.trans_le (le_tsum (fun t : Sampling.Trace p.logical i.1 => Sampling.weight t.val) i.2))
-  exact trace_mass p good
+  intro f
+  rw [tsum_sigma', ← ENNReal.tsum_mul_left]
+  apply tsum_congr
+  intro a
+  change _ = μ D * ((∑' t : Sampling.Trace p.logical a, Sampling.weight t.val) * f a)
+  rw [← ENNReal.tsum_mul_right, ← ENNReal.tsum_mul_left]
+  apply tsum_congr
+  intro t
+  rw [(good.law _ _).2]
+  simp [Sampling.weight, mul_assoc]
 
 /-- Every native refinement gets the contextual rule, at arbitrary live
     offsets, for all continuations satisfying the concrete observer. -/
@@ -854,53 +724,8 @@ theorem outcome_of_goes {body : Release (Except Error A)} {s t : Frame}
   rw [runReleaseOutcome_apply,runRelease_open _ _ _ _ opened,run]
   cases a <;> rfl
 
-omit [IsProbabilityMeasure μ] in
-/-- Obtain each residual-source frame directly from the body sampler's
-    traces, including traces whose declared outcome is an error. -/
-theorem outcome_trace {body : Release (Except Error A)} {p : Compact.Sampler (Except Error A)}
-    (follow : Follows body p.logical) (good : Good μ g D s)
-    (before : Ω → World)
-    (opened : ∀ᵐ z ∂μ, z ∈ D →
-      Entropy.openSource (before z) = .ok (s z).handle (s z).world ∧
-      (s z).cursor = Compact.cursor [])
-    (a : Except Error A) (u : Sampling.Trace p.logical a) :
-    ∃ t, Good μ g (block D s u.val []) t ∧
-      ∀ᵐ z ∂μ, z ∈ block D s u.val [] →
-        runReleaseOutcome body (before z) = (match a with
-          | .ok x => .ok x (t z).world
-          | .error e => .error e (t z).world) := by
-  obtain ⟨t,rest,run⟩ := after_trace (p := p) follow good a u
-  refine ⟨t,rest,?_⟩
-  filter_upwards [opened,run] with z ho hr hz
-  have actual := outcome_of_goes (ho hz.1).1 (ho hz.1).2 (hr hz)
-  cases a <;> exact actual
-
-omit [IsProbabilityMeasure μ] in
-/-- Advance the exact residual frame of either declared outcome through
-    an atomic finalizer. Its frame rule can change heap interpretation,
-    but cannot change the cursor or either residual source. -/
-theorem outcome_trace_finish {body : Release (Except Error A)} {p : Compact.Sampler (Except Error A)}
-    (follow : Follows body p.logical) (good : Good μ g D s) (before : Ω → World)
-    (opened : ∀ᵐ z ∂μ, z ∈ D →
-      Entropy.openSource (before z) = .ok (s z).handle (s z).world ∧ (s z).cursor = Compact.cursor [])
-    (a : Except Error A) (u : Sampling.Trace p.logical a)
-    (finish : BaseIO Unit) (offset : Frame → Nat → World → Prop) {g' : Guard}
-    (transport : ∀ t : Frame, t.ready g →
-      Frame.ready g' {t with world := (finish t.world).state, offset := offset t}) :
-    ∃ released final : Ω → Frame, Good μ g' (block D s u.val []) final ∧
-      (∀ z, final z = {(released z) with world := (finish (released z).world).state, offset := offset (released z)}) ∧
-      ∀ᵐ z ∂μ, z ∈ block D s u.val [] →
-        runReleaseOutcome body (before z) = (match a with
-          | .ok x => .ok x (released z).world
-          | .error e => .error e (released z).world) := by
-  obtain ⟨t,gt,run⟩ := outcome_trace follow good before opened a u
-  exact ⟨t,_,gt.reworld _ _ (gt.ready.mono fun z hz hz' => transport (t z) (hz hz')),
-    fun _ => rfl,by cases a <;> exact run⟩
-
 #print axioms actual_outcome_law
 #print axioms outcome_of_goes
-#print axioms outcome_trace
-#print axioms outcome_trace_finish
 
 theorem sandwich_law {env : Stream → Session} (h : Opened g env)
     (p : Compact.Sampler A) (hp : p.Normalized)

@@ -738,6 +738,47 @@ theorem PackedMeasurement.listRoster_checkedMap (s : PackedSpace)
   rw [show p i :: ids.map p = (i::ids).map p from rfl,List.map_map,compositionGuaranteeM_map] at mapped
   exact ⟨_,(compositionGuaranteeM_ok_iff f (i::ids) g).mp mapped⟩
 
+/-- A checked non-singleton `compose` retains a reusable witness at its
+    exact emitted map, even when the roster repeats an operand. The tags
+    index protocol positions only; the constructor's list is unchanged. -/
+theorem PackedMeasurement.compose_rosterMap [DecidableEq I] (s : PackedSpace)
+    (p : I → {p : PackedMeasurement // p.input = s.kind}) (i j : I) (ids : List I)
+    (r : PackedMeasurement) (made : PackedMeasurement.compose ((i::j::ids).map fun k => (p k).val) = .ok r)
+    (space : r.inputSpace = s) (child : I → Protocol (ValidInput s.domain) Q A)
+    (leaves : ∀ k ∈ i::j::ids, ∀ d g (x y : ValidInput s.domain),
+      (show s.kind.Meas Value from (p k).property ▸ (p k).val.value).map d = .ok g →
+      MetricSpace.close s.domain s.metric x.val y.val d → RosterLeafPrivacy (child k) x y g) :
+    r.RosterMapSound s space (concurrentProtocol (child ∘ Prod.fst) fixedRosterCharge (i::j::ids).zipIdx) := by
+  intro d g x y mapped close
+  obtain ⟨costs,maps,eq⟩ := listRoster_checkedMap s p i (j::ids) r made space d g mapped
+  rw [← eq]
+  exact concurrent_composition_occurrences_privacy child x y costs i j ids
+    (fun k hk => leaves k hk d _ x y (maps k hk) close)
+
+/-- The same emitted `compose` map also bounds the pure startup and
+    continuation view, including when the analyst chooses zero turns. -/
+theorem PackedMeasurement.compose_rosterStartup [DecidableEq I] (s : PackedSpace)
+    (p : I → {p : PackedMeasurement // p.input = s.kind}) (i j : I) (ids : List I)
+    (r : PackedMeasurement) (made : PackedMeasurement.compose ((i::j::ids).map fun k => (p k).val) = .ok r)
+    (space : r.inputSpace = s) (child : I → Protocol (ValidInput s.domain) Q A)
+    (leaves : ∀ k ∈ i::j::ids, ∀ d g (x y : ValidInput s.domain),
+      (show s.kind.Meas Value from (p k).property ▸ (p k).val.value).map d = .ok g →
+      MetricSpace.close s.domain s.metric x.val y.val d → RosterLeafPrivacy (child k) x y g)
+    (d : Metric.Distance s.kind.M) (g : PrivacyGuarantee) (x y : ValidInput s.domain)
+    (mapped : (r.onSpace s space).map d = .ok g) (close : MetricSpace.close s.domain s.metric x.val y.val d)
+    (read : I → Option Q) (later : List (Option A) → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
+    let cfg := concurrentProtocol child fixedRosterCharge (i::j::ids)
+    let view z := cfg.startupView z (rosterStartupRequests read 0 (i::j::ids))
+      (rosterStartupVisible read (i::j::ids)) later n
+    g.Holds (view x) (view y) := by
+  obtain ⟨costs,maps,eq⟩ := listRoster_checkedMap s p i (j::ids) r made space d g mapped
+  rw [← eq]
+  exact concurrent_composition_occurrences_startup_holds child x y costs i j ids
+    (fun k hk => leaves k hk d _ x y (maps k hk) close) read later n
+
+#print axioms PackedMeasurement.compose_rosterMap
+#print axioms PackedMeasurement.compose_rosterStartup
+
 /-- Complete the map/accounting half of the native roster bridge.
     Successful native decoding yields the actual checked leaf maps at
     their logical positions; the pure right fold is then a theorem, not
@@ -781,6 +822,27 @@ theorem PackedMeasurement.binary_checkedMap (s : PackedSpace) (p q r : PackedMea
     | error e => simp [hl,hr,Bind.bind,Except.bind] at mapped
     | ok b => exact ⟨a,b,rfl,rfl,by simpa [hl,hr,Bind.bind,Except.bind,Pure.pure,Except.pure] using mapped⟩
 
+/-- The checked `pair` and its two-element list counterpart retain the
+    same reusable accountant evidence while using their own ABI encodings. -/
+theorem PackedMeasurement.binary_rosterMap (s : PackedSpace) (p q r : PackedMeasurement)
+    (hp : p.input = s.kind) (hq : q.input = s.kind) (list : Bool)
+    (made : (if list then PackedMeasurement.compose [p,q] else p.pair q) = .ok r)
+    (space : r.inputSpace = s) (child : Bool → Protocol (ValidInput s.domain) Q A)
+    (left : ∀ d g (x y : ValidInput s.domain), (show s.kind.Meas Value from hp ▸ p.value).map d = .ok g →
+      MetricSpace.close s.domain s.metric x.val y.val d → RosterLeafPrivacy (child false) x y g)
+    (right : ∀ d g (x y : ValidInput s.domain), (show s.kind.Meas Value from hq ▸ q.value).map d = .ok g →
+      MetricSpace.close s.domain s.metric x.val y.val d → RosterLeafPrivacy (child true) x y g) :
+    r.RosterMapSound s space (concurrentProtocol child fixedRosterCharge [false,true]) := by
+  intro d g x y mapped close
+  obtain ⟨a,b,ha,hb,rfl⟩ := binary_checkedMap s p q r hp hq list made space d g mapped
+  let costs : Bool → PrivacyGuarantee | false => a | true => b
+  exact concurrent_composition_privacy child x y costs false true [] (by decide) fun k _ => by
+    cases k
+    · exact left d a x y ha close
+    · exact right d b x y hb close
+
+#print axioms PackedMeasurement.binary_rosterMap
+
 /-- A successful singleton list map returns its leaf's actual map,
     with no promotion, summation, or rounding. -/
 theorem PackedMeasurement.singletonList_nativeMap_iff (s : PackedSpace)
@@ -796,5 +858,19 @@ theorem PackedMeasurement.singletonList_nativeMap_iff (s : PackedSpace)
   dsimp only [PackedMeasurement.onSpace]
   rw [fold]
   rfl
+
+/-- A singleton's exact emitted map is the child's map; no accounting
+    promotion or mixture witness is lost in this case. -/
+theorem PackedMeasurement.singletonList_rosterMap (s : PackedSpace) (p r : PackedMeasurement)
+    (key : p.input = s.kind) (made : PackedMeasurement.compose [p] = .ok r)
+    (ps : p.inputSpace = s) (rs : r.inputSpace = s) {child : Protocol (ValidInput s.domain) Q A}
+    (sound : p.RosterMapSound s ps child) : r.RosterMapSound s rs child := by
+  intro d g x y claim close
+  obtain ⟨_,_,fold⟩ := ordered_execution s.kind ⟨p,key⟩ [] r made
+  dsimp only [PackedMeasurement.onSpace] at claim
+  rw [fold] at claim
+  exact sound d g x y claim close
+
+#print axioms PackedMeasurement.singletonList_rosterMap
 
 end OpenDP.Dynamic

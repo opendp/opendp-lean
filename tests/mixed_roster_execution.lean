@@ -1197,8 +1197,6 @@ private theorem chunkedDriverEvent_eq (x : Input) (analyst : AnalystWithStartup)
       rw [Compact.Sampler.replay_eq,List.nil_append,flat]
       exact ran
 
-#print axioms chunkedDriverEvent_eq
-
 /-- Reuse the existing ABI-map bound for the joint observation of the
     chunked pure driver. This is not an adapter for opaque runtime worlds. -/
 private theorem chunkedDriverMap_privacy (r : PackedMeasurement) (same : r.inputSpace = space)

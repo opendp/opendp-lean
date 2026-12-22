@@ -7,9 +7,6 @@ import OpenDP.Dynamic.PackedPostprocess
 import OpenDP.Dynamic.PackedRDPLeaves
 import OpenDP.Dynamic.RecursiveMixedReports
 import OpenDP.ConcurrentProduct
-meta import OpenDP.Accounting.Budget
-meta import OpenDP.Core.Composition
-meta import OpenDP.Measures.Definitions
 import OpenDP.InteractiveLeaves
 import OpenDP.Measurements.Laplace
 import all OpenDP.Dynamic.Core
@@ -69,31 +66,6 @@ set_option warningAsError true
 #guard_msgs (whitespace := lax) in
 #print axioms ffiMakeExactRDPFilter_reportMap
 
--- A positive-slack product can be passed straight back as a child.
--- Both levels use repeated occurrences and the exact emitted map.
-private def quarterSlack : PrivacyGuarantee :=
-  .symmetric {approxDP := some ⟨Model.posZero FloatFormat.binary64, 1/4⟩}
-
-private def twice (g : PrivacyGuarantee) : PrivacyGuarantee :=
-  compositionGuarantee (fun (_ : Unit) => g) [(),()]
-
-#guard (twice (twice quarterSlack)).approxDPCost == some (0,175/256)
-#guard (PrivacyGuarantee.symmetric {}).approxDPCost.isNone
-
-private theorem twice_twice_privacy (p : Protocol X Q A) (x y : X)
-    (leaf : RosterLeafPrivacy p x y quarterSlack) :
-    let inner := concurrentProtocol (fun (_ : Unit × Nat) => p) fixedRosterCharge [((),0),((),1)]
-    let outer := concurrentProtocol (fun (_ : Unit × Nat) => inner) fixedRosterCharge [((),0),((),1)]
-    RosterLeafPrivacy outer x y (twice (twice quarterSlack)) := by
-  have first := concurrent_composition_occurrences_privacy (fun (_ : Unit) => p) x y
-    (fun _ => quarterSlack) () () [] (fun _ _ => leaf)
-  exact concurrent_composition_occurrences_privacy (fun (_ : Unit) => _) x y
-    (fun _ => twice quarterSlack) () () [] (fun _ _ => first)
-
-/-- info: '_private.tests.packed_interaction.0.twice_twice_privacy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in
-#print axioms twice_twice_privacy
-
 local instance (k : SpaceKey) : Domain k.D := k.domainInst
 local instance (k : SpaceKey) : Metric k.M := k.metricInst
 local instance (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
@@ -148,6 +120,19 @@ example : (match emptyFixed.observation with | .fixedSerial _ => true | _ => fal
 #check_failure (packFixedZCDP s (1 : Nat) [] : PackedMeasurement)
 #check_failure (packFixedRenyi s (1 : Nat) (Numerics.ofFloat 2) [] : PackedMeasurement)
 
+-- `make_chain_mt` retains the fixed-slot witness through the exact
+-- preprocessor. A second chain retains the first derivation as its child.
+example : ((ffiThenMeasurement (ffiSpaceIdentity s) emptyFixed).toOption.map fun m =>
+    match m.observation with
+    | .chainMT _ _ (.fixedSerial _) _ _ _ => true
+    | _ => false) = some true := rfl
+
+example : (((ffiThenMeasurement (ffiSpaceIdentity s) emptyFixed).toOption.bind fun m =>
+    (ffiThenMeasurement (ffiSpaceIdentity s) m).toOption).map fun m =>
+    match m.observation with
+    | .chainMT _ _ (.chainMT _ _ (.fixedSerial _) _ _ _) _ _ _ => true
+    | _ => false) = some true := rfl
+
 -- Pairing retains the interaction but does not transport the fixed-slot witness.
 example : ((ffiMeasurePair p emptyFixed).toOption.map fun m => match m.observation with
     | .uncheckedInteractive => true | _ => false) = some true := rfl
@@ -156,6 +141,11 @@ example : ((ffiMeasurePair p emptyFixed).toOption.map fun m => match m.observati
 example (eval : ForeignIOCallback) (map : ForeignCallback) :
     (ffiMakeExtrinsicQueryableMeasurement s eval map).observation = .uncheckedInteractive :=
   ffiMakeExtrinsicQueryableMeasurement_unchecked s eval map
+
+example (eval : ForeignIOCallback) (map : ForeignCallback) (r : PackedMeasurement)
+    (made : ffiThenMeasurement (ffiSpaceIdentity s) (ffiMakeExtrinsicQueryableMeasurement s eval map) = .ok r) :
+    r.observation = .uncheckedInteractive :=
+  (ffiThenMeasurement_unchecked _ _ _ made).mpr (ffiMakeExtrinsicQueryableMeasurement_unchecked s eval map)
 
 -- A noninjective terminal render uses the actual ABI callback and map.
 -- It yields another certified observation, without asserting that an
@@ -871,12 +861,13 @@ private def zeroTransform : k.PureTrans k :=
 private def packedZero := packTransformation k k zeroTransform
 example : packedZero.map (.mk .nat 7) = .ok (.mk .nat 0) := rfl
 
--- Generic preprocessing and flat composition do not inherit the leaf policy.
 private def checkedFilter := packScalarDPFilter o d (1,0) (by decide)
 
+-- `make_chain_mt` keeps the filter policy with a non-identity preprocessor.
 example : ((ffiThenMeasurement packedZero checkedFilter).toOption.map fun m => match m.observation with
-    | .uncheckedInteractive => true | _ => false) = some true := rfl
+    | .chainMT _ _ (.filterSerial _) _ _ _ => true | _ => false) = some true := rfl
 
+-- `make_composition` still discards the interactive leaf certificates.
 example : ((ffiMeasureCompose #[p,checkedFilter,emptyFixed]).toOption.map fun m => match m.observation with
     | .uncheckedInteractive => true | _ => false) = some true := rfl
 

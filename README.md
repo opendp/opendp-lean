@@ -111,6 +111,16 @@ query examples.
 - [A Programming Framework for OpenDP](https://opendp.org/files/2025/11/opendp_programming_framework_11may2020_1_01.pdf):
   the conceptual framework underlying the research.
 
+## Naming convention
+
+Prefer the names used by the OpenDP library in public APIs, documentation,
+examples, and new code. Use a different name when it makes a meaningful
+semantic distinction clearer, and document how it relates to OpenDP.
+
+For example, use `make_chain_mt` for chaining a transformation into a
+measurement, and `make_composition` for composing measurements on the same
+input. Use `pair` when referring to the tuple-returning binary helper.
+
 ## Feedback
 
 Research discussion and feedback are welcome through

@@ -21,13 +21,6 @@ def resultWorld (result : EST.Out E IO.RealWorld A) : Void IO.RealWorld :=
   match result with
   | .ok _ u | .error _ u => u
 
-/-- The public result tag, without the runtime token. In particular a
-    declared error and a denial with the same tag are not distinguished. -/
-def resultTag (result : EST.Out E IO.RealWorld A) : Except E A :=
-  match result with
-  | .ok a _ => .ok a
-  | .error e _ => .error e
-
 /-- The outcome and final world of an admitted release, after its parent
     finalizer. The finalizer changes neither the release value nor its error. -/
 def submissionResult (result : EST.Out Error IO.RealWorld Value)
@@ -35,19 +28,6 @@ def submissionResult (result : EST.Out Error IO.RealWorld Value)
   match result with
   | .ok a _ => .ok a u
   | .error e _ => .error e u
-
-theorem observeAdapt (f : E → F) (action : EIO E A) (w : NativeSession.World) :
-    (resultWorld (EIO.adapt f action w),resultTag (EIO.adapt f action w)) =
-      (resultWorld (action w),(resultTag (action w)).mapError f) := by
-  unfold EIO.adapt
-  cases action w <;> rfl
-
-theorem observeSubmissionResult (r : EST.Out Error IO.RealWorld Value) (u : NativeSession.World) :
-    (resultWorld (submissionResult r u),resultTag (submissionResult r u)) = (u,resultTag r) := by
-  cases r <;> rfl
-
-#print axioms observeAdapt
-#print axioms observeSubmissionResult
 
 /-- Law of the successful tagged values of an actual call, with no
     renormalization. The corresponding completion theorem accounts for
@@ -87,21 +67,6 @@ noncomputable def observedSubmissionStepLawOn {Ω : Type} [MeasurableSpace Ω]
     (μ : Measure Ω) (atState : S → Void IO.RealWorld → Prop)
     (call : EIO Error Value) (before : Ω → Void IO.RealWorld) : Law (S × Option Value) :=
   fun (s,a) => μ {ω | ∃ u, atState s u ∧ call (before ω) = submissionResponse a u}
-
-/-- The exact ABI tag jointly with the state of the world carrying it. -/
-def ffiQueryableOutcomeEvent {Ω : Type} (atState : S → Void IO.RealWorld → Prop)
-    (handle : PackedQueryable) (request : PackedMeasurement) (before : Ω → Void IO.RealWorld)
-    (s : S) (a : Except UInt64 Value) : Set Ω :=
-  {ω | let result := ffiQueryableEval (.queryable handle) request (before ω)
-    atState s (resultWorld result) ∧ resultTag result = a}
-
-/-- The full public ABI result paired with the state of its return world;
-    this does not merge arbitrary errors into a generic denial. -/
-noncomputable def ffiQueryableOutcomeLaw {Ω : Type} [MeasurableSpace Ω]
-    (μ : Measure Ω) (atState : S → Void IO.RealWorld → Prop)
-    (handle : PackedQueryable) (request : PackedMeasurement) (before : Ω → Void IO.RealWorld) :
-    Law (S × Except UInt64 Value) :=
-  fun (s,a) => μ (ffiQueryableOutcomeEvent atState handle request before s a)
 
 /-- Observe the exported response and the owned state in its return world. -/
 noncomputable def ffiQueryableEvalStepLaw {Ω : Type} [MeasurableSpace Ω]

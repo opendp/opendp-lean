@@ -309,12 +309,19 @@ def PackedSpace.SerialPolicySound (s : PackedSpace)
 
 /-- A packed one-shot contract is about the exact executable program.
     A handle-producing program does not carry a one-shot obligation. -/
-inductive PackedObservation (k : SpaceKey) (r : k.Meas Value) where
-  | oneShot (premise : NativeSession.Guard → Prop) (valid : ∀ g, premise g → Contextual.Sound g r)
-      (cert : Prop) (sound : cert → k.Builtin ∧ ∃ m : k.SamplerMeas Value, k.MeasurementRefines r m)
-  | fixedSerial (sound : FixedSerialObservation k r)
-  | filterSerial (sound : FilterSerialObservation k r)
-  | uncheckedInteractive
+inductive PackedObservation : (k : SpaceKey) → k.Meas Value → Type where
+  | oneShot {k r} (premise : NativeSession.Guard → Prop) (valid : ∀ g, premise g → Contextual.Sound g r)
+      (cert : Prop) (sound : cert → k.Builtin ∧ ∃ m : k.SamplerMeas Value, k.MeasurementRefines r m) : PackedObservation k r
+  | fixedSerial {k r} (sound : FixedSerialObservation k r) : PackedObservation k r
+  | filterSerial {k r} (sound : FilterSerialObservation k r) : PackedObservation k r
+  /-- Reuse the child's observation after the exact preprocessor. Its
+      stability obligation is `f.assumptions`; `agreement` is the separate
+      local obligation for a foreign descriptor comparator. -/
+  | chainMT {k j : SpaceKey} {r : k.Meas Value} (f : k.Trans j) (child : j.Meas Value)
+      (observation : PackedObservation j child) (agreement : Prop)
+      (descriptors : agreement → f.outputDomain = child.inputDomain ∧ f.outputMetric = child.inputMetric)
+      (exactProgram : r = f.thenMeasurementUnchecked child Contextual.liftEval) : PackedObservation k r
+  | uncheckedInteractive {k r} : PackedObservation k r
 
 structure PackedMeasurement where
   private mk ::
@@ -335,17 +342,17 @@ structure PackedMeasurement where
 abbrev PackedMeasurement.interactive (p : PackedMeasurement) : Bool :=
   match p.observation with
   | .oneShot .. => false
-  | .fixedSerial _ | .filterSerial _ | .uncheckedInteractive => true
+  | .fixedSerial _ | .filterSerial _ | .chainMT .. | .uncheckedInteractive => true
 
 abbrev PackedMeasurement.certified (p : PackedMeasurement) : Prop :=
   match p.observation with
   | .oneShot _ _ cert _ => cert
-  | .fixedSerial _ | .filterSerial _ | .uncheckedInteractive => False
+  | .fixedSerial _ | .filterSerial _ | .chainMT .. | .uncheckedInteractive => False
 
 abbrev PackedMeasurement.assumptions (p : PackedMeasurement) (g : NativeSession.Guard) : Prop :=
   match p.observation with
   | .oneShot premise .. => premise g
-  | .fixedSerial _ | .filterSerial _ | .uncheckedInteractive => False
+  | .fixedSerial _ | .filterSerial _ | .chainMT .. | .uncheckedInteractive => False
 
 theorem PackedMeasurement.sound (p : PackedMeasurement) (h : p.certified) :
     p.input.Builtin ∧ p.interactive = false ∧ ∃ m : p.input.SamplerMeas Value,
@@ -353,14 +360,14 @@ theorem PackedMeasurement.sound (p : PackedMeasurement) (h : p.certified) :
   rcases p with ⟨k,r,obs⟩
   cases obs with
   | oneShot premise valid cert sound => exact ⟨(sound h).1,rfl,(sound h).2⟩
-  | fixedSerial | filterSerial | uncheckedInteractive => exact h.elim
+  | fixedSerial | filterSerial | chainMT | uncheckedInteractive => exact h.elim
 
 theorem PackedMeasurement.valid (p : PackedMeasurement) (g : NativeSession.Guard)
     (h : p.assumptions g) : p.interactive = false ∧ Contextual.Sound g p.value := by
   rcases p with ⟨k,r,obs⟩
   cases obs with
   | oneShot premise valid cert sound => exact ⟨rfl,valid g h⟩
-  | fixedSerial | filterSerial | uncheckedInteractive => exact h.elim
+  | fixedSerial | filterSerial | chainMT | uncheckedInteractive => exact h.elim
 
 private abbrev PackedMeasurement.ofLive (k : SpaceKey) (m : k.LiveMeasurement Value) (cert : Prop)
     (sound : cert → k.Builtin ∧ ∃ s : k.SamplerMeas Value, k.MeasurementRefines m.toProgram s) : PackedMeasurement :=
@@ -394,5 +401,48 @@ private theorem PackedMeasurement.ofProgram_unchecked (k : SpaceKey) (r : k.Meas
   · rfl
   · exact ⟨False.elim,fun h => Bool.noConfusion (valid g h).1⟩
 
+
+private def PackedObservation.hasInteractiveContract {k : SpaceKey} {r : k.Meas Value}
+    (o : PackedObservation k r) : Bool :=
+  match o with
+  | .oneShot .. | .uncheckedInteractive => false
+  | .fixedSerial _ | .filterSerial _ | .chainMT .. => true
+
+private def PackedMeasurement.ofChainMTProgram {k : SpaceKey} (q : PackedMeasurement)
+    (f : k.Trans q.input) (agreement : Prop)
+    (descriptors : agreement → f.outputDomain = q.value.inputDomain ∧ f.outputMetric = q.value.inputMetric)
+    (cert : Prop) (sound : cert → k.Builtin ∧ q.interactive = false ∧
+      ∃ m : k.SamplerMeas Value, k.MeasurementRefines (f.thenMeasurementUnchecked q.value Contextual.liftEval) m)
+    (premise : NativeSession.Guard → Prop)
+    (valid : ∀ g, premise g → q.interactive = false ∧ Contextual.Sound g (f.thenMeasurementUnchecked q.value Contextual.liftEval)) :
+    PackedMeasurement :=
+  let base := ofProgram k (f.thenMeasurementUnchecked q.value Contextual.liftEval) q.interactive cert sound premise valid
+  ⟨k,base.value,if q.observation.hasInteractiveContract then
+    .chainMT f q.value q.observation agreement descriptors rfl else base.observation⟩
+
+private theorem PackedMeasurement.ofChainMTProgram_certified {k : SpaceKey} (q : PackedMeasurement) (f : k.Trans q.input)
+    (agreement descriptors cert sound premise valid) :
+    (ofChainMTProgram q f agreement descriptors cert sound premise valid).certified ↔ cert := by
+  rcases q with ⟨j,r,o⟩
+  cases o <;> first | rfl | exact ⟨False.elim, fun h => Bool.noConfusion (sound h).2.1⟩
+
+private theorem PackedMeasurement.ofChainMTProgram_assumptions {k : SpaceKey} (q : PackedMeasurement) (f : k.Trans q.input)
+    (agreement descriptors cert sound premise valid g) :
+    (ofChainMTProgram q f agreement descriptors cert sound premise valid).assumptions g ↔ premise g := by
+  rcases q with ⟨j,r,o⟩
+  cases o <;> first | rfl | exact ⟨False.elim, fun h => Bool.noConfusion (valid g h).1⟩
+
+private theorem PackedMeasurement.ofChainMTProgram_interactive {k : SpaceKey} (q : PackedMeasurement) (f : k.Trans q.input)
+    (agreement descriptors cert sound premise valid) :
+    (ofChainMTProgram q f agreement descriptors cert sound premise valid).interactive = q.interactive := by
+  rcases q with ⟨j,r,o⟩
+  cases o <;> rfl
+
+private theorem PackedMeasurement.ofChainMTProgram_unchecked {k : SpaceKey} (q : PackedMeasurement) (f : k.Trans q.input)
+    (agreement descriptors cert sound premise valid) :
+    (ofChainMTProgram q f agreement descriptors cert sound premise valid).observation = .uncheckedInteractive ↔
+      q.observation = .uncheckedInteractive := by
+  rcases q with ⟨j,r,o⟩
+  cases o <;> simp [ofChainMTProgram, ofProgram, PackedMeasurement.interactive, PackedObservation.hasInteractiveContract]
 
 end OpenDP.Dynamic
