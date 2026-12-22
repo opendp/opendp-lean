@@ -114,6 +114,20 @@ Decisions this fixes:
   present fact with δ = 1 or infinite ε is still vacuous by definition; no
   notion of a "nontrivial" fact is introduced. Constructors can therefore
   fail: see Composition for the case that forces this.
+- **Soundness, availability and eligibility are separate.** A map that
+  returns `none` at every distance satisfies `advertised` and proves
+  nothing useful.
+
+  | Property | Meaning |
+  |---|---|
+  | Soundness | Every emitted fact is true (`private'`) |
+  | Availability | At least one supported distance yields the promised representation |
+  | Eligibility | The requested accountant can consume the guarantee |
+
+  A constructor with a declared calibration distance proves availability at
+  that distance. A composition proves availability under its compatibility
+  conditions. Eligibility is checked by the accountant at admission.
+  Mathematically legitimate trivial bounds are not prohibited.
 - **An odometer** carries the same machine with no map; its contract is the
   pointwise and compensated-moment statements in
   `OpenDP/Odometer/Definitions.lean`. It has no declared guarantee to
@@ -232,11 +246,34 @@ transformation's contract.
 `Protocol.State : Type`, but the derived protocol of a filter that admits
 interactive children must hold heterogeneous child states indexed by a
 `Type 1` request. The executable avoids this because children own their
-state; the derived protocol does not. Decision: child machine states are
-drawn from a closed universe of codes (`MachineKind`, in the manner of the
-existing `Code` / `Value`), so the registry in the derived protocol is in
-`Type`. Making `Protocol.State` universe-polymorphic is the alternative and
-would ripple through the kept composition layer.
+state; the derived protocol does not.
+
+**Preferred: an open catalogue.** `ConcurrentState` already holds
+heterogeneous child states indexed by a small type
+(`child : I → Protocol X Q A`). State the composition theorem for an
+arbitrary small catalogue of checked requests:
+
+```lean
+I : Type
+catalogue : I → Request D K
+```
+
+The large request objects stay outside the registry, which stores catalogue
+indices and child states. Adding a new interactive mechanism then changes no
+central type. The proof obligation is that this covers the dynamically
+selected requests the exported interface permits (for example by indexing
+the catalogue by public transcripts, since an analyst's strategy is a
+function from transcripts to requests) while keeping the mixture witnesses
+uniform over analysts and horizons. This is a spike objective.
+
+**Fallback: a closed universe.** Child machine states are drawn from a closed
+universe of codes (`MachineKind`). It keeps the registry in `Type` but makes
+every new mechanism a change to a central type, decoder and proofs, which
+works against extensibility. Making `Protocol.State` universe-polymorphic is
+the other alternative and would ripple through the kept composition layer.
+
+`MachineKind` in the `Request` sketch above stands for whichever of these is
+adopted.
 
 ### Stateful private mechanisms are sampler machines
 
@@ -308,6 +345,10 @@ structure Resumable (A : Type) where
 
 The bound is required. Without it a machine can yield forever, and neither
 its law nor its normalization is defined without fuel or a limit argument.
+One natural-number bound is a restriction: `bind` can select a continuation
+whose number of calls depends on the sampled result, so sequencing needs a
+uniform bound over continuations. That holds for statically assembled
+pipelines, which is the supported case.
 
 An ill-typed reply to `resume` is a declared failure value, not undefined
 behaviour. The shell performs the call and resumes. The executed object is the pure
@@ -326,6 +367,17 @@ sampler's law. If this lemma is short, nothing in the kept layer is
 restated. If it is not, every composition result has to be redone for
 resumable machines.
 
+**Sequencing law.** The general form, and the decisive result for the
+spike, is a law for `bind` on resumable computations:
+
+```lean
+law env (p.bind f) = (law env p).bind (fun a => law env (f a))
+```
+
+under the fixed-kernel contracts, the history interpretation and the
+uniform call bound. A substitution proof specialized to one composite could
+pass without establishing the architecture; this one cannot.
+
 Rejected as the primary design: writing combinators once against draw and
 call and instantiating them at both laws and the release monad. The proof
 would concern one instantiation and execution another. Lean has no
@@ -339,6 +391,44 @@ Sequencing equations that follow from unfolding the monad (the existing
 Nothing is claimed about the semantics of native primitives.
 
 A two-day spike on `Resumable` precedes the experiment (see below).
+
+### Suspension protocol
+
+**Two kinds of suspension.** Every foreign operation yields, including
+privacy maps and descriptor comparisons, and a cost cannot be charged before
+it is obtained.
+
+| Suspension | Budget status | Argument |
+|---|---|---|
+| Public preparation (map, comparison) | Uncharged | Public data only |
+| Authorized private computation | Charged | May be private |
+
+A submission with a foreign map suspends for preparation, then is admitted
+against a snapshot, as `reserveBudgetQueryWith` in `OpenDP/Queryable.lean`
+already does: the commit is rejected if the generation has moved.
+
+**Resumptions are single-use.** A charged suspension is an already
+authorized computation; resuming it twice would yield two releases for one
+reservation. The reservation ticket enforces:
+
+- exactly one successful consumption of each suspension;
+- binding to the owner, the generation and the expected component;
+- rejection of stale, duplicated and mismatched resumptions;
+- no repeated private execution after a rejection.
+
+This is accounting policy. It is stated as pure transitions and
+machine-checked. Physical atomicity of the mutation is trusted.
+
+**Suspension traffic is private.** Three parties are distinguished: the
+trusted execution environment, the registered user component, and the
+analyst. The privacy claim is about the analyst's observations. A charged
+suspension can carry the private input or an unprivatized intermediate, and
+the sequence and identity of calls can itself depend on private data. The
+driving loop therefore belongs to the trusted execution environment: it is
+binding-internal, it is counted in the trusted shell, and nothing it
+receives is exposed through the public API. "An opaque token is never an
+observation" is necessary but not sufficient, since a loop may also receive
+decoded private values.
 
 ### Failure of a step in progress
 
@@ -381,7 +471,8 @@ Changes here alter signatures, so they are fixed before Phase A.
   | Declared failure | Yes | Live |
   | Infrastructure failure | Yes | Poisoned |
   | Usage error | No | Live |
-  | Suspended (call requested) | Yes | Busy until resumed |
+  | Suspended for preparation | No | Live; commit checks the generation |
+  | Suspended for private computation | Yes | Busy until resumed |
 
 - **A small generic interactive surface:** `submit`, `resume`, `report`,
   `dependencies`, `free`, and a version handshake. The dependency list and
@@ -498,8 +589,14 @@ Each object carries a runtime-visible list of the foreign components it
 depends on and their declared contracts, derived from the construction, with
 a theorem that the listed contracts suffice. A filter built from built-ins
 can later admit a foreign measurement, so the dependencies of a transcript
-are cumulative over admitted submissions and are derived from the accounting
-ledger wherever possible.
+are cumulative over submissions.
+
+Verification dependencies are not the same set as accounting provenance. A
+foreign map that is evaluated for a submission that is then denied has still
+influenced an observable response, so its contract is a dependency of the
+transcript although it is absent from the expenditure ledger. The ledger is
+reused where possible; every foreign operation that was evaluated is
+recorded, admitted or not.
 
 A general shared-state oracle model is deferred. A foreign callback that
 itself submits queries needs an interactive contract or is out of scope.
@@ -599,22 +696,35 @@ A mechanical pass by token use finds 15 files (84 theorems, 3.4k lines) with
 almost no runtime vocabulary. It is a hint for where to look, not a
 classification.
 
-### Step 1. Spike: resumable machine (two days)
+### Step 1. Spike
 
-Define `Resumable` with its call bound, its law against an environment, and
-the shell loop. The loop is host-driven from the start, since this is where
-its shape is fixed: submit returns a call request and the host resumes. Run
-`compose([builtin, foreign])` with a closed privacy theorem under the
-foreign contract, and prove the substitution lemma for it.
+Three objectives, in this order:
+
+1. **Compositional semantics for resumable computations.** Define
+   `Resumable` with its call bound and its law against an environment, and
+   prove the sequencing law for `bind`. The substitution lemma and the
+   foreign-free reduction follow from it. `compose([builtin, foreign])` with
+   a closed privacy theorem under the foreign contract is the smoke test.
+2. **Suspension behaviour.** Pure transitions for preparation and charged
+   suspensions, with the single-use ticket properties proved. A host-driven
+   loop that keeps suspension traffic out of the public API.
+3. **An open catalogue.** The composition theorem over an arbitrary small
+   catalogue of requests, covering dynamically selected requests with
+   uniform witnesses, as the alternative to `MachineKind`.
+
+The original two-day box covered a narrower spike. With three objectives the
+box needs resetting before starting; objective 1 alone is the two-day item.
 
 **Kill criterion.** Stop and reconsider the representation before Phase A if
 any of these holds:
 
-- the substitution lemma is not short, so kept composition theorems would
-  need restating;
-- the law of a foreign-free composite does not reduce to the sampler's law
-  by a short proof;
+- the sequencing law is not short, so kept composition theorems would need
+  restating;
+- the single-use properties cannot be stated on the existing reservation
+  transitions;
 - the shell loop cannot be kept free of policy.
+
+Failing objective 3 is not a kill: the fallback is the closed universe.
 
 This document is revised from what the spike finds. Its signatures are
 unchecked and are expected to change.
@@ -647,12 +757,12 @@ Proposed thresholds, to be confirmed before starting:
 | Premises of the final privacy theorem | None |
 | Imports of `OpenDP/Dynamic/` by the migrated case | Codec and descriptors only |
 | New implementation plus proof for the case | At most 2,000 lines |
-| Trusted shell | At most 150 lines, no policy decisions |
+| Trusted shell, including each binding's driving loop | At most 150 lines, no policy decisions |
 | Superseded native policy code for the case | Deleted |
 | Time box | Two weeks |
 
-Missing a bar is a finding to report, not something to proof-engineer
-around.
+The bars are diagnostic targets. Missing one is a finding to report, not
+something to proof-engineer around.
 
 ### Step 3. Phase B: mixed and stateful
 
