@@ -166,7 +166,56 @@ person fitting. Packed complete-window regression and moment views cache
 source row indices for the selected slots. The unchanged exact reducer reads
 operands directly from the packed buffer, without copying aligned numeric
 rows. Lean proves that the observations and their order match the
-logical-row path. Grouped, mixed, and complete-window planners bind field
+logical-row path. The window equality lowering also allows grouping on the
+current observation's keys while reading operands from their declared lag
+slots. The packed reader does not rebuild key tuples or aligned numeric rows.
+The raw-person and complete-window lowerings share the internal
+`IndexedPersonMoments` carrier. Each indexed evaluator agrees with the
+logical program on the original people. Appending two such blocks adds the
+squared sensitivity and numerical-error bounds separately, before building
+one stability map. A native fixture checks raw and window counts (`10` and
+`4`) in one such workload, including duplicate times and bitwise packed/logical
+parity. In a named timed fixed-effect model, Python `LinearModel(...,
+sample='rows')` and R `dp_equation(..., sample='rows')` opt an equation into
+all original rows of each protected person, including duplicate time slots.
+An equation on this sample cannot use lagged terms. The default still uses
+complete windows (unique occupied slots even with no lags). Lean lowers raw
+terms on the original row cap and windows on their own cap, inside the same
+certified workload. The sample is part of retained coverage: two equations
+with identical terms on these two samples cannot read each other's moments.
+
+For windowed mixed covariance, `panel_formula` in Python and R binds a
+separate raw-row OLS design for the requested panel effects. The covariance
+block keeps its complete windows and current-row keys; the panel block uses
+all original rows and the original person cap. The two reductions remain
+separate. Lean checks their input spaces, rebases the panel decoder, and
+certifies a direct-sum stability bound before calibrating one Gaussian draw.
+Retained panel views preserve the draw identity and the panel rounding
+boundary. Covariance-only projections cannot reopen the panel block. Without
+`panel_formula`, the existing same-window path still shares eligible products.
+The native covariance constructor accepts a complete-window support
+alongside the design and group keys, and retains that support in the checked
+release schema for refits. A native fixture checks the moments and privacy
+map against manually aligned data. Python and R expose this as one formula,
+for example `y ~ lag(x, 1) + (1 | site)`, using current-row grouping and random
+axes on the complete window sample. Explicit retained targets must match the
+root window support, and can only use the covariance slots in the visible
+view. Fixed predictors may interact with categorical terms at current or
+lagged slots. Lean checks that all offsets of one categorical source field
+use the same vocabulary, reference and fallback, and expands that source
+field once before reading its indicators at the requested offsets. The
+combination uses unweighted OLS and current numeric random axes; it does
+not expose IV or lag-one residual covariance. Optional pooled, within, and
+between panel fits use the same complete windows and original protected-person
+membership. Within centers the expanded design and response over each person's
+eligible windows; between weights each person's eligible-window means by their
+window count. People with no eligible windows contribute nothing. Panel reads
+share the covariance workload and draw; their tagged summaries preserve the
+calendar size, lags, and field/offset references so they cannot be used as
+raw-row summaries. Panel prediction takes an already aligned public design
+(e.g. a `lag(x, 1)` column for a within change), or design-column means for
+a between prediction.
+Grouped, mixed, and complete-window planners bind field
 references with `MomentFieldDomain.bindCoordinates`. A shared prefix scan
 supplies offsets for both binding and packed row reads, using the relevant
 layout's widths (including zero-width fields). The scan is proved equal to
@@ -187,13 +236,13 @@ fold reads the same treatment indicators as the logical expansion, including
 multiple factors and chained interactions. A clipped design is computed once
 per row. Explicit design transformations can still emit logical rows for
 composition. Row adjacency counts changes to factor lanes even when the
-numeric payload is identical. Packed mixed fits can also use their existing
-single fixed factor with physical or checked tuple grouping and a separate
-calendar lane. Packed grouped OLS, person-intercept, panel, and mixed
-covariance workloads read fixed-factor coordinates directly inside each
-protected slice. Mixed equality, sparse lag, and native dense calendar
-reducers share a checked reader that keeps keys and slots on the original
-batch. Packed calendar binding checks that every physical block has a
+numeric payload is identical. Packed mixed fits can combine multiple fixed
+factors with physical or checked tuple grouping and a separate calendar
+lane. Grouped, temporal, and mixed fits use the same checked composition
+for indexed factor reads inside protected units. Each reducer supplies its
+own evaluator, and the composition checks domain compatibility and uses
+the logical program for its privacy map. Mixed equality, sparse lag, and
+native dense calendar reducers keep keys and slots on the original batch. Packed calendar binding checks that every physical block has a
 certified indexed executor. The logical mapping supplies the validity and
 stability reference, not a runtime fallback. A custom Lean block without an
 indexed executor can still use the explicit logical calendar program.
@@ -250,29 +299,118 @@ projection, and diagnostic rounding boundaries without decoding a fresh result
 again in the host. In particular, a panel or offset computed from previously
 rounded statistics is not silently replaced by a one-round physical read.
 
-The fitting boundary now has one fresh-fit constructor (`make_checked_fit`).
-`make_fit_layout`, `make_grouped_linear_layout`, `make_mixed_fit_layout` /
-`make_projected_mixed_fit_layout`, and `make_temporal_fit_layout` still compile
+`OpenDP.lean` re-exports the dynamic implementation. Under `OpenDP/Dynamic/`,
+`RowMoments.lean` and `PersonMoments.lean` compile explicit moment workloads,
+`RowFit.lean` handles ordinary fit planning and rounded reads, `PersonFit.lean`
+binds grouped, temporal, and mixed workloads, and `FitRelease.lean` owns the
+shared fitting and retained-release FFI. The exported names and signatures do
+not depend on the implementation module.
+
+Formula decoding produces a Lean `LinearModelSpec` for ordinary equations,
+window-local equations, grouped effects, and mixed fixed effects. The binder
+checks roles before normalization, then canonicalizes each term without
+losing repeated factors within it. It preserves coefficient order, expands
+public vocabularies in their declared order, and returns a layout checked
+against the bounded field domain. Offset and IV roles are checked on the raw
+specification; IV instruments must be distinct numeric roles and cannot also
+occur in control terms. The family-specific planners still check sample
+support, random-effect keys, and estimator options.
+
+Timed fixed-effect, mixed covariance, and explicit temporal moment plans
+bind their public sample and local field/lag references through
+`PersonSampleSpec`. Original rows and zero-lag unique slots are distinct
+sample identities: the former retain duplicate slots and the original row
+cap. Fixed effects require the declared lags to match the referenced lags;
+explicit moment workloads can require additional lags to restrict eligibility.
+Windowed covariance requires a nonempty lag set and keeps current-row group
+keys. Retained temporal selection matches the sample before translating
+operands; a grouped panel on aligned rows also checks its full window basis.
+
+Lean checks formula eligibility separately from mass handling. Bounded
+nonnegative scalar weights are allowed for least squares (including offsets),
+not for IV, panel, or covariance plans. An unweighted fixed-size row domain
+can supply a public count, never a private sum of weights. The linear solver
+and slope-condition diagnostic use the same intercept-centering rule:
+ordinary unweighted fits floor the count at one; grouped fits retain any
+positive count and otherwise use one; weighted fits require a positive
+released weight sum. A no-intercept fit does not center or require that sum.
+Status reports use the original released mass, not the adjusted denominator.
+These rules do not change panel normalization or the IV rank checks.
+
+Single and joint row layouts derive a `FitRowWorkload` before transport is
+chosen. Request inspection, packed and logical compilation, and each block
+of a blockwise plan use this same bounded basis and ordered request list.
+Extra monomials extend one specified basis; they are not broadcast across
+blocks. Grouped pooled and temporal fixed-effect statistics use the same
+singleton-product lowering, resolving operands against the bound raw or
+aligned basis. Packed grouped fits, temporal fits, and windowed covariance
+pass ordered pair requests, precision allocation, and explicit raw or
+complete-window support through `PersonFitEqualityWorkload`. Its packed key
+reader agrees with the logical reader: unkeyed, legacy physical slots, and
+explicit logical projections (including an empty projection) remain distinct.
+`MixedFitWorkload` binds the covariance and eligible same-sample panel
+requests as one ordered union, with one key plan and one precision policy.
+Raw covariance sends that union to the person pair/lag compiler; windowed
+covariance accepts only equality requests on its aligned sample and cannot
+interpret a residual lag-one request there. The shared compiler returns
+ordered sparse decoder rows directly to Lean callers and encodes them as
+wire values only for publication. The pair and lag normalizations are unchanged.
+
+When compatible blocks are physically disjoint, `MomentWorkloadBlock`
+checks each decoder against its own width before appending. Temporal
+partitions, an independent raw panel beside covariance, and blockwise row
+plans use the same decoder concatenation: keep the first rows unchanged and
+shift the second rows by the first physical width. Temporal plans still add
+squared sensitivity and error separately in the dataset program. Already
+certified transformations use the direct-sum bound on their actual maps.
+Neither operation makes a measurement or aliases across distinct samples.
+
+The fitting boundary has one fresh-fit constructor (`make_checked_fit`).
+Fresh fits and moments-only release bind the same checked root layout and
+physical decoder. Fitting then checks the requested consumer against that
+root before calibration; moments-only release binds no solver. Retained
+refits still check the visible schema separately, so root coverage does not
+make a hidden statistic readable.
+`make_fit_layout`, `make_grouped_linear_layout`, `make_mixed_fit_layout`, and
+`make_temporal_fit_layout` still compile
 private-input transformations. A plan may instead bind an existing ordinary
 workload (`bind_fit_layout` or `bind_mapped_fit_layout`). Statistics-only
-execution uses `make_fit_moment_release` or a compiled transformation followed
-by Gaussian noise. Retained-data operations are separate: `project_fit_moments`,
-`mixed_fit_selection`, `mixed_panel_projection`, and `temporal_fit_selection`
-do not solve. Ordinary and grouped formula projection encode only a checked
-logical target (`fit_projection_target` or `grouped_projection_target`);
-`project_fit_moments` binds it directly against the visible release. These
-projection routes do not build a target transformation or calculate sensitivity.
+execution uses `make_fit_moment_release` for every family. It shares the
+retained result format with fresh fits and `decode_fit_moment_release` imports.
+The result carries one physical draw and an optional tagged rounded cache.
+Ordinary, joint, grouped, mixed, and temporal model views
+share the `project_retained_fit` and `refit_retained_fit` wire operations.
+Projection never solves. For a rounded cache it returns the selected cached
+statistics and their indices; for a physical view it returns decoder rows
+without receiving the draw. Ordinary and grouped formula projection encode
+only a logical target (`fit_projection_target` or `grouped_projection_target`)
+and bind it against the visible release. Mixed panel projection separately
+materializes a rounded cache for panel diagnostics without fitting. None of
+these paths compile a target transformation or calculate sensitivity.
 Temporal formula projection and refit likewise bind public lag windows and
 logical equation requirements without compiling a target reduction. Refits
 select from the visible windows first, then read the corresponding rows of the
-original physical draw; hidden root windows are not eligible.
+original physical draw; hidden root windows are not eligible. Covariance and
+windowed refits share `MomentReleaseSelection` for this visible-to-root
+lookup. All four fitting routes use `MomentReleaseLayout` for the physical
+width and sparse decoder. The shared carrier check rejects nonfinite draws;
+rounded consumers keep per-slot unavailability, while covariance reads the
+exact rational values of the same physical draw. Estimator-specific support
+and visibility checks still run before selecting decoder rows.
 Covering formula candidates are compared by design, clip, and factor metadata
 rather than request order; the fitting results still follow request order.
-`fit_plan_released_moments`, `refit_linear`, `refit_linear_target`, `refit_mixed_release`,
-`refit_mixed_panel`, and `fit_temporal_release` solve without reading private
-input or drawing noise. Ordinary covering and joint refits check all consumer
-requirements against the visible tag before solving and read the summaries
-in that release's basis, without first materializing a target projection.
+Retained refits solve without reading private input or drawing noise.
+Ordinary formula refits pass public consumer specifications and either their
+target space or their explicit checked plan to `refit_retained_fit`. Both bind consumer requirements against
+the visible tag before solving and read the summaries in that release's
+basis, without first materializing a target projection.
+Named row and temporal penalty paths send one target and a list of penalties
+to Lean. Every penalty reads the same selected moments. The temporal path
+rounds the requested physical slots once for all penalties.
+Row, grouped, mixed, and temporal summaries use the same Lean diagnostic
+calculation. For mixed fits the residual component's exact cross-products
+supply fixed-effect conditioning, residual cross-products, and R-squared.
+The covariance-component report describes its separate component solve.
 The standalone Python vector `ReleasedMoments.fit`
 uses `fit_released_moments` for a decoded vector summary without a plan
 handle; it uses the same vector solver and cannot open a measurement. IV is
@@ -285,7 +423,8 @@ statistic has a certified alias, and a new statistic reads its appended slot.
 An alternate mask must match requests in that same workload. Fresh mixed
 fits and combined refits bind covariance and panel reads to one parsed
 root decoder before decoding the physical draw once. Both paths return
-independent result slots. A restricted covariance read composes its
+independent result slots. Panel-only refits bind the grouped consumers directly
+to their checked sparse rows and round each read locally. A restricted covariance read composes its
 visible-to-root indices before selecting decoder rows, and a covariance-only
 projection cannot reopen panel access.
 Temporal projection and refitting share the checked partition binding in
@@ -298,6 +437,12 @@ composes that selection with the root decoder. It rounds only the requested
 target statistics and uses the bound readers for fitting and diagnostics,
 just as a fresh fit does. It needs no host projection call and cannot reopen
 a dropped window or a dropped term within an otherwise matching window.
+Temporal formulas reuse the ordinary factor design compiler within each
+window. The native planner binds its window-local indicator fields to the
+checked person-wise factor map. Packed execution reads those indicators from
+the selected current or lagged row without materializing expanded rows.
+The retained tag records the ordered coding so projection and refit reject a
+changed vocabulary even if its indicator coordinates have the same shape.
 `MomentDecoder` supplies the exact sparse read and binary64 rounding used by
 projections and grouped panel reads. A finite physical draw can yield a
 logical statistic outside binary64 range. Decoded ordinary and grouped
@@ -785,25 +930,30 @@ group must match that declaration. Supply public `max_units` and
 counts edits of these records. The planner uses equality reductions
 on the existing grouped carrier and needs no time key.
 
-The grouped plan shares the ordinary Gram $T_I$ with the other
-consumers. For a random intercept it also includes the person-divided
-Gram $T_P$, the row count $N$, and the nonempty-person count $g$.
+A person random intercept uses the same mixed covariance workload and
+consumer as random slopes and crossed effects. Its moments include the
+ordinary Gram $T_I$, the person-divided Gram $T_P$, the row count $N$,
+and the nonempty-person count $g$.
 Empty groups contribute zero. The fitted fixed effects come from
 the ordinary native OLS solver. With $c=(-\widehat\beta,1)$ the
 variance fit minimizes
 $\|D\theta-(c^\top T_Pc,c^\top T_Ic)^\top\|_2^2$ for
 $\theta\ge 0$ and $D=[[N,g],[N,N]]$. The native solver compares the
 feasible raw solution, both nonnegative axis solutions and zero.
-The variance result reports `interior`, `boundary`,
-`unavailable_counts` or `unavailable_design`. Counts with
-$g\le0$ or $g\ge N$ and numerical rank deficiency make the variance
-fit unavailable. The fixed fit remains available when its own solve
-succeeds. A feasible variance estimate can still have large error.
+Counts with $g\le0$ or $g\ge N$ make person-intercept variance
+unavailable. The common mixed consumer also withholds components on
+rank or noise-screen failures; the fixed fit remains available when
+its own solve succeeds. A feasible variance estimate can still have
+large error.
 
-The random-intercept route supports one response, public factor
-contrasts, numeric interactions and either intercept setting. It
-requires unit weights and zero penalty. For random slopes, crossed effects,
-and timed residual covariance use the composed fit below. Grouped design
+Grouped fixed-effect and panel designs can use multiple public factors,
+including hierarchical interactions such as `x * factor(g) * factor(h)`.
+They use the ordinary factor coding rules and require an intercept when
+more than one factor is used. Packed execution reads indicators directly
+from the factor lanes; the reference path applies the same checked maps
+within each protected person. These maps do not regroup or remove rows.
+Mixed covariance supports one response and requires unit weights and
+zero penalty. Its fixed design follows the same factor rules. Grouped design
 clipping is not supported. Prediction uses the fixed coefficients and
 requires only the public predictor inputs. The state includes no
 person identifiers or person-specific predictions.
@@ -851,8 +1001,10 @@ block and one independent site block. `0 + t` makes a slope-only block;
 sites are distinct. A person can visit several sites, and sites can recur
 across people. `person` still declares the protected outer record, not the
 statistical grouping. Use numeric products for random terms; fixed terms
-can include one declared categorical factor via `factor(g)`. These fits require one
-unweighted response, pooled OLS, and no offset, penalty or design clipping.
+can include several declared categorical factors and their hierarchical
+interactions, such as `x * factor(g) * factor(h)`, using the ordinary public
+coding rules. These fits require one unweighted response, pooled OLS, and no
+offset, penalty or design clipping.
 
 Supply `time`, public `slots` and `residual_covariance="lag_one"` to add
 adjacency of uniquely occupied consecutive slots of the same person.
@@ -866,8 +1018,17 @@ and the decoder, including trace entries that depend on group sizes.
 The checked pair/calendar workload measures one sparse physical basis for
 $T_a=W^\top Q_a W$ and $D_{ab}=\operatorname{tr}(Q_aK_b)$, where $W=[X,y]$.
 Equality probes $Q_a$ divide by the original group size. The identity
-probe gives pooled OLS. The generally nonsymmetric $D$ is not averaged
-with its transpose. The fit minimizes $\|D\theta-r\|_2^2$, with
+probe gives pooled OLS. For $n$ endpoints and $q$ components, the logical
+covariance prefix stores $q n(n+1)/2$ upper-triangular $T$ entries followed
+by $q^2$ ordered $D$ entries. Reordered views canonicalize the endpoint pair
+in $T$, but never transpose $D$: its normalization depends on the outer
+component. The sparse physical basis still shares requests only via checked
+moment identities. Mixed tag 13 identifies the triangular layout; tag 11
+still reads the original square layout, including its original panel offset.
+In the four-endpoint, six-component regression fixture, this reduces the
+logical decoder from 132 to 96 rows without changing the 61-coordinate
+physical draw or its calibrated scale.
+The fit minimizes $\|D\theta-r\|_2^2$, with
 $r_a=c^\top T_a c$ and $c=(-\widehat\beta,1)$. The objective constrains
 random blocks to PSD and residual variance to $v\ge 0$ (or $v\ge2|h|$
 with lag covariance $h$). The latter bound suffices for any allowed
@@ -1206,7 +1367,9 @@ separate samples, but share one calibrated Gaussian release. This is not
 `residual_covariance="lag_one"`, raw pairwise occupancy, or Yule–Walker.
 
 Lean aligns each person independently, using a sparse occupied-slot
-index with duplicate markers. For positive offsets `L`, public row cap
+index with duplicate markers. Packed windows cache source row indices and
+read each operand through the same checked field reader used by calendar
+reductions. For positive offsets `L`, public row cap
 `b` and slot count `S`, the aligned cap is `min(S - max(L), b - |L|)`
 (with subtraction truncated at zero and `max(∅) = 0`). The earliest usable
 target has `|L|` distinct predecessors before every usable target. The
@@ -1217,6 +1380,13 @@ on the input person domain before calibration. Python's
 domain, where a factor is `(field_index, component_index, offset)` and an
 empty factor list requests complete-window mass. Compile these separately
 from raw calendar requests.
+
+Retained temporal reads first match the whole sample, then translate each
+factor of a requested product to the source field basis. Lean checks the
+selected source term against that translation, retaining repeated factors
+and target order. Thus a reordered weighted equation can reuse the same
+draw; an equation requiring a different set of offsets cannot read those
+statistics as if they came from its own sample.
 
 ```python
 fit = dp.LinearModel(
@@ -1239,7 +1409,14 @@ dp_lm_refit(fit, formula=y ~ lag(y,1) + x, alpha=.5)
 
 Numeric interactions, multiple responses, contemporaneous nonnegative
 weights and quadratic penalties use the existing least-squares semantics.
-Temporal IV is unweighted and unpenalized; `first_stage=True` (R: `TRUE`)
+With publicly declared factor levels and fallback, use `factor(g)` or
+`factor(lag(g, 1))`, including in interactions such as
+`x * factor(lag(g, 1))`. The ordinary factor coding and hierarchy rules
+apply to these terms. Factors may be controls in 2SLS; the endogenous
+variables and excluded instruments must still be numeric.
+Named equations can inherit, override, or opt out of the shared weight.
+Temporal IV is unweighted and unpenalized and can share a draw with weighted
+least squares; `first_stage=True` (R: `TRUE`)
 in a retained IV refit uses the same windows. Lagging a regressor or
 instrument does not establish exogeneity or remove omitted-person bias.
 A natural AR(1) refit cannot reuse an AR(2)-only draw: it needs its own
@@ -1481,11 +1658,11 @@ hierarchical interactions: all lower-order terms obtained by removing a
 factor must be present. Lean checks this per equation, before building a
 joint workload. Two no-intercept equations with one factor each can share a
 joint workload even though a single equation using both would require an
-intercept. Multi-factor whole-person fits remain unsupported. Joint row
-formulas use the union of their factors in public source-column order, with
-one set of certified factor maps. Multi-factor workloads use generic
-polynomial moment certificates; the partition optimization described below
-applies to a single factor.
+intercept. Joint row formulas use the union of their factors in public
+source-column order, with one set of certified factor maps. Unclipped row
+workloads with scalar numeric fields can use structured partitions across
+several factors. The existing polynomial planner remains the fallback for
+non-scalar numeric components or an oversized partition.
 
 ```python
 schema = {"g": {"levels": ["A", "B"], "other": "B"},
@@ -1506,10 +1683,14 @@ radius-one vector can represent soft memberships and keeps all its products.
 A tagged summary records the vocabulary, reference, fallback, field roles
 and expanded design so refits require compatible labels as well as shape.
 
-The joint workload groups required monomials by their numeric factors.
-One indicator gates the monomial, repeated occurrences of that indicator
-share a statistic, and a product involving distinct indicators uses an
-empty decoder row. Gated products use whole partition blocks with the
+The workload groups required monomials by their numeric factors, including
+any weight. Within each group it allocates partitions only for maximal
+observed indicator supports; unrelated factor sets do not induce a joint
+Cartesian product. A pooled-only monomial, such as an ungated response
+square, stays pooled. Repeated occurrences of one indicator share a
+statistic, and a product of distinct levels of the same factor uses an
+empty decoder row. The sparse decoder checks each partition read and uses
+the one-hot identities to certify reads that sum over unused levels. Gated products use whole partition blocks with the
 existing angular and numerical bounds. Selected vector components use a
 certified slice of a product, which evaluates one coordinate per level
 and uses the full product geometry only in the certificate. Pooled-only
@@ -1529,10 +1710,58 @@ requested coefficients with only a declared intercept exempted. The
 physical release grows linearly in K for the complete scalar interaction.
 The logical Gram and solver can still be dense.
 
+On the weighted two- and three-factor fixtures in
+`tests/moment_pair_compiler.lean` (64 bounded rows, response Gram included),
+the structured basis matched the polynomial fit moments exactly on the
+fixture inputs. For both the single and joint layouts, the physical width
+and certified one-addition L2 map were:
+
+| Factors | Physical width, polynomial → structured | L2 bound, polynomial → structured |
+| --- | ---: | ---: |
+| 2 | 53 → 33 | 97.719 → 64.133 |
+| 3 | 127 → 61 | 130.042 → 64.133 |
+
+These are workload and calibration checks, not timing or estimator-utility
+measurements.
+
+A mapped joint layout records the bounded input, factor coding, and any
+ordered terms and affine parameters used for clipping separately from the
+consumer summaries. A certified joint row map can therefore bind a workload
+for different responses when its map is identical. Matching output bounds
+alone is not enough: for example, different centers with the same clipping
+radius produce different maps. Lean still reads the legacy mapped-joint tag.
+
+When a bounded row specification needs different maps (for example, two
+clipping radii, or clipped regression and unclipped PCA), Lean groups
+compatible consumers into blocks. It checks each block's workload on the
+same input space and concatenates the physical vectors before one Gaussian
+measurement. Each direct sum uses an outward-rounded square root of the sum
+of the squared child stability bounds at that input distance; these bounds
+already include each child's numerical allowance. A multi-map release has
+`blockwise` coordinates. Each projection selects a complete compatible
+summary from one visible block and keeps its original noise coordinates. It
+cannot use the retained physical draw to recover siblings. The packed path
+checks the shared lane-to-marker binding before compiling any block, then
+reads the original buffer and exact discrete lanes by row index. The moment
+program's physical layout, rounding schedule, and certified map are unchanged.
+Factor readers cache levels rather than one-hot row arrays. Clipped blocks
+still evaluate the needed logical fields for each row and cache the derived
+clipped field; they do not build a full logical input row list. This is not a
+claim of fused reduction or improved timing across maps. A multi-map plan does not expose a single
+`design_rows` transformation or accept extra monomials with unspecified map.
+
 In Python use `plan.mapped_requests` with `plan.design_rows.output_space`.
 In R use `dp_moment_workload(output_domain(plan$design_rows),
-requests = plan$mapped_requests)`. The resulting workload can add consumers
-and bind back using the same certified `design_rows`. The mapped requests
+requests = plan$mapped_requests)`. On packed input, explicit `design_rows`
+decodes and transforms one row at a time, materializing only the final
+logical-row dataset when called directly. A custom workload can add consumers
+and bind back using the same certified `design_rows`. For a supported packed
+design and native row moment program, the binder uses Lean evaluator proofs
+to run that exact program on indexed operands, without constructing the final
+logical-row dataset. The physical blocks, rounding order, stability map,
+and decoder are unchanged. Other transformations retain ordinary checked
+composition; decoder metadata alone does not qualify a workload for indexed
+execution. The mapped requests
 expose primitive partition coordinates for other consumers. Use the
 fitting summary to access the treatment reconstruction. For predictions
 on protected rows, Python's Context accepts `query.sklearn(model, method="predict")`
@@ -1599,7 +1828,12 @@ predictor basis, factor definitions, center, scales and radius agree. They
 share the clipping map before computing moments; projection never re-clips
 rows. A projection can only select entries still present in its source.
 
-Projection copies the logical binary64 statistics and selects the same rows
+Ordinary, joint, and grouped fits bind the visible rounded cache through
+one checked reader. It checks the cache width and coordinate validity before
+selecting slots, keeps unavailable coordinates local to their readers, and
+uses the same ordered release selection as physical decoder views. It does
+not recompute cached statistics from the draw. Projection copies the logical
+binary64 statistics and selects the same rows
 of the source's sparse decoder. For source decoder `L` and selection `P`,
 the projected decoder is `PL`, with the original physical width and Gaussian
 scale. Projections from the same draw have ideal cross-covariance

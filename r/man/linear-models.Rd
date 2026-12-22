@@ -38,7 +38,7 @@ dp_lm_plan(formula, domain, alpha = 0, weight = NULL,
            extra = list(), response_gram = FALSE,
            design_clip = NULL, design_rows = NULL, person = NULL,
            panel = NULL, penalty_matrix = NULL, time = NULL, slots = NULL,
-           residual_covariance = NULL, pooled_gain = 1)
+           residual_covariance = NULL, pooled_gain = 1, panel_formula = NULL)
 dp_lm_measurement(plan, scale, retain_moments = FALSE)
 unit_of(contributions = NULL, changes = NULL, absolute = NULL, l1 = NULL,
         l2 = NULL, local = NULL, identifier = NULL, ordered = FALSE, U = NULL)
@@ -48,7 +48,7 @@ dp_lm(formula, data, privacy_unit, privacy_loss, domain = NULL,
       design_clip = NULL, schema = NULL, person = NULL, max_units = NULL,
       max_rows_per_unit = NULL, response_gram = FALSE, retain_moments = FALSE,
       panel = NULL, penalty_matrix = NULL, time = NULL, slots = NULL,
-      residual_covariance = NULL, pooled_gain = 1)
+      residual_covariance = NULL, pooled_gain = 1, panel_formula = NULL)
 dp_lm_moments(plan, release, scale = NULL)
 dp_lm_refit(plan, moments = NULL, alpha = NULL, formula = NULL,
             response_gram = NULL, penalty_matrix = NULL, panel = NULL,
@@ -90,7 +90,16 @@ dp_lm_predict_temporal(object, targets, history, recursive = FALSE, equation = N
     \code{0:(slots - 1)}. Gaps and duplicates suppress adjacency edges.
     Temporal formula regression uses \code{time} and \code{slots} with
     \code{residual_covariance = NULL}, and requires exactly one row at
-    every required slot within each person.}
+    every required slot within each person. For example,
+    \code{y ~ lag(x, 1) + (1 | site)} fits a lagged numeric predictor
+    and current-row site random intercept together on those same windows
+    with one release. Fixed predictors can include public categorical
+    terms such as \code{factor(lag(group, 1))}. The combination supports
+    unweighted OLS and optional panel fits on the same complete windows,
+    but not lag-one residual covariance. Within and between panel summaries
+    use only each person's eligible windows. Use
+    \code{dp_lm_predict_temporal} for population-mean predictions with
+    public history.}
   \item{pooled_gain}{Experimental public gain on the checked physical
     coordinates used by pooled normal equations in composed covariance
     fits. The default 1 leaves the encoding unchanged. Larger gains may
@@ -102,6 +111,11 @@ dp_lm_predict_temporal(object, targets, history, recursive = FALSE, equation = N
     products to the same release and returns a named list with \code{mixed}
     and the selected effects. A post hoc panel refit requires the original
     retained release to cover the selected products.}
+  \item{panel_formula}{With lagged mixed covariance and \code{panel}, an
+    optional unweighted OLS formula without lags, offsets or random terms.
+    The panel effects use all original person rows, including duplicate slots,
+    while mixed covariance still uses complete windows. Both blocks share
+    one calibrated draw. Omission keeps the existing same-window panel fit.}
   \item{penalty_matrix}{Optional symmetric positive semidefinite penalty
     on the ordered expanded slope coefficients.}
   \item{model}{Fitted state compatible with the tagged moments, or the name
@@ -133,7 +147,11 @@ dp_lm_predict_temporal(object, targets, history, recursive = FALSE, equation = N
     A numeric IV
     equation may include one \code{iv(d, z1 + z2)} term. With a timed
     protected-person domain, RHS terms (including IV roles) may use
-    \code{lag(column, k)} with a positive integer literal below \code{slots}.}
+    \code{lag(column, k)} with a positive integer literal below \code{slots}.
+    For a factor with a public schema, use \code{factor(g)} or
+    \code{factor(lag(g, 1))}, including interactions such as
+    \code{x * factor(lag(g, 1))}. These may be IV controls, but endogenous
+    variables and excluded instruments must be numeric.}
   \item{alpha}{Finite nonnegative sum-of-squares ridge penalty. Refit accepts
     a vector of penalties and returns their fits in order, using \code{NULL}
     for any numerically unavailable fit in the path.}
@@ -166,10 +184,11 @@ Interactions use nonreference deviations when the numeric term also
 appears globally, and include every level otherwise. These rules apply
 after term collection. The plan exposes the expanded order in
 \code{term_columns}. Ridge penalizes the requested coefficient basis.
-Multiple factors require ordinary rows, an intercept and hierarchical
-factor interactions: terms formed by removing a factor must also be present.
-Their physical workload uses generic polynomial certificates. The more
-specialized partition encoding remains available for one factor.
+Multiple factors require an intercept and hierarchical factor interactions:
+terms formed by removing a factor must also be present. The same rules apply
+in grouped and panel fits and in the fixed design of composed covariance fits.
+Ordinary multiple-factor workloads use generic polynomial
+certificates; the specialized partition encoding remains available for one factor.
 For a clipped formula, training uses the complete expanded predictor
 list, and prediction uses the unclipped terms.
 
@@ -187,8 +206,21 @@ unavailable equation has a \code{NULL} result without discarding other fits
 or the requested retained moments, even if every equation is unavailable.
 A standalone fit with \code{retain_moments = TRUE} also returns its valid
 moments with a \code{NULL} model if numerical reconstruction fails.
-Ordinary row equations can override the shared weight using \code{dp_equation(..., weight = "w")},
-or opt out with \code{weight = NULL}. Omission inherits the outer weight.
+Named ordinary or temporal equations can override the shared weight using
+\code{dp_equation(..., weight = "w")}, or opt out with \code{weight = NULL}.
+For ordinary row equations, \code{dp_equation(..., design_clip = list(radius = 2))}
+overrides the plan-wide clip; \code{design_clip = NULL} opts out. Equations
+with different clips share one calibrated release, but have separate moment
+blocks. Project or refit a compatible equation using those retained moments.
+For timed fixed-effect equations, \code{dp_equation(..., sample = "rows")}
+uses every original row of each person, including duplicate time slots, and
+cannot contain lagged terms. The default (or \code{sample = "windows"}) uses
+unique occupied slots with all required lags present. Both samples can be
+specified in one named model for one calibrated release, but a projection
+from one sample cannot read the other.
+Omission inherits the outer weight. A temporal weight must be a contemporaneous
+field; an unweighted temporal IV equation can share the release with weighted
+least squares.
 Project a target plan to inspect its individual summary.
 IV fits use one endogenous column and one or more distinct excluded numeric
 instruments. They require ordinary unweighted, unpenalized rows without design
@@ -199,11 +231,11 @@ establish instrument strength or validity. Prediction uses the observed
 endogenous column and the controls. With \code{response_gram = TRUE},
 \code{dp_lm_residual_crossproducts} projects the structural moments from a
 retained IV fit. For a named joint fit, pass the equation name as \code{model}.
-The grouped route estimates variance components from pooled OLS
-residual moments. It accepts one response and no weights or penalties
-on the random-intercept fit. Prediction is the population mean and
-uses only the fixed predictors. The variance status identifies
-interior, boundary and unavailable fits. A grouped carrier uses one
+Random intercepts, random slopes, and crossed effects use the same
+mixed covariance fit from pooled OLS residual moments. It accepts one
+response and no weights or penalties. Prediction uses only the fixed
+predictors. Variance estimates can be withheld when the component system
+is rank deficient or dominated by noise. A grouped carrier uses one
 outer list per protected person, with each row supplying a key vector
 and the bounded fields.
 
