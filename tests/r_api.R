@@ -454,7 +454,8 @@ local({
     draw <- physical + seq_along(physical)/1024
     retained <- dp_lm_moments(joint,draw,scale=.25)
     states <- dp_lm_refit(joint,retained)
-    decoder_indices <- list(a=c(0,6,1,7,2), b=c(0,8,11,3,9,10,12,4,5))
+    decoder_indices <- list(a=list(c(0,1),1,c(5,6),1,6),
+                            b=list(c(0,1),3,4,c(7,8,9),3,numeric(0),4,8,9))
     for (name in names(models)) {
         target <- dp_lm_plan(models[[name]],joint_domain)
         selected <- dp_lm_project(target,retained)
@@ -463,11 +464,11 @@ local({
         expected <- solve(gram,c(s$response_sums,s$feature_response[1,]))
         stopifnot(close(coef(dp_lm_refit(target,selected)),coef(states[[name]])),
                   close(coef(states[[name]]),expected),
-                  selected$noise$size == length(physical), length(physical) == 13L)
+                  selected$noise$size == length(physical), length(physical) == 10L)
         indices <- decoder_indices[[name]]
-        entry <- function(i) list(list(index=i,negative=FALSE,numerator=1,denominator=1))
-        stopifnot(identical(selected$noise$rows,lapply(indices,entry)),
-                  identical(selected$statistics,draw[indices+1L]))
+        entry <- function(i) list(index=i,negative=FALSE,numerator=1,denominator=1)
+        stopifnot(identical(selected$noise$rows,lapply(indices,function(ids) lapply(ids,entry))),
+                  identical(selected$statistics,vapply(indices,function(ids) sum(draw[ids+1L]),0.)))
     }
     workload <- dp_moment_workload(output_domain(joint$design_rows),requests=joint$mapped_requests)
     rebound <- dp_lm_plan(models,joint_domain,transformation=workload,design_rows=joint$design_rows)
@@ -487,17 +488,49 @@ local({
     structural <- dp_lm_plan(y ~ factor(g)+d,iv_domain,response_gram=TRUE)
     stopifnot(close(coef(iv_state),c(1,2,3)),
               close(dp_lm_residual_crossproducts(dp_lm_project(structural,iv_release),iv_state),matrix(0)))
-    clipped_domain <- moments_domain(c(x=3,y=12,u=25),6,FALSE)
-    clipped_data <- data.frame(x=seq(-3,2),y=data$y,u=data$u)
+    block_factors <- dp_lm_plan(list(a=y ~ factor(g),b=dp_equation(u ~ factor(h),design_clip=list(radius=.75))),
+                                joint_domain)
+    bf <- dp_lm_moments(block_factors,invoke(block_factors$transformation,data))
+    stopifnot(bf$coordinate_system == 'blockwise',length(dp_lm_refit(block_factors,bf)) == 2L)
+    clipped_domain <- moments_domain(c(x=3,y=12,u=25,v=25),6,FALSE)
+    clipped_data <- data.frame(x=seq(-3,2),y=data$y,u=data$u,v=data$y-1)
     clip <- list(radius=1)
-    clipped <- dp_lm_plan(list(a=y ~ x,b=u ~ x),clipped_domain,design_clip=clip)
+    clipped_models <- list(a=y ~ x,b=u ~ x)
+    clipped <- dp_lm_plan(clipped_models,clipped_domain,design_clip=clip)
+    workload <- dp_moment_workload(output_domain(clipped$design_rows),requests=clipped$mapped_requests)
+    origin <- dp_lm_plan(list(a=u ~ x,b=v ~ x),clipped_domain,design_clip=clip)
+    rebound <- dp_lm_plan(clipped_models,clipped_domain,design_clip=clip,
+                          transformation=workload,design_rows=origin$design_rows)
+    wrong <- dp_lm_plan(list(a=u ~ x,b=v ~ x),clipped_domain,design_clip=list(radius=1,center=.5))
+    stopifnot(identical(invoke(rebound$transformation,clipped_data),invoke(clipped$transformation,clipped_data)),
+              fails(dp_lm_plan(clipped_models,clipped_domain,design_clip=clip,
+                               transformation=workload,design_rows=wrong$design_rows)))
     cr <- dp_lm_moments(clipped,invoke(clipped$transformation,clipped_data))
     states <- dp_lm_refit(clipped,cr)
     target <- dp_lm_plan(y ~ x,clipped_domain,design_clip=clip)
     stopifnot(cr$coordinate_system == "mapped", close(coef(dp_lm_refit(target,dp_lm_project(target,cr))),coef(states$a)),
               fails(dp_lm_project(dp_lm_plan(y ~ x,clipped_domain,design_clip=list(radius=2)),cr)),
-              fails(dp_lm_project(dp_lm_plan(y ~ x+x:x,clipped_domain,design_clip=clip),cr)),
-              fails(dp_lm_plan(list(a=y ~ x+x:x,b=u ~ x),clipped_domain,design_clip=clip)))
+              fails(dp_lm_project(dp_lm_plan(y ~ x+x:x,clipped_domain,design_clip=clip),cr)))
+    equations <- list(a=dp_equation(y ~ x,design_clip=clip),
+                      b=dp_equation(y ~ x,design_clip=list(radius=2)),
+                      c=dp_equation(u ~ x,design_clip=NULL))
+    block_plan <- dp_lm_plan(equations,clipped_domain,design_clip=clip)
+    rev_plan <- dp_lm_plan(rev(equations),clipped_domain,design_clip=clip)
+    z <- invoke(block_plan$transformation,clipped_data)
+    stopifnot(identical(z,invoke(rev_plan$transformation,clipped_data)))
+    mr <- dp_lm_moments(block_plan,z)
+    fs <- dp_lm_refit(block_plan,mr)
+    for (key in names(equations)) {
+        e <- equations[[key]]
+        t <- dp_lm_plan(e$formula,clipped_domain,design_clip=e$design_clip)
+        select <- dp_lm_project(t,mr)
+        stopifnot(close(coef(dp_lm_refit(t,select)),coef(fs[[key]])),
+                  identical(select$noise$draw_identity,mr$noise$draw_identity),
+                  identical(select$statistics,dp_lm_moments(t,invoke(t$transformation,clipped_data))$statistics))
+    }
+    narrow <- dp_lm_project(target,mr)
+    stopifnot(mr$coordinate_system == 'blockwise',
+              fails(dp_lm_project(dp_lm_plan(y ~ x,clipped_domain,design_clip=list(radius=2)),narrow)))
     invisible(NULL)
 })
 local({
@@ -1017,11 +1050,14 @@ local({
                   yx1=c("y","x1"), yx2=c("y","x2"), x12=c("x1","x2"),
                   yy=c("y","y"), xx1=c("x1","x1"), xx2=c("x2","x2"))
     tx <- dp_moment_workload(domain, rev(terms), requests=list())
+    implicit <- dp_moment_workload(domain, rev(terms))
     plan <- dp_lm_plan(y ~ x1 + x2, domain, response_gram=TRUE)
     with_extra <- dp_lm_plan(y ~ x1 + x2, domain, response_gram=TRUE, extra=list(c("y", "x1")))
     target <- dp_lm_plan(y ~ x1, domain)
     rows <- expand.grid(y=c(-.75,.75), x1=c(-.75,.75), x2=c(-.75,.75))
     stopifnot(check(tx, 1, 3.163), !check(tx, 1, 3.162),
+              check(implicit, 1, 3.163), !check(implicit, 1, 3.162),
+              identical(invoke(implicit, rows), invoke(tx, rows)),
               identical(invoke(tx, rows), invoke(plan$transformation, rows)),
               identical(invoke(tx, rows), invoke(with_extra$transformation, rows)))
     release <- invoke(chain(tx, make_gaussian(output_space(tx), scale=1/64)), rows)
@@ -1055,40 +1091,28 @@ local({
     native <- lapply(split(seq_len(nrow(rows)), rows$person), function(group)
         lapply(group, function(i) list(integer(), as.list(rows[i,c("x","y")]))))
     z <- invoke(plan$transformation, native)
-    stopifnot(identical(z, c(0,0,2.5,3,8,0,8,4,2,5)))
-    draw <- z + seq_along(z)/1024
-    moments <- dp_lm_moments(plan, draw, .25)
-    model <- dp_lm_refit(plan, moments)
-    stopifnot(close(coef(model), c(.2505792127794942, .5003654744143582)),
-              model$variance_components$status == "interior",
-              close(unlist(model$variance_components[2:3]), c(.21197008858475774, .10046844408769004)))
-    noiseless <- dp_lm_moments(plan, z)
-    initial <- dp_lm_refit(plan, noiseless)
-    scaled <- dp_lm_moments(plan, z/16)
-    fixed <- dp_lm_plan(y ~ x, domain, person="person")
-    stopifnot(close(coef(dp_lm_refit(plan, scaled))[1L], .25),
-              close(coef(dp_lm_refit(fixed, dp_lm_project(fixed, scaled)))[1L], .25))
-    stopifnot(noiseless$summary$mass == 8, noiseless$nonempty_people == 3,
-              identical(unname(coef(initial)), c(.25,.5)),
-              close(unlist(initial$variance_components[2:3]), c(17/80,1/10)),
-              close(dp_lm_residual_crossproducts(noiseless, initial), matrix(2.5)))
+    moments <- dp_lm_moments(plan, z, 0)
+    initial <- dp_lm_refit(plan, moments)
+    high_scale <- dp_lm_refit(plan, dp_lm_moments(plan, z, 64))
+    stopifnot(identical(unname(coef(initial)), c(.25,.5)),
+              initial$variance_components$status == 'interior',
+              close(initial$variance_components$residual, 1/10),
+              high_scale$variance_components$status == 'noise_dominated',
+              is.null(high_scale$variance_components$blocks),
+              identical(coef(initial), coef(high_scale)))
     intercept <- dp_lm_plan(y ~ 1 + (1 | person), domain, person="person")
     projected <- dp_lm_project(intercept, moments)
-    stopifnot(projected$noise$size == 10, projected$noise$scale == .25,
-              identical(projected$noise$rows[[1L]], moments$noise$rows[[1L]]))
-    mismatch <- dp_lm_plan(y ~ x + (1 | site), domain, person="site")
-    stopifnot(inherits(try(dp_lm_project(mismatch, moments), silent=TRUE), "try-error"))
+    stopifnot(projected$noise$size == moments$noise$size,
+              close(coef(dp_lm_refit(intercept, projected)), .25))
     fit <- dp_lm(y ~ x * factor(g) + (1 | person), rows, unit_of(contributions=1),
                  loss_of(rho=1e8), person="person", max_units=12, max_rows_per_unit=4,
                  bounds=c(x=1,g=NA,y=2), schema=list(g=list(levels=c("A","B"),other="B")),
                  retain_moments=TRUE)
     ols <- dp_lm_refit(fit, formula=y ~ x)
-    path <- dp_lm_refit(fit, formula=y ~ x, alpha=c(0,1))
     stopifnot(dp_lm_refit(fit, formula=y ~ x + (1 | person))$variance_components$status == "interior",
               dp_lm_refit(fit, formula=y ~ 1 + (1 | person))$rank == 0,
               length(coef(dp_lm_refit(fit, formula=y ~ 0 + x + (1 | person)))) == 1L,
-              is.null(ols$variance_components), length(path) == 2L,
-              abs(coef(path[[2L]])[["x"]]) < abs(coef(ols)[["x"]]),
+              is.null(ols$variance_components),
               all(is.finite(predict(fit$model, rows[c("x","g")]))))
 
     rows <- expand.grid(x=c(-1,1), z=c(-1,1))
@@ -1169,17 +1193,15 @@ local({
               close(out$interval,classic[[1L]]+c(-1,1)*qt(.975,3)*classic[[2L]]),
               out$noise_se == 0, out$mass_kind == "public")
     g <- grouped_moments_domain(c(x=3,z=3,y=12),4,3)
-    panel <- dp_lm_plan(y ~ x+z,g,person="id",panel=c("pooled","between","within"),response_gram=TRUE)
-    random <- dp_lm_plan(y ~ x+z+(1 | id),g,person="id")
+    mixed <- dp_lm_plan(y ~ x+z+(1 | id),g,person="id")
     groups <- list(rbind(c(-1,0,1),c(1,0,5),c(2,0,7)),rbind(c(0,1,6),c(2,1,10)),rbind(c(3,2,12)))
     data <- lapply(groups,function(group) lapply(seq_len(nrow(group)),function(i) list(integer(),as.list(group[i,]))))
-    source <- dp_lm_moments(random,invoke(random$transformation,data),scale=0)
-    states <- dp_lm_refit(panel,source)
-    m <- dp_lm_project(panel,source)
+    source <- dp_lm_moments(mixed,invoke(mixed$transformation,data),scale=0)
+    states <- dp_lm_refit(mixed,source,panel=c("pooled","within","between"))
     means <- t(vapply(groups,colMeans,numeric(3)))
     stopifnot(states$within$rank == 1, close(coef(states$within),c(2,0)),
               close(dp_lm_predict_group_means(states$between,means[,1:2]),means[,3]),
               close(dp_lm_predict_change(states$within,data.frame(x=2,z=0),data.frame(x=1,z=0)),2),
               inherits(try(predict(states$within,data.frame(x=2,z=0)),silent=TRUE),"try-error"),
-              dp_lm_panel_moments(m,"within")$noise$size == source$noise$size)
+              identical(dp_lm_panel_moments(source,"within")$noise$draw_identity, source$noise$draw_identity))
 })

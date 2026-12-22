@@ -34,13 +34,24 @@ local({
     wplan <- dp_lm_plan(y ~ x,domain,weight='w')
     visible <- dp_lm_project(wplan,retained)
     fresh <- structure(list(model=fits,moments=retained,plan=plan),class='odp_retained_linear_fit')
+    penalized <- dp_lm_plan(y ~ x,domain,weight='w',penalty_matrix=matrix(1))
+    expected_wls <- dp_lm_refit(wplan,visible)
+    expected_path <- dp_lm_refit(wplan,visible,alpha=c(0,1,1))
+    expected_ridge <- dp_lm_refit(penalized,visible)
     projected <- (function() {
         ns <- asNamespace('opendplean')
         suppressMessages(trace('.call', where=ns, print=FALSE, tracer=quote({
-            if (name %in% c('fit_plan_info','make_fit_layout','make_design_rows','make_grouped_linear_layout'))
+            if (name %in% c('fit_plan_info','fit_consumer_tags','make_fit_layout','make_design_rows','make_grouped_linear_layout'))
                 stop('projection attempted to plan a measurement workload')
         })))
         on.exit(suppressMessages(untrace('.call',where=ns)))
+        restricted <- fresh
+        restricted$moments <- visible
+        stopifnot(identical(dp_lm_refit(fresh,formula=y ~ x),expected_wls),
+                  identical(dp_lm_refit(restricted,formula=y ~ x,alpha=c(0,1,1)),expected_path),
+                  identical(dp_lm_refit(restricted,formula=y ~ x,penalty_matrix=matrix(1)),expected_ridge),
+                  identical(dp_lm_refit(fresh,formula=rev(models)),rev(fits)),
+                  fails(dp_lm_refit(restricted,formula=rev(models)),'native operation failed'))
         dp_lm_project(fresh,formula=y ~ x)
     })()
     stopifnot(identical(projected$statistics,visible$statistics),
@@ -350,7 +361,7 @@ local({
               fails(dp_lm_refit(plan,selected),"native operation failed"),
               fails(dp_lm_panel_moments(selected,"within"),"original mixed release"))
     weighted <- dp_lm_plan(f,domain,person="id",time="slot",slots=4,residual_covariance="lag_one",pooled_gain=8)
-    priority <- unique(unlist(lapply(nearby$noise$rows[65:79],function(row) vapply(row,`[[`,0,"index"))))
+    priority <- unique(unlist(lapply(nearby$noise$rows[41:49],function(row) vapply(row,`[[`,0,"index"))))
     gains <- rep(1,length(physical)); gains[priority+1] <- 8
     stopifnot(identical(as.numeric(invoke(weighted$transformation,unname(rows))),physical*gains),
               fails(dp_lm_plan(f,domain,person="id",time="slot",slots=4,residual_covariance="lag_one",pooled_gain=0),"pooled_gain"))
@@ -361,13 +372,13 @@ local({
               close(weighted_state$variance_components$residual,v$residual),
               close(coef(dp_lm_refit(plan,weighted_moments)),coef(state)))
     bad <- physical*gains
-    bad[unlist(lapply(weighted_moments$noise$rows[[65L]],`[[`,"index"))+1] <- -8
+    bad[unlist(lapply(weighted_moments$noise$rows[[41L]],`[[`,"index"))+1] <- -8
     fallback <- dp_lm_refit(weighted,dp_lm_moments(weighted,bad))
     stopifnot("invalid_mass" %in% fallback$fixed_status, fallback$variance_components$status == "invalid_mass")
     half <- dp_lm_plan(f,domain,person="id",time="slot",slots=4,residual_covariance="lag_one",pooled_gain=.5)
     raw <- as.numeric(invoke(half$transformation,unname(rows)))
     original <- dp_lm_moments(half,raw)
-    j <- original$noise$rows[[70L]][[1L]]$index+1L
+    j <- original$noise$rows[[45L]][[1L]]$index+1L
     raw[j] <- .Machine$double.xmax
     extreme <- dp_lm_moments(half,raw)
     panels <- dp_lm_refit(half,extreme,panel=c("pooled","between"))
@@ -411,6 +422,12 @@ local({
                   close(coef(fit$model$pooled),coef(site_state)),
                   close(c(coef(fit$model$within)[1],coef(fit$model$between)[2]),slopes[[k]]),
                   identical(tail(dp_lm_panel_moments(fit$moments,'between')$statistics,3),person_products[[k]]))
+        report <- dp_lm_summary(fit$model$mixed)
+        y <- frame$y
+        rss <- sum((y - coef(site_state)[[1L]] - coef(site_state)[[2L]] * frame$x)^2)
+        stopifnot(close(report$residual_crossproducts,rss), report$condition_number == 1,
+                  close(report$r_squared,1 - rss / sum((y - mean(y))^2)),
+                  identical(report$variance_components,site_state$variance_components))
         selected <- dp_lm_project(site,fit$moments)
         within <- dp_lm_panel_moments(fit$moments,'within')
         stopifnot(identical(selected$noise$draw_identity,fit$moments$noise$draw_identity),
@@ -418,7 +435,7 @@ local({
                   selected$noise$scale_source == 'measurement', within$noise$scale_source == 'measurement',
                   fails(dp_lm_panel_moments(selected,'within'),'original mixed release'))
         bad <- fit$moments$statistics
-        bad[selected$noise$rows[[20L]][[1L]]$index+1L] <- 4
+        bad[selected$noise$rows[[14L]][[1L]]$index+1L] <- 4
         bad <- dp_lm_moments(joint,bad,scale=.125)
         states <- dp_lm_refit(joint,bad)
         stopifnot(states$mixed$variance_components$status=='component_rank',
@@ -429,6 +446,16 @@ local({
                   close(diagnostics$gram_noise_ratio,.125*sqrt(2)/(21-person_products[[k]][1L])))
         bare <- lapply(splits[[k]],function(i) without_keys[i])
         stopifnot(identical(invoke(full$transformation,bare),invoke(covered$transformation,bare)))
+        grouped <- invoke(dp_lm_measurement(make(y ~ x,effects),0,retain_moments=TRUE),bare)$moments
+        fixed <- dp_lm_project(make(y ~ x),grouped)
+        intercept <- make(y ~ 1)
+        direct <- dp_lm_project(intercept,grouped)
+        nested <- dp_lm_project(intercept,fixed)
+        stopifnot(identical(direct$statistics,nested$statistics),
+                  identical(direct$noise,nested$noise),
+                  identical(nested$noise$draw_identity,grouped$noise$draw_identity),
+                  identical(dp_lm_refit(intercept,grouped),dp_lm_refit(intercept,nested)),
+                  fails(dp_lm_project(make(y ~ x,effects),fixed),'native operation failed'))
     }
     calibrated <- function(p) binary_search_param(function(s) dp_lm_measurement(p,s),1,loss_of(rho=1),c(0,12000))
     stopifnot(identical(calibrated(full),calibrated(covered)))
@@ -448,10 +475,15 @@ local({
     person <- ids[frame$id[encounter]]
     perm <- encounter[order(match(person,unique(person)),seq_along(person))]
     stopifnot(identical(perm,1:4))
-    numeric <- as.double(base::t(as.matrix(frame[perm,names(bounds)])))
-    keys <- c(word_bytes(site[perm]),word_bytes(c(257,2,257,2)))
+    auxiliary <- c(257,2,19,9)
+    fixture_numbers <- function(i) as.double(base::t(as.matrix(frame[i,names(bounds)])))
+    fixture_keys <- function(i) c(word_bytes(site[i]),word_bytes(auxiliary[i]))
+    fixture_batch <- function(i, offsets=NULL) ns$.moment_batch_value(
+        4,c(1,1),c(0,1),fixture_numbers(i),fixture_keys(i),offsets)
+    numeric <- fixture_numbers(perm)
+    keys <- fixture_keys(perm)
     offsets <- word_bytes(c(0,2,4))
-    value <- ns$.moment_batch_value(4,c(1,1),c(0,1),numeric,keys,offsets)
+    value <- fixture_batch(perm,offsets)
     metric <- symmetric_distance()
     packed <- ns$.lm_mixed_plan(ns$.lm_formula(f),f,domain,metric,'id',NULL,NULL,
                                 panel=effects,batch_roles=c(0,1))
@@ -460,17 +492,38 @@ local({
               fails(ns$.lm_mixed_plan(ns$.lm_formula(f),f,domain,metric,'id',NULL,NULL,
                                       panel=effects,batch_roles=integer()),'native operation failed'))
     bad <- ns$.moment_batch_value(4,2,c(0,1),numeric,keys,offsets)
-    stopifnot(!member(packed,bad), !member(packed,ns$.moment_batch_value(4,c(1,1),c(0,1),numeric,keys,word_bytes(c(0,3,4)))),
-              fails(ns$.moment_batch_value(4,c(1,1),c(0,1),numeric,keys[-1L],offsets),'native operation failed'))
+    bad_lane <- ns$.moment_batch_value(4,c(1,1),c(1,0),numeric,keys,offsets)
+    stopifnot(!member(packed,bad), !member(packed,bad_lane),
+              !member(packed,ns$.moment_batch_value(4,c(1,1),c(0,1),numeric,keys,word_bytes(c(0,3,4)))),
+              fails(ns$.moment_batch_value(4,c(1,1),c(0,1),numeric,keys[-1L],offsets),'native operation failed'),
+              fails(ns$.moment_batch_value(4,c(1,1),c(0,1),numeric,c(keys,as.raw(0)),offsets),'native operation failed'),
+              fails(ns$.moment_batch_value('18446744073709551615',c(1,1),c(0,1),numeric(),raw()),
+                    'native operation failed'))
     raw_invoke <- function(name,h,v) ns$.decode(ns$.call(name,h,v))
     old <- invoke(dp_lm_measurement(joint,0,retain_moments=TRUE),lapply(splits[[1L]],function(i) data[i]))
     m <- dp_lm_measurement(packed,0,retain_moments=TRUE)
     emitted <- raw_invoke('measure_invoke',m$handle,value)
-    stopifnot(identical(emitted[[2L]],old$moments$statistics), identical(calibrated(joint),calibrated(packed)))
-    root <- dp_lm_moments(packed,emitted[[2L]],scale=0)
+    moments_only <- ns$.call('make_fit_moment_release',packed$bound,ns$.bits(0))
+    stopifnot(is.null(emitted[[2L]][[1L]]), identical(emitted[[2L]][[2L]],old$moments$statistics),
+              identical(raw_invoke('measure_invoke',moments_only,value),emitted[[2L]]),
+              identical(calibrated(joint),calibrated(packed)))
+    root <- dp_lm_moments(packed,emitted[[2L]][[2L]],scale=0)
     stopifnot(identical(dp_lm_refit(packed,root),old$model),
               identical(dp_lm_panel_moments(root,'between')$statistics,dp_lm_panel_moments(old$moments,'between')$statistics),
               identical(dp_lm_panel_moments(root,'within')$statistics,dp_lm_panel_moments(old$moments,'within')$statistics))
+    interleaved <- fixture_batch(encounter,offsets)
+    stopifnot(member(packed,interleaved))
+    fitted <- m$finish(raw_invoke('measure_invoke',m$handle,interleaved))
+    expected <- invoke(joint$transformation,lapply(splits[[2L]],function(i) data[i]))
+    within <- dp_lm_panel_moments(fitted$moments,'within')
+    between <- dp_lm_panel_moments(fitted$moments,'between')
+    stopifnot(identical(raw_invoke('dyn_invoke',packed$transformation$handle,interleaved),expected),
+              identical(fitted$moments$statistics,expected),
+              identical(tail(between$statistics,3),person_products[[2L]]),
+              identical(within$statistics,c(6.5,26.5,120.5)),
+              identical(within$noise$draw_identity,between$noise$draw_identity),
+              identical(within$noise$draw_identity,fitted$moments$noise$draw_identity),
+              close(c(coef(fitted$model$within)[1],coef(fitted$model$between)[2]),slopes[[2L]]))
     noisy <- dp_lm_measurement(packed,2^-12,retain_moments=TRUE)
     stopifnot(check(noisy,1,loss_of(rho=1e14)))
     released <- noisy$finish(raw_invoke('measure_invoke',noisy$handle,value))
@@ -486,12 +539,24 @@ local({
         p <- row
         p$bound <- ns$.call('make_fit_layout',s$handle,schema,ns$.fit_terms(list()))
         p$transformation <- ns$.trans(p$bound)
-        v <- ns$.moment_batch_value(4,c(1,1),c(0,1),numeric,keys)
-        r <- invoke(dp_lm_measurement(row,0,retain_moments=TRUE),lapply(data,`[[`,2L))
+        intercept <- dp_lm_plan(y~1,d,response_gram=TRUE)
         m <- dp_lm_measurement(p,0,retain_moments=TRUE)
-        fitted <- m$finish(raw_invoke('measure_invoke',m$handle,v))
-        stopifnot(member(p,v), !member(p,value), identical(calibrated(p),calibrated(row)),
-                  identical(dp_lm_refit(p,fitted$moments),r$model),identical(fitted$model,r$model))
+        stopifnot(!member(p,value),identical(calibrated(p),calibrated(row)))
+        for (order in list(perm,encounter)) {
+            v <- fixture_batch(order)
+            expected <- invoke(row$transformation,lapply(data[order],`[[`,2L))
+            stopifnot(member(p,v),identical(raw_invoke('dyn_invoke',p$transformation$handle,v),expected))
+            fitted <- m$finish(raw_invoke('measure_invoke',m$handle,v))
+            full <- dp_lm_project(p,fitted$moments)
+            narrowed <- dp_lm_project(intercept,fitted$moments)
+            stopifnot(identical(full$statistics,fitted$moments$statistics),
+                      identical(tail(full$statistics,5),c(7,21,21,73,273)),
+                      identical(tail(narrowed$statistics,2),c(21,273)),
+                      identical(full$noise$draw_identity,narrowed$noise$draw_identity),
+                      identical(full$noise$draw_identity,fitted$moments$noise$draw_identity),
+                      identical(dp_lm_refit(p,full),fitted$model),
+                      close(coef(dp_lm_refit(intercept,narrowed)),21/4))
+        }
     }
 })
 local({
@@ -499,12 +564,32 @@ local({
     domain <- grouped_moments_domain(c(y=9),4,6,slots=6)
     make <- function(f) dp_lm_plan(f,domain,person='id',time='slot',slots=6,response_gram=TRUE)
     a <- y ~ lag(y,1); b <- y ~ lag(y,2); c <- y ~ lag(y,1)+lag(y,2)
+    stopifnot(fails(make(y ~ lag(y,6)), 'native operation failed'),
+              fails(dp_lm_plan(a,grouped_moments_domain(c(y=9),4,1,slots=6),
+                               person='id',time='slot',slots=6), 'native operation failed'))
     p <- make(list(ar1=a,gap=b,ar2=c))
     units <- list(rbind(c(0,1),c(1,2),c(2,4),c(4,8)),rbind(c(0,3),c(2,5),c(3,6),c(3,9),c(4,7),c(5,0)),
                   rbind(c(0,-1),c(1,0),c(2,3),c(3,2)))
     rows <- lapply(units,function(u) lapply(seq_len(nrow(u)),function(i) list(u[i,1],list(u[i,2]))))
     raw <- invoke(p$transformation,rows)
-    stopifnot(identical(raw,c(6,11,33,16,12,64,3,9,29,14,1,5,13,2,0,2,6,29,167,83,12,52)))
+    stopifnot(identical(raw,c(6,11,33,16,12,64,3,9,29,14,1,5,13,2,0,2,6,29,167,83,12,52)),
+              fails(dp_lm_moments(p,raw[-1L]), 'native operation failed'),
+              fails(dp_lm_moments(p,c(Inf,raw[-1L])), 'native operation failed'))
+    eq <- list(window=y~1, lag=a, raw=dp_equation(y~1,sample='rows',response_gram=TRUE))
+    samples <- make(eq)
+    reverse_samples <- make(rev(eq))
+    raw_plan <- make(eq['raw'])
+    window_plan <- make(y~1)
+    both <- invoke(dp_lm_measurement(samples,0,retain_moments=TRUE),rows)
+    vr <- dp_lm_project(raw_plan,both$moments)
+    stopifnot(identical(invoke(samples$transformation,rows),invoke(reverse_samples$transformation,rows)),
+              identical(both$model,dp_lm_refit(samples,both$moments)),
+              identical(rev(both$model),dp_lm_refit(reverse_samples,both$moments)),
+              close(coef(both$model$raw),49/14),close(coef(both$model$window),34/12),
+              close(coef(both$model$lag),c(32/15,-3/20)),
+              identical(vr$noise$draw_identity,both$moments$noise$draw_identity),
+              inherits(try(dp_lm_project(window_plan,vr),silent=TRUE),'try-error'),
+              inherits(try(make(list(bad=dp_equation(a,sample='rows'))),silent=TRUE),'try-error'))
     fit <- invoke(dp_lm_measurement(p,0,retain_moments=TRUE),rows)
     measurement <- dp_lm_measurement(p,.25,retain_moments=TRUE)
     noisy <- invoke(measurement, rows)
@@ -523,6 +608,9 @@ local({
     moments <- dp_lm_moments(p,draw,scale=1)
     reordered <- make(list(dup=a,rev=y~lag(y,2)+lag(y,1),gap=b,ar1=a))
     stopifnot(identical(invoke(reordered$transformation,rows),raw))
+    reordered_measurement <- dp_lm_measurement(reordered,.25)
+    for (d in 0:2) stopifnot(identical(delta(map(reordered_measurement,d),c(0,1)),
+                                       delta(map(measurement,d),c(0,1))))
     refit <- dp_lm_refit(reordered,moments)
     single <- make(a)
     projected <- dp_lm_project(single,moments)
@@ -535,8 +623,10 @@ local({
         })))
         on.exit(suppressMessages(untrace('.call',where=ns)))
         selected <- dp_lm_project(retained,formula=a)
+        path <- dp_lm_refit(single,selected,alpha=c(1,2,1))
         stopifnot(identical(dp_lm_refit(single,selected),dp_lm_refit(retained,formula=a)),
-                  identical(dp_lm_refit(single,selected,alpha=c(1,2)),dp_lm_refit(retained,formula=a,alpha=c(1,2))),
+                  identical(path,dp_lm_refit(retained,formula=a,alpha=c(1,2,1))),
+                  identical(path,lapply(c(1,2,1),function(alpha) dp_lm_refit(single,selected,alpha=alpha))),
                   inherits(try(dp_lm_project(hidden,selected),silent=TRUE),'try-error'))
         selected
     })()
@@ -594,6 +684,230 @@ local({
     stopifnot(close(unname(coef(iv$model)),qr.solve(crossprod(Q,X),crossprod(Q,Y))),
               close(unname(coef(stage)),qr.solve(Z,frame$d[at-1])),
               identical(colnames(stage$coefficients),'lag(d, 1)'))
+
+    frame$w <- 1 + frame$x/2
+    frame$g <- c('a','b')[1 + (frame$id+frame$slot)%%2]
+    frame <- frame[!(frame$id%%2 == 0 & frame$slot == 1),]
+    key <- function(id, slot) paste(id,slot,sep=':')
+    k <- key(frame$id, frame$slot)
+    l1 <- match(key(frame$id,frame$slot-1),k)
+    l2 <- match(key(frame$id,frame$slot-2),k)
+    t_iv <- which(!is.na(l1) & !is.na(l2)); t_wls <- which(!is.na(l2))
+    g <- as.numeric(frame$g[l1[t_iv]] == 'b')
+    C <- cbind(1,frame$x[t_iv],g,frame$x[t_iv]*g)
+    Z <- cbind(C,frame$z[l1[t_iv]],frame$z[l2[t_iv]])
+    X <- cbind(C,frame$d[l1[t_iv]])
+    Q <- qr.Q(qr(Z))
+    expected <- qr.solve(crossprod(Q,X),crossprod(Q,frame$y[t_iv]))
+    model <- list(iv=dp_equation(y~x*factor(lag(g,1))+iv(lag(d,1),lag(z,1)+lag(z,2)),weight=NULL),
+                  wls=y~x+lag(z,2))
+    both <- dp_lm(model,frame,unit_of(contributions=1),loss_of(rho=1e30),weight='w',
+                  bounds=c(x=1,z=1,d=3,y=5,w=2,g=NA_real_),schema=list(g=list(levels=c('a','b'),other='b')),
+                  person='id',time='slot',slots=6,max_units=20,max_rows_per_unit=6,retain_moments=TRUE)
+    wls <- lm.wfit(cbind(1,frame$x[t_wls],frame$z[l2[t_wls]]),frame$y[t_wls],frame$w[t_wls])$coefficients
+    checked <- (function() {
+        ns <- asNamespace('opendplean')
+        suppressMessages(trace('.call', where=ns, print=FALSE, tracer=quote({
+            if (name %in% c('make_temporal_fit_layout','fit_plan_info'))
+                stop('factor reconstruction attempted to plan a measurement workload')
+        })))
+        on.exit(suppressMessages(untrace('.call',where=ns)))
+        list(states=dp_lm_refit(both,formula=model), first=dp_lm_refit(both,first_stage=TRUE))
+    })()
+    states <- checked$states
+    first <- checked$first
+    reordered <- y ~ lag(z,2) + x
+    selected <- dp_lm_project(both, formula=reordered)
+    reordered_fit <- dp_lm_refit(both, formula=reordered)
+    stopifnot(identical(selected$noise$draw_identity,both$moments$noise$draw_identity),
+              identical(reordered_fit,dp_lm_refit(selected$plan,selected)),
+              close(unname(coef(reordered_fit)),unname(wls[c(1,3,2)])))
+    pred <- dp_lm_predict_temporal(both,data.frame(slot=2,x=.25,g='a'),
+                                     data.frame(slot=1,d=.3,g='unknown'),equation='iv')
+    stopifnot(length(t_wls)>length(t_iv), identical(states,both$model),
+              close(unname(coef(states$iv)),expected), close(unname(coef(states$wls)),unname(wls)),
+              is.null(first$wls),close(unname(coef(first$iv)),qr.solve(Z,frame$d[l1[t_iv]])),
+              close(pred[[1]]$value,sum(c(1,.25,1,.25,.3)*expected)))
+})
+local({
+    grid <- expand.grid(x=c(-1,1),g=c('A','B'),h=c('A','B'),stringsAsFactors=FALSE)
+    data <- do.call(rbind,lapply(0:3,function(id) {
+        d <- grid[-(id+1),]
+        transform(d,id=id,y=x+2*(g=='B')-3*(h=='B')+4*x*(g=='B')*(h=='B')+id)
+    }))
+    schema <- setNames(rep(list(list(levels=c('A','B'),other='B')),2),c('g','h'))
+    bounds <- c(x=1,g=NA_real_,h=NA_real_,y=16)
+    form <- y ~ x * factor(g) * factor(h)
+    source <- dp_lm(form,data,unit_of(contributions=1),loss_of(rho=1e30),bounds=bounds,schema=schema,
+                    max_units=5,max_rows_per_unit=8,person='id',panel=c('pooled','within'),retain_moments=TRUE)
+    reference <- lm(form,data)
+    X <- model.matrix(reference)[,-1,drop=FALSE]
+    center <- function(x) x - ave(x,data$id)
+    beta <- qr.solve(apply(X,2,center),center(data$y))
+    close <- function(x,y) isTRUE(all.equal(as.numeric(x),as.numeric(y),tolerance=1e-11))
+    fits <- dp_lm_refit(source)
+    stopifnot(identical(fits,source$model), identical(dp_lm_refit(source,formula=form),fits),
+              fails(dp_lm_refit(source,alpha=1),'native operation failed'),
+              fails(dp_lm_refit(source,alpha=c(0,0)),'native operation failed'),
+              close(predict(fits$pooled,data),predict(reference,data)),
+              close(dp_lm_predict_change(fits$within,data,data[rep(1,nrow(data)),]),
+                    sweep(X,2,X[1,],'-') %*% beta))
+    unknown <- transform(data,g='unknown')
+    stopifnot(identical(predict(fits$pooled,unknown),predict(fits$pooled,transform(data,g='B'))))
+    changed <- schema
+    changed$h$levels <- rev(changed$h$levels)
+    plan <- dp_lm_plan(form,grouped_moments_domain(bounds,5,8,schema=changed),person='id')
+    stopifnot(fails(dp_lm_project(plan,source$moments),'native operation failed'))
+
+    data$site <- as.integer((data$x > 0) == (data$h == 'B'))
+    mixed_form <- y ~ x * factor(g) * factor(h) + (1 | id) + (1 | site)
+    mixed <- dp_lm(mixed_form,data,unit_of(contributions=1),loss_of(rho=1e40),bounds=bounds,schema=schema,
+                   max_units=5,max_rows_per_unit=8,person='id',panel=c('pooled','within'),retain_moments=TRUE)
+    models <- dp_lm_refit(mixed)
+    stopifnot(identical(models,mixed$model),
+              close(predict(models$mixed,data),predict(reference,data)),
+              close(predict(models$pooled,data),predict(reference,data)),
+              close(dp_lm_predict_change(models$within,data,data[rep(1,nrow(data)),]),
+                    sweep(X,2,X[1,],'-') %*% beta))
+    sub <- y ~ x + factor(g) * factor(h) + (1 | id)
+    view <- dp_lm_project(mixed,formula=sub)
+    stopifnot(identical(view$noise$draw_identity,mixed$moments$noise$draw_identity),
+              identical(dp_lm_refit(mixed,formula=sub),dp_lm_refit(view$plan,view)))
+})
+local({
+    bounds <- c(x=5,y=32)
+    sites <- c('18014398509481984','18014398509481985','18014398509481986')
+    units <- lapply(0:11,function(id) {
+        t <- 0:5
+        x <- (3*id+t*t) %% 11 - 5
+        g <- (id+t*(1+id %% 3)+t %/% 2) %% 3
+        y <- 1+2*c(tail(x,1),head(x,-1))+(g-1)*6+(id+2*t) %% 5-2
+        data.frame(id,slot=t,site=sites[g+1],x,y)[6:1,]
+    })
+    u <- units[[1]]
+    units[[1]] <- rbind(u[u$slot != 2,],u[u$slot==0,])
+    units[[13]] <- data.frame(id=12,slot=c(0,2),site=sites[1],x=c(0,5),y=c(0,20))
+    rows <- lapply(units,function(u) lapply(seq_len(nrow(u)),function(i)
+        list(list(u$slot[i],u$site[i]),list(u$x[i],u$y[i]))))
+    aligned <- lapply(units,function(u) {
+        eligible <- which(vapply(u$slot,function(t) sum(u$slot==t)==1L && sum(u$slot==t-1)==1L,TRUE))
+        lapply(eligible,function(i) list(list(u$site[i]),list(u$x[u$slot==u$slot[i]-1],u$y[i])))
+    })
+    domain <- grouped_moments_domain(bounds,16,6,slots=6)
+    f <- y ~ lag(x,1) + (1 | site)
+    plan <- dp_lm_plan(f,domain,person='id',time='slot',slots=6)
+    reference <- dp_lm_plan(y ~ x + (1 | site),grouped_moments_domain(bounds,16,5),person='id')
+    raw <- invoke(plan$transformation,rows)
+    stopifnot(identical(raw,invoke(reference$transformation,aligned)))
+    release <- invoke(dp_lm_measurement(plan,0,retain_moments=TRUE),rows)
+    fit <- release$model
+    expected <- dp_lm_refit(reference,dp_lm_moments(reference,raw,scale=0))
+    stopifnot(identical(fit,dp_lm_refit(plan,release$moments)),
+              identical(unname(coef(fit)),unname(coef(expected))),
+              identical(fit$variance_components,expected$variance_components),
+              fit$variance_components$blocks$site[1,1] > 0,
+              is.null(fit$variance_components$lag_one), identical(as.numeric(fit$temporal_offsets),c(0,1)))
+    pred <- dp_lm_predict_temporal(fit,data.frame(slot=2),data.frame(slot=1,x=3))
+    stopifnot(isTRUE(all.equal(unname(pred[[1]]$value), sum(unname(coef(fit))*c(1,3)))))
+    measured <- dp_lm_measurement(plan,.01,retain_moments=TRUE)
+    gaussian <- chain(plan$transformation,then_gaussian(.01))
+    for (d in 0:2) stopifnot(identical(delta(map(measured,d),c(0,1)),delta(map(gaussian,d),c(0,1))))
+    retained <- dp_lm(f,do.call(rbind,units),unit_of(contributions=1),loss_of(rho=1e20),
+                      domain=domain,person='id',time='slot',slots=6,retain_moments=TRUE)
+    selected <- dp_lm_project(retained,formula=y ~ lag(x,1))
+    stopifnot(identical(retained$model,dp_lm_refit(retained,formula=f)),
+              identical(selected$noise$draw_identity,retained$moments$noise$draw_identity),
+              identical(dp_lm_refit(retained,formula=y ~ lag(x,1)),dp_lm_refit(selected$plan,selected)),
+              inherits(try(dp_lm_refit(plan,selected),silent=TRUE),'try-error'),
+              inherits(try(dp_lm_refit(retained,formula=y ~ lag(x,2) + (1 | site)),silent=TRUE),'try-error'))
+
+    effects <- c('pooled','within','between')
+    panel <- dp_lm_plan(f,domain,person='id',time='slot',slots=6,panel=effects)
+    reference_panel <- dp_lm_plan(y ~ x + (1 | site),grouped_moments_domain(bounds,16,5),person='id',panel=effects)
+    panel_raw <- invoke(panel$transformation,rows)
+    stopifnot(identical(panel_raw,invoke(reference_panel$transformation,aligned)))
+    panel_release <- invoke(dp_lm_measurement(panel,0,retain_moments=TRUE),rows)
+    panel_fit <- panel_release$model
+    stopifnot(identical(panel_fit,dp_lm_refit(panel,panel_release$moments)),
+              identical(panel_fit$mixed$variance_components,fit$variance_components),
+              identical(unname(coef(panel_fit$pooled)),unname(coef(fit))))
+    xy <- lapply(Filter(length,aligned),function(p) do.call(rbind,lapply(p,function(r) unlist(r[[2L]]))))
+    centered <- do.call(rbind,lapply(xy,function(m) sweep(m,2,colMeans(m))))
+    means <- base::t(do.call(cbind,lapply(xy,function(m) replicate(nrow(m),colMeans(m)))))
+    stopifnot(isTRUE(all.equal(unname(coef(panel_fit$within)),
+                              unname(coef(lm(centered[,2] ~ centered[,1] - 1))))),
+              isTRUE(all.equal(unname(coef(panel_fit$between)),unname(coef(lm(means[,2] ~ means[,1]))))),
+              identical(dp_lm_panel_moments(panel_release$moments,'within')$noise$draw_identity,
+                        panel_release$moments$noise$draw_identity))
+    panel_fit_private <- dp_lm(f,do.call(rbind,units),unit_of(contributions=1),loss_of(rho=1e20),
+        domain=domain,person='id',time='slot',slots=6,panel=effects,retain_moments=TRUE)
+    panel_refit <- dp_lm_refit(panel_fit_private,panel=effects)
+    stopifnot(identical(panel_fit_private$model[names(panel_refit)],panel_refit),
+              identical(summary(panel_fit_private,equation='within')$coefficients,coef(panel_refit$within)),
+              inherits(try(dp_lm_panel_moments(dp_lm_project(panel_fit_private,formula=y ~ lag(x,1)),
+                                              'within'),silent=TRUE),'try-error'))
+
+    stopifnot(fails(dp_lm_plan(f,domain,person='id',time='slot',slots=6,
+                              residual_covariance='lag_one'),'not both'))
+    combo <- dp_lm_plan(f,domain,person='id',time='slot',slots=6,panel=effects,panel_formula=y~x)
+    raw_panel <- dp_lm_plan(y~x,grouped_moments_domain(bounds,16,6),person='id',panel=effects)
+    original_rows <- lapply(rows,function(unit) lapply(unit,function(r) list(list(),r[[2L]])))
+    draw <- invoke(combo$transformation,rows)
+    original_fit <- invoke(dp_lm_measurement(raw_panel,0),original_rows)
+    combined <- invoke(dp_lm_measurement(combo,0,retain_moments=TRUE),rows)
+    stopifnot(identical(draw,c(raw,invoke(raw_panel$transformation,original_rows))),
+              identical(combined$model,dp_lm_refit(combo,combined$moments)),
+              identical(combined$model$mixed,fit),
+              identical(combined$model[effects],original_fit),
+              identical(dp_lm_panel_moments(combined$moments,'within')$noise$draw_identity,
+                        combined$moments$noise$draw_identity))
+    private <- dp_lm(f,do.call(rbind,units),unit_of(contributions=1),loss_of(rho=1e20),domain=domain,
+        person='id',time='slot',slots=6,panel=effects,panel_formula=y~x,retain_moments=TRUE)
+    zero_panel <- rep(0,length(draw)-length(raw))
+    zero_fits <- dp_lm_refit(raw_panel,dp_lm_moments(raw_panel,zero_panel,scale=0))
+    isolated <- dp_lm_refit(combo,dp_lm_moments(combo,c(raw,zero_panel),scale=0))
+    stopifnot(!identical(zero_fits,original_fit), identical(isolated$mixed,fit),
+              identical(isolated[effects],zero_fits),
+              identical(dp_lm_refit(combo,combined$moments),combined$model))
+    within <- dp_lm_refit(private,panel='within')$within
+    stopifnot(identical(coef(within),coef(private$model$within)),
+              identical(within$rank,private$model$within$rank),
+              inherits(try(dp_lm_panel_moments(dp_lm_project(private,formula=y ~ lag(x,1)),
+                                              'within'),silent=TRUE),'try-error'))
+
+    schema <- list(levels=c('a','b','other'),reference='a',other='other')
+    coded <- function(id,t) (id*id+t+t %/% (1+id %% 3)) %% 3
+    fac_domain <- grouped_moments_domain(c(bounds,g=NA_real_),16,6,schema=list(g=schema),slots=6)
+    fac_formula <- y ~ lag(x,1) * factor(lag(g,1)) + factor(g) + (1 | site)
+    fac <- dp_lm_plan(fac_formula,fac_domain,person='id',time='slot',slots=6)
+    manual <- dp_lm_plan(y ~ x * factor(before) + factor(now) + (1 | site),
+        grouped_moments_domain(c(bounds,now=NA_real_,before=NA_real_),16,5,schema=list(now=schema,before=schema)),
+        person='id')
+    factored <- lapply(units,function(u) lapply(seq_len(nrow(u)),function(i)
+        list(list(u$slot[i],u$site[i]),list(u$x[i],u$y[i],coded(u$id[i],u$slot[i])))))
+    aligned <- lapply(units,function(u) {
+        eligible <- which(vapply(u$slot,function(t) sum(u$slot==t)==1L && sum(u$slot==t-1)==1L,TRUE))
+        lapply(eligible,function(i) list(list(u$site[i]),list(u$x[u$slot==u$slot[i]-1],u$y[i],
+                                  coded(u$id[i],u$slot[i]),coded(u$id[i],u$slot[i]-1))))
+    })
+    raw <- invoke(fac$transformation,factored)
+    stopifnot(identical(raw,invoke(manual$transformation,aligned)))
+    actual <- dp_lm_refit(fac,dp_lm_moments(fac,raw,scale=0))
+    expected <- dp_lm_refit(manual,dp_lm_moments(manual,raw,scale=0))
+    stopifnot(identical(actual$variance_components,expected$variance_components),
+              isTRUE(all.equal(sort(unname(coef(actual))),sort(unname(coef(expected))))))
+    pred <- dp_lm_predict_temporal(actual,data.frame(slot=2,g='unseen'),data.frame(slot=1,g='b',x=3))
+    stopifnot(isTRUE(all.equal(as.numeric(pred[[1]]$value),
+                              as.numeric(predict(expected,data.frame(x=3,now='other',before='b'))))))
+    frame <- do.call(rbind,units)
+    frame$g <- c('a','b','unseen')[coded(frame$id,frame$slot)+1L]
+    fitted <- dp_lm(fac_formula,frame,unit_of(contributions=1),loss_of(rho=1e20),
+                    domain=fac_domain,person='id',time='slot',slots=6,retain_moments=TRUE)
+    target <- y ~ lag(x,1) * factor(lag(g,1)) + factor(g)
+    view <- dp_lm_project(fitted,formula=target)
+    stopifnot(identical(fitted$model,dp_lm_refit(fitted,formula=fac_formula)),
+              identical(view$noise$draw_identity,fitted$moments$noise$draw_identity),
+              identical(dp_lm_refit(fitted,formula=target),dp_lm_refit(view$plan,view)))
 })
 cat("R framework parity tests passed\n")
 

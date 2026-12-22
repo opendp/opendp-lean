@@ -32,5 +32,13 @@ with TemporaryDirectory() as directory:
             assert "bulk export value_as_array" in str(err)
         else:
             raise AssertionError("accepted missing or incompatible bulk export")
-    manifest.write_text(bulk + "odp_lean_test\t?V\tV\n")
-    assert list(operations(out)) == [("test", "?V", "V")]
+    for shape in ("?u64", "??V", "?callback"):
+        manifest.write_text(bulk + f"odp_lean_test\t?V\t{shape}\n")
+        try:
+            list(operations(out))
+        except ValueError as err:
+            assert "unsupported argument" in str(err)
+        else:
+            raise AssertionError(f"accepted unsupported argument {shape}")
+    manifest.write_text(bulk + "odp_lean_test\t?V\t?T ?S V ?V\n")
+    assert list(operations(out)) == [("test", "?V", "?T ?S V ?V")]
