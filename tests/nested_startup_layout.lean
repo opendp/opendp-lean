@@ -1,10 +1,32 @@
 module
 
-import OpenDP.Dynamic.ReferenceStartupLayout
+import OpenDP.Dynamic.ReferenceRouter
 
 open OpenDP OpenDP.Dynamic
 
 set_option warningAsError true
+
+open ReferenceModel in
+-- The same native value can lose one of two client tokens without
+-- losing its route. The final release disables that route and keeps the
+-- unrelated route and both physical read heads unchanged.
+private theorem nativeAliasLastRelease {Slot : Bool → Type} {refs : NativeReferences Unit}
+    {related : Void IO.RealWorld → World Slot → Prop} {w : World Slot} {nw nu nv : Void IO.RealWorld} {name other : Nat}
+    (sim : NativeAliases refs () name related) (entry : related nw w) (good : WellNamed w)
+    (owned : w.aliases name = 2) (ne : other ≠ name)
+    (first : refs.release () nw nu) (last : refs.release () nu nv) :
+    let middle := setAliases w name 1
+    let final := setAliases middle name 0
+    related nv final ∧ route middle name = route w name ∧ route final name = none ∧
+      route final other = route w other ∧ final.head = w.head := by
+  let middle := setAliases w name 1
+  have one := sim.turn .release (n := 1) entry owned good first
+  have two := sim.turn .release (n := 0) one.1 (show middle.aliases name = 1 by simp [middle,setAliases]) one.2.2.1 last
+  obtain ⟨_,_,_,_,_,_,_,_,_,frame₁,route₁⟩ := one
+  obtain ⟨finish,_,_,_,_,_,_,_,_,frame₂,route₂⟩ := two
+  exact ⟨finish,route₁,route₂,(frame₂ other ne).trans (frame₁ other ne),rfl⟩
+
+#print axioms nativeAliasLastRelease
 
 local instance (k : SpaceKey) : Domain k.D := k.domainInst
 local instance (k : SpaceKey) : Metric k.M := k.metricInst
