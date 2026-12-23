@@ -25,9 +25,14 @@ budget (`Odometer.private'`). -/
 /-- A queryable that also reports its privacy loss, as OpenDP's
     `OdometerQueryable`. The loss is a function of the state: asking it
     draws nothing and changes nothing. `none` means no loss is certified at
-    that distance. -/
+    that distance. `exhausted` reports, as public as the loss, that the
+    queryable refuses every query from now on, as a filter does once a
+    query would have left its budget. Rust signals this with the error of the
+    refused query; here a refusal is `none`, and `exhausted` gives the
+    reason. -/
 structure OdometerQueryable (Q : Type u) (A : Type v) (QU : Type) extends Queryable Q A where
   loss : State → QU → Option PrivacyGuarantee
+  exhausted : State → Bool := fun _ => false
 
 namespace OdometerQueryable
 
@@ -43,18 +48,19 @@ def invoke (o : OdometerQueryable Q A QU) (q : Q) : Random (OdometerQueryable Q 
 
 /-- Refuses every query and reports no loss. -/
 def refuse : OdometerQueryable Q A QU :=
-  { Queryable.refuse with loss := fun _ _ => none }
+  { Queryable.refuse with loss := fun _ _ => none, exhausted := fun _ => true }
 
 variable [Observable.{v, va, wa} A]
 
 /-- One transition of the observation of an odometer queryable and its
     handles. An invocation is observed as a queryable's query is: an answer
-    becomes the next handle. A loss query is answered with the loss itself,
-    takes no handle and changes nothing. -/
+    becomes the next handle. A report, the loss at a distance or whether
+    the queryable is exhausted, is answered with its value, takes no handle
+    and changes nothing. -/
 def observe (s : OdometerQueryable Q A QU × List (Observable.State A)) :
-    ConcurrentQuery Q (Observable.Query A) ⊕ QU →
+    ConcurrentQuery Q (Observable.Query A) ⊕ (QU ⊕ Unit) →
       Random ((OdometerQueryable Q A QU × List (Observable.State A)) ×
-        (ConcurrentAnswer (Observable.Answer A) ⊕ Option PrivacyGuarantee))
+        (ConcurrentAnswer (Observable.Answer A) ⊕ (Option PrivacyGuarantee ⊕ Bool)))
   | .inl (.inl q) => (s.1.step s.1.state q).map fun (t, a) =>
     match a with
     | none => (({ s.1 with state := t }, s.2), .inl none)
@@ -63,27 +69,30 @@ def observe (s : OdometerQueryable Q A QU × List (Observable.State A)) :
     match s.2[k]? with
     | none => Random.pure (s, .inl none)
     | some t => (Observable.step t q).map fun (u, b) => ((s.1, s.2.set k u), .inl (some (.inr b)))
-  | .inr d => Random.pure (s, .inr (s.1.loss s.1.state d))
+  | .inr (.inl d) => Random.pure (s, .inr (.inl (s.1.loss s.1.state d)))
+  | .inr (.inr _) => Random.pure (s, .inr (.inr (s.1.exhausted s.1.state)))
 
 theorem observe_normalized (s : OdometerQueryable Q A QU × List (Observable.State A))
-    (query : ConcurrentQuery Q (Observable.Query A) ⊕ QU) : (observe s query).Normalized := by
-  rcases query with (q | ⟨k, q⟩) | d
+    (query : ConcurrentQuery Q (Observable.Query A) ⊕ (QU ⊕ Unit)) : (observe s query).Normalized := by
+  rcases query with (q | ⟨k, q⟩) | d | _
   · exact Random.map_normalized _ _ (s.1.normalized _ _)
   · cases h : s.2[k]? with
     | none => simpa only [observe, h] using Random.pure_normalized _
     | some t =>
       simpa only [observe, h] using Random.map_normalized
         (fun (u, b) => ((s.1, s.2.set k u),
-          (Sum.inl (some (.inr b)) : ConcurrentAnswer (Observable.Answer A) ⊕ Option PrivacyGuarantee)))
+          (Sum.inl (some (.inr b)) :
+            ConcurrentAnswer (Observable.Answer A) ⊕ (Option PrivacyGuarantee ⊕ Bool))))
         _ (Observable.normalized t q)
+  · exact Random.pure_normalized _
   · exact Random.pure_normalized _
 
 end OdometerQueryable
 
 instance (Q : Type u) (A : Type v) (QU : Type) [Observable.{v, va, wa} A] :
     Observable (OdometerQueryable Q A QU) where
-  Query := ConcurrentQuery Q (Observable.Query A) ⊕ QU
-  Answer := ConcurrentAnswer (Observable.Answer A) ⊕ Option PrivacyGuarantee
+  Query := ConcurrentQuery Q (Observable.Query A) ⊕ (QU ⊕ Unit)
+  Answer := ConcurrentAnswer (Observable.Answer A) ⊕ (Option PrivacyGuarantee ⊕ Bool)
   State := OdometerQueryable Q A QU × List (Observable.State A)
   start o := (o, [])
   default := (OdometerQueryable.refuse, [])
@@ -92,7 +101,7 @@ instance (Q : Type u) (A : Type v) (QU : Type) [Observable.{v, va, wa} A] :
 
 instance (Q : Type u) (A : Type v) (QU : Type) [Observable.{v, va, wa} A] :
     Inhabited (Observable.Answer (OdometerQueryable Q A QU)) :=
-  ⟨(Sum.inl none : ConcurrentAnswer (Observable.Answer A) ⊕ Option PrivacyGuarantee)⟩
+  ⟨(Sum.inl none : ConcurrentAnswer (Observable.Answer A) ⊕ (Option PrivacyGuarantee ⊕ Bool))⟩
 
 /-! ## The filter -/
 
@@ -111,8 +120,8 @@ def filterDecide (o : OdometerQueryable Q A QU) (d_in : QU) (budget : PrivacyBud
     for inputs at distance `d_in`. While live, each query runs the inner
     step and is kept only if the loss stays within the budget. The first
     query that would leave it is refused, the state before it is kept, and
-    every query after it is refused. Loss queries report the inner loss of
-    the kept state. -/
+    every query after it is refused, and the filter reports itself
+    exhausted. Loss queries report the inner loss of the kept state. -/
 def filter (d_in : QU) (budget : PrivacyBudget) (o : OdometerQueryable Q A QU) :
     OdometerQueryable Q A QU where
   State := o.State × Bool
@@ -124,6 +133,7 @@ def filter (d_in : QU) (budget : PrivacyBudget) (o : OdometerQueryable Q A QU) :
     · exact Random.map_normalized _ _ (o.normalized _ _)
     · exact Random.pure_normalized _
   loss s := o.loss s.1
+  exhausted s := !s.2 || o.exhausted s.1
 
 /-- The filter's decision never keeps a state whose loss leaves the budget,
     if the old state's did not. -/

@@ -158,15 +158,18 @@ Rust, and filters.
   between measures, and a Rényi budget allows nothing yet. `toGuarantee` is
   the budget as a guarantee.
 - `OdometerQueryable Q A QU` is Rust's `OdometerQueryable`: a `Queryable`
-  with a pure `loss : State → QU → Option PrivacyGuarantee`. Its
-  `Observable` instance answers invocations as a queryable does (an output
-  becomes a handle) and loss queries with the loss itself, which takes no
-  handle and changes nothing.
+  with a pure `loss : State → QU → Option PrivacyGuarantee` and a pure
+  `exhausted : State → Bool` (default `false`). Its `Observable` instance
+  answers invocations as a queryable does (an output becomes a handle) and
+  the two reports with their values, which take no handle and change
+  nothing. Rust signals exhaustion through the refused query's error;
+  here a refusal is `none` and `exhausted` gives the reason. Both reports
+  are covered by the odometer's privacy proof, as the loss is.
 - `OdometerQueryable.filter d_in budget` is Rust's continuation rule. Its
   state is the inner state and a live flag. While live, a query runs the
   inner step and keeps it if the new loss at `d_in` is allowed; otherwise
   it withholds the answer, keeps the old state and stops. A stopped filter
-  refuses everything. `filter_loss_allowed`: no reachable state reports a
+  refuses everything and reports itself exhausted. `filter_loss_allowed`: no reachable state reports a
   loss at `d_in` the budget does not allow, given the current one is
   allowed.
 - An `Odometer` is Rust's `Odometer`: input descriptors and a function from
@@ -178,6 +181,10 @@ Rust, and filters.
   odometer's function mapped through `filter`, with map `budget.toGuarantee`
   at every distance `d_in` covers, if the budget is valid. It is a
   measurement, so it can be the child of any compositor.
+- **Loss at other distances.** A loss is reported at `d` only if every
+  admitted child's map certifies `d`. Children built for one input
+  distance certify nothing beyond it, so a filter over them reports no loss
+  at a larger distance, rather than a loss scaled up.
 - `makeFullyAdaptiveComposition` is `make_fully_adaptive_composition`. Its
   state is the compositor's ledger of admitted maps, never the children.
   Every child on the space is admitted. Its loss at `d` is defined only if
@@ -278,9 +285,21 @@ plain value or a `Handle`, never a `Queryable` or a `Random`.
   - a filter's loss starts at zero, rises with each admitted child, is
     unchanged by a refused one; after a refusal a child that would fit is
     refused, and earlier children still answer;
+  - a refusal's reason: refused for a child off the space (the filter stays
+    live), exhausted past the budget and after, poisoned after a failure;
   - a bare odometer is released and reports its loss.
-- `OdometerHandle` is the runtime form of an `OdometerQueryable`: `invoke`
-  and `privacyLoss` both go through the root cell as `Observable.step`.
+- `tests/pure_depth.lean` holds the depth-indexed output family for a
+  binding: `Deep (n+1)` is a compositor's queryable or a filter's odometer
+  queryable, so a filter can be built at a level chosen at run time.
+- A query that gets no answer returns `Except Refusal`: `refused` (the
+  queryable declined this query), `exhausted` (an odometer queryable that
+  refuses everything from now on) or `poisoned` (a step of the release
+  failed). `privacyLoss` returns `.ok none` when no loss is certified.
+- `OdometerHandle` is the runtime form of an `OdometerQueryable`: `invoke`,
+  `privacyLoss` and `exhausted` all go through the root cell as
+  `Observable.step`. A refused `invoke` asks `exhausted` in a second step
+  to give the reason; a query from another thread in between can only
+  exhaust the queryable, so it may report `exhausted` for a plain refusal.
   `Runtime.invokeOdometer o x` releases a bare odometer. It is unbounded,
   as in Rust; only `makePrivacyFilter` makes it a measurement.
 

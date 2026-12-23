@@ -183,6 +183,18 @@ instance (T : Type) [Inhabited T] : Live T where
     | some t => return t
     | none => throw (IO.userError "release failed")
 
+/-- Why a query got no answer. Rust reports each as an error. -/
+inductive Refusal where
+  /-- The queryable declined this query, such as a child its accountant
+      cannot charge or a child off its input space. -/
+  | refused
+  /-- The odometer queryable refuses every query from now on, as a filter
+      does once a query would have left its budget. -/
+  | exhausted
+  /-- A step of the release failed. Every handle of the release refuses. -/
+  | poisoned
+  deriving Repr, BEq, DecidableEq
+
 /-- A live queryable: a port into the root cell of its release. -/
 structure Handle (Q : Type u) (A : Type v) [Observable.{v, va, wa} A] where
   private ofBox ::
@@ -196,18 +208,28 @@ def Handle.ofPort {Q : Type u} {A : Type v} [Observable.{v, va, wa} A]
 private instance {T : Type u} [Observable.{u, v, w} T] : Inhabited (Port T) :=
   ⟨fun _ => pure none⟩
 
-/-- Ask one query. `none` means refused. A released output is attached as
-    a child of this handle, routed through the same root cell. -/
+/-- Attach the child `k` of a queryable or odometer release, given how to
+    send it a query through the parent's port. -/
+private def attachChild {A : Type v} [Observable.{v, va, wa} A] [Live A]
+    (send : Observable.Query A → IO (Option (Option (Observable.Answer A)))) : IO (Live.Out A) :=
+  Live.attach (T := A) fun q' => do
+    match ← send q' with
+    | some (some b) => return some b
+    | _ => return none
+
+/-- Ask one query. A released output is attached as a child of this
+    handle, routed through the same root cell. -/
 def Handle.eval {Q : Type u} {A : Type v} [Observable.{v, va, wa} A] [Live A]
-    (h : Handle Q A) (q : Q) : IO (Option (Live.Out A)) := do
+    (h : Handle Q A) (q : Q) : IO (Except Refusal (Live.Out A)) := do
   let port := h.port.get
   match ← port (.inl q) with
   | some (some (.inl k)) =>
-    some <$> Live.attach (T := A) fun q' => do
-      match ← port (.inr (k, q')) with
-      | some (some (.inr b)) => return some b
-      | _ => return none
-  | _ => return none
+    .ok <$> attachChild (A := A) fun q' => do
+      return (← port (.inr (k, q'))).map fun
+        | some (.inr b) => some b
+        | _ => none
+  | some _ => return .error .refused
+  | none => return .error .poisoned
 
 instance {Q : Type u} {A : Type v} [Observable.{v, va, wa} A] [Live A] :
     Live (Queryable Q A) where
@@ -317,25 +339,41 @@ variable {Q : Type u} {A : Type v} [Observable.{v, va, wa} A] {QU : Type}
 def ofPort (port : Port (OdometerQueryable Q A QU)) : OdometerHandle Q A QU :=
   ⟨Box.mk port⟩
 
-/-- Ask one query. `none` means refused. A released output is attached as
-    a child of this handle, routed through the same root cell. -/
-def invoke [Live A] (h : OdometerHandle Q A QU) (q : Q) : IO (Option (Live.Out A)) := do
+/-- Whether the queryable refuses every query from now on. -/
+def exhausted (h : OdometerHandle Q A QU) : IO (Except Refusal Bool) := do
+  match ← h.port.get (.inr (.inr ())) with
+  | some (.inr (.inr b)) => return .ok b
+  | some _ => return .error .refused
+  | none => return .error .poisoned
+
+/-- Ask one query. A released output is attached as a child of this
+    handle, routed through the same root cell. A refusal is reported as
+    `exhausted` if the queryable is exhausted right after it. That is a
+    second step on the cell: a query from another thread in between can
+    only exhaust the queryable, so the reason may be `exhausted` where the
+    refusal itself was not. -/
+def invoke [Live A] (h : OdometerHandle Q A QU) (q : Q) : IO (Except Refusal (Live.Out A)) := do
   let port := h.port.get
   match ← port (.inl (.inl q)) with
   | some (.inl (some (.inl k))) =>
-    some <$> Live.attach (T := A) fun q' => do
-      match ← port (.inl (.inr (k, q'))) with
-      | some (.inl (some (.inr b))) => return some b
-      | _ => return none
-  | _ => return none
+    .ok <$> attachChild (A := A) fun q' => do
+      return (← port (.inl (.inr (k, q')))).map fun
+        | .inl (some (.inr b)) => some b
+        | _ => none
+  | some _ =>
+    match ← h.exhausted with
+    | .ok true => return .error .exhausted
+    | .ok false => return .error .refused
+    | .error e => return .error e
+  | none => return .error .poisoned
 
 /-- The privacy loss so far at input distance `d`, as OpenDP's
-    `privacy_loss`. `none` means no loss is certified at `d`, or the release
-    is poisoned. -/
-def privacyLoss (h : OdometerHandle Q A QU) (d : QU) : IO (Option PrivacyGuarantee) := do
-  match ← h.port.get (.inr d) with
-  | some (.inr g) => return g
-  | _ => return none
+    `privacy_loss`. `none` means no loss is certified at `d`. -/
+def privacyLoss (h : OdometerHandle Q A QU) (d : QU) : IO (Except Refusal (Option PrivacyGuarantee)) := do
+  match ← h.port.get (.inr (.inl d)) with
+  | some (.inr (.inl g)) => return .ok g
+  | some _ => return .error .refused
+  | none => return .error .poisoned
 
 end OdometerHandle
 

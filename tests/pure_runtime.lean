@@ -23,6 +23,15 @@ def outer : PureCore.Measurement IntegerDomain IntegerMetric
   makeAdaptiveComposition integerDomain integerMetric trivial
     (dpFixed [2, 2] (by simp)).toAccountant (1 : Nat)
 
+/-- Whether a query was answered. -/
+private def answered (r : Except Refusal α) : Bool := r matches .ok _
+
+/-- Why a query was refused, if it was. -/
+private def reason (r : Except Refusal α) : Option Refusal :=
+  match r with
+  | .ok _ => none
+  | .error e => some e
+
 private def stream (i : Nat) : UInt8 := UInt8.ofNat (i * 167 + 13)
 
 /-- A byte source over `stream` that hands out `chunk` bytes per call while
@@ -72,13 +81,13 @@ def chunkInvariance : IO (List Int) := do
 def nested : IO (Int × Int) := do
   let (fill, _) ← entropy 4096
   let top ← invokeWith (.ofFill fill) Host.none outer (input 3)
-  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused first")
-  let some a ← child.eval noise | throw (IO.userError "inner refused first")
-  let some b ← child.eval noise | throw (IO.userError "inner refused second")
-  check (← child.eval noise).isNone "inner admitted a third release"
-  let some second ← top.eval _root_.inner | throw (IO.userError "outer refused second")
-  check (← second.eval noise).isSome "second inner refused"
-  check (← top.eval _root_.inner).isNone "outer admitted a third compositor"
+  let .ok child ← top.eval _root_.inner | throw (IO.userError "outer refused first")
+  let .ok a ← child.eval noise | throw (IO.userError "inner refused first")
+  let .ok b ← child.eval noise | throw (IO.userError "inner refused second")
+  check (reason (← child.eval noise) == some .refused) "inner admitted a third release"
+  let .ok second ← top.eval _root_.inner | throw (IO.userError "outer refused second")
+  check (answered (← second.eval noise)) "second inner refused"
+  check (reason (← top.eval _root_.inner) == some .refused) "outer admitted a third compositor"
   return (a, b)
 
 /-- Entropy fails in a release from the inner compositor, after its charge.
@@ -88,14 +97,14 @@ def nested : IO (Int × Int) := do
 def poison : IO Unit := do
   let (fill, budget) ← entropy 1
   let top ← invokeWith (.ofFill fill) Host.none outer (input 3)
-  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused")
-  check (← child.eval noise).isSome "first release refused"
+  let .ok child ← top.eval _root_.inner | throw (IO.userError "outer refused")
+  check (answered (← child.eval noise)) "first release refused"
   budget.set 0
   let failed ← try (do let _ ← child.eval noise; pure false) catch _ => pure true
   check failed "a release without entropy succeeded"
   budget.set 1000000
-  check (← child.eval noise).isNone "poisoned inner answered"
-  check (← top.eval _root_.inner).isNone "poisoned outer answered"
+  check (reason (← child.eval noise) == some .poisoned) "poisoned inner answered"
+  check (reason (← top.eval _root_.inner) == some .poisoned) "poisoned outer answered"
 
 /-- An analyst passed to the library: open an inner compositor, release
     and read two Laplace values, then ask for a third. Handle indices are
@@ -124,10 +133,10 @@ def session (start : Nat) : IO (Int × Int) := do
     | throw (IO.userError s!"unexpected transcript {repr answers}")
   let (fill, _) ← entropy 1 (start := start)
   let top ← invokeWith (.ofFill fill) Host.none outer (input 3)
-  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused")
-  let some a' ← child.eval noise | throw (IO.userError "inner refused first")
-  let some b' ← child.eval noise | throw (IO.userError "inner refused second")
-  check (← child.eval noise).isNone "inner admitted a third release"
+  let .ok child ← top.eval _root_.inner | throw (IO.userError "outer refused")
+  let .ok a' ← child.eval noise | throw (IO.userError "inner refused first")
+  let .ok b' ← child.eval noise | throw (IO.userError "inner refused second")
+  check (reason (← child.eval noise) == some .refused) "inner admitted a third release"
   let a' : Int := a'
   let b' : Int := b'
   check (a == a' && b == b') s!"interact gave {a} {b}, handles gave {a'} {b'}"
@@ -150,10 +159,10 @@ def hostCalls : IO Int := do
   let log ← IO.mkRef []
   let (fill, _) ← entropy 4096
   let top ← invokeWith (.ofFill fill) (loggingHost log) outer (input 3)
-  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused")
-  let some a ← child.eval hostNoise | throw (IO.userError "host release refused")
-  check (← child.eval noise).isSome "built-in release refused"
-  check (← child.eval hostNoise).isNone "a third release was admitted"
+  let .ok child ← top.eval _root_.inner | throw (IO.userError "outer refused")
+  let .ok a ← child.eval hostNoise | throw (IO.userError "host release refused")
+  check (answered (← child.eval noise)) "built-in release refused"
+  check (reason (← child.eval hostNoise) == some .refused) "a third release was admitted"
   let calls ← log.get
   check (calls == [("laplace", 3)]) s!"host calls {calls}"
   return a
@@ -163,11 +172,11 @@ def hostFailure : IO Unit := do
   let (fill, _) ← entropy 4096
   let failing : Host := fun _ _ => throw (IO.userError "host failed")
   let top ← invokeWith (.ofFill fill) failing outer (input 3)
-  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused")
+  let .ok child ← top.eval _root_.inner | throw (IO.userError "outer refused")
   let failed ← try (do let _ ← child.eval hostNoise; pure false) catch _ => pure true
   check failed "a failing host call succeeded"
-  check (← child.eval noise).isNone "poisoned inner answered"
-  check (← top.eval _root_.inner).isNone "poisoned outer answered"
+  check (reason (← child.eval noise) == some .poisoned) "poisoned inner answered"
+  check (reason (← top.eval _root_.inner) == some .poisoned) "poisoned outer answered"
 
 abbrev Mixed := Int ⊕ Composed
 
@@ -182,15 +191,15 @@ def mixedSession : IO (Int × Int × Int) := do
   let log ← IO.mkRef []
   let (fill, _) ← entropy 4096
   let top ← invokeWith (.ofFill fill) (loggingHost log) mixed (input 3)
-  let some r ← top.eval noise.inl | throw (IO.userError "built-in refused")
+  let .ok r ← top.eval noise.inl | throw (IO.userError "built-in refused")
   let a : Int ← r.left
-  let some r ← top.eval hostNoise.inl | throw (IO.userError "host refused")
+  let .ok r ← top.eval hostNoise.inl | throw (IO.userError "host refused")
   let b : Int ← r.left
-  let some r ← top.eval (_root_.inner.inr (A := Int)) | throw (IO.userError "inner refused")
+  let .ok r ← top.eval (_root_.inner.inr (A := Int)) | throw (IO.userError "inner refused")
   let child ← r.right
-  let some c ← child.eval noise | throw (IO.userError "inner child refused")
+  let .ok c ← child.eval noise | throw (IO.userError "inner child refused")
   let c : Int := c
-  check (← top.eval noise.inl).isNone "a fourth child was admitted"
+  check (reason (← top.eval noise.inl) == some .refused) "a fourth child was admitted"
   check ((← log.get).length == 1) "host called other than once"
   return (a, b, c)
 
@@ -222,11 +231,11 @@ def transformationSession : IO Int := do
   let failed ← try (do let _ ← escaping; pure false) catch _ => pure true
   check failed "an escaping reply was released"
   let top ← invokeWith (.ofFill fill) (clampHost log true) outer (input 3)
-  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused")
+  let .ok child ← top.eval _root_.inner | throw (IO.userError "outer refused")
   let failed ← try (do let _ ← child.eval hostChain; pure false) catch _ => pure true
   check failed "an escaping reply was released in a compositor"
-  check (← child.eval noise).isNone "poisoned inner answered"
-  check (← top.eval _root_.inner).isNone "poisoned outer answered"
+  check (reason (← child.eval noise) == some .poisoned) "poisoned inner answered"
+  check (reason (← top.eval _root_.inner) == some .poisoned) "poisoned outer answered"
   return a
 
 def odometer : Odometer IntegerDomain IntegerMetric Leaf Int :=
@@ -257,8 +266,10 @@ def compositorFilter : PureCore.Measurement IntegerDomain IntegerMetric
 
 /-- The pure-DP part of a reported loss. -/
 private def pureLoss {Q : Type u} {A : Type v} [Observable.{v, va, wa} A]
-    (h : OdometerHandle Q A Nat) (d : Nat) : IO (Option Rat) :=
-  return (← h.privacyLoss d).bind PrivacyGuarantee.finitePureCost
+    (h : OdometerHandle Q A Nat) (d : Nat) : IO (Option Rat) := do
+  match ← h.privacyLoss d with
+  | .ok g => return g.bind PrivacyGuarantee.finitePureCost
+  | .error e => throw (IO.userError s!"loss query refused: {repr e}")
 
 /-- The filter's loss starts at zero and rises with each admitted child.
     A child past the budget is refused and leaves the loss unchanged; from
@@ -268,24 +279,32 @@ def filterSession : IO Unit := do
   let (fill, _) ← entropy 4096
   let top ← invokeWith (.ofFill fill) Host.none compositorFilter (input 3)
   check ((← pureLoss top 1) == some 0) "loss before any release"
-  let some first ← top.invoke small | throw (IO.userError "first child refused")
+  let .ok first ← top.invoke small | throw (IO.userError "first child refused")
   check ((← pureLoss top 1) == some (1/2)) "loss after one child"
-  check (← top.invoke small).isSome "second child refused"
+  check (answered (← top.invoke small)) "second child refused"
   check ((← pureLoss top 1) == some 1) "loss after two children"
-  check ((← top.privacyLoss (2 : Nat)).isNone) "a loss certified at a distance the children do not cover"
-  check (← top.invoke _root_.inner).isNone "a release past the budget was admitted"
+  check ((← top.privacyLoss (2 : Nat)) matches .ok none) "a loss certified at a distance the children do not cover"
+  check (reason (← top.invoke _root_.inner) == some .exhausted) "a release past the budget was admitted"
   check ((← pureLoss top 1) == some 1) "a refused release was counted"
-  check (← top.invoke small).isNone "a release that fits was admitted after the filter stopped"
+  check (reason (← top.invoke small) == some .exhausted) "a release that fits was admitted after the filter stopped"
   check ((← pureLoss top 1) == some 1) "a release after the stop was counted"
-  check (← first.eval half).isSome "an earlier child stopped answering"
+  check (answered (← first.eval half)) "an earlier child stopped answering"
 
-/-- A filter refuses a child larger than its budget at once. -/
+/-- Laplace noise on another input domain, which a compositor on the
+    integers refuses. -/
+def offSpace : Leaf := .ofSampler (makeDiscreteLaplace bounded integerMetric 1 1 (by decide) (by decide))
+
+/-- A filter refuses a child off its input space and stays live; it refuses
+    a child larger than its budget and is exhausted. -/
 def wideSession : IO Unit := do
   let (fill, _) ← entropy 4096
   let top ← invokeWith (.ofFill fill) Host.none filter (input 3)
-  check (← top.invoke wide).isNone "a release past the budget was admitted"
+  check (reason (← top.invoke offSpace) == some .refused) "a release off the input space"
+  check ((← top.exhausted) matches .ok false) "the filter stopped on a release off the space"
+  check (reason (← top.invoke wide) == some .exhausted) "a release past the budget was admitted"
+  check ((← top.exhausted) matches .ok true) "the filter did not stop"
   check ((← pureLoss top 1) == some 0) "a refused release was counted"
-  check (← top.invoke noise).isNone "the filter answered after it stopped"
+  check (reason (← top.invoke noise) == some .exhausted) "the filter answered after it stopped"
 
 /-- A bare odometer is released without a budget and reports its loss. -/
 def odometerSession : IO Unit := do
@@ -293,15 +312,15 @@ def odometerSession : IO Unit := do
   let top ← invokeOdometerWith (.ofFill fill) Host.none odometer (input 3)
   check ((← pureLoss top 1) == some 0) "odometer loss before any release"
   for _ in [0:3] do
-    check (← top.invoke wide).isSome "the odometer refused a release"
+    check (answered (← top.invoke wide)) "the odometer refused a release"
   check ((← pureLoss top 1) == some 9) "odometer loss after three releases"
   check ((← pureLoss top 2) == some 18) "odometer loss at distance 2"
 
 /-- The exported entry point draws from the system source. -/
 def system : IO Unit := do
   let top ← invoke outer (input 3)
-  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused")
-  check (← child.eval noise).isSome "inner refused"
+  let .ok child ← top.eval _root_.inner | throw (IO.userError "outer refused")
+  check (answered (← child.eval noise)) "inner refused"
 
 #eval do
   let x ← chunkInvariance

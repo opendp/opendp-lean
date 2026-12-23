@@ -409,8 +409,8 @@ theorem fitComposition_private (x y : ValidInput domain)
     whether it has halted. Each invocation updates it as the filter does,
     from the query alone. -/
 def haltUpdate (r : Ledger (Metric.Distance K) × Bool)
-    (q : ConcurrentQuery (Measurement D K TO) (Observable.Query TO) ⊕ Metric.Distance K)
-    (_ : ConcurrentAnswer (Observable.Answer TO) ⊕ Option PrivacyGuarantee) :
+    (q : ConcurrentQuery (Measurement D K TO) (Observable.Query TO) ⊕ (Metric.Distance K ⊕ Unit))
+    (_ : ConcurrentAnswer (Observable.Answer TO) ⊕ (Option PrivacyGuarantee ⊕ Bool)) :
     Ledger (Metric.Distance K) × Bool :=
   if r.2 then r else
   match q with
@@ -419,13 +419,14 @@ def haltUpdate (r : Ledger (Metric.Distance K) × Bool)
     if budget.allowsLoss (compositionLoss l d_in) then (l, false) else (r.1, true)
   | _ => r
 
-/-- The answers given from the replayed state: every loss query, and every
-    invocation after the filter halts. -/
+/-- The answers given from the replayed state: every report (the loss, and
+    whether the filter has halted), and every invocation after the halt. -/
 def haltStop (r : Ledger (Metric.Distance K) × Bool)
-    (q : ConcurrentQuery (Measurement D K TO) (Observable.Query TO) ⊕ Metric.Distance K) :
-    Option (ConcurrentAnswer (Observable.Answer TO) ⊕ Option PrivacyGuarantee) :=
+    (q : ConcurrentQuery (Measurement D K TO) (Observable.Query TO) ⊕ (Metric.Distance K ⊕ Unit)) :
+    Option (ConcurrentAnswer (Observable.Answer TO) ⊕ (Option PrivacyGuarantee ⊕ Bool)) :=
   match q with
-  | .inr d => some (.inr (compositionLoss r.1 d))
+  | .inr (.inl d) => some (.inr (.inl (compositionLoss r.1 d)))
+  | .inr (.inr _) => some (.inr (.inr r.2))
   | .inl (.inl _) => if r.2 then some (.inl none) else none
   | .inl (.inr _) => none
 
@@ -433,10 +434,10 @@ def haltStop (r : Ledger (Metric.Distance K) × Bool)
     every invocation after a halt answered from the replayed state. -/
 noncomputable def filteredFit :
     Protocol (ValidInput domain)
-      (ConcurrentQuery (Measurement D K TO) (Observable.Query TO) ⊕ Metric.Distance K)
-      (ConcurrentAnswer (Observable.Answer TO) ⊕ Option PrivacyGuarantee) :=
-  ((fitComposition (TO := TO) E domain metric d_in budget).inlTurns (Metric.Distance K)
-    (none : Option PrivacyGuarantee)).withSummaryTurns ([], false)
+      (ConcurrentQuery (Measurement D K TO) (Observable.Query TO) ⊕ (Metric.Distance K ⊕ Unit))
+      (ConcurrentAnswer (Observable.Answer TO) ⊕ (Option PrivacyGuarantee ⊕ Bool)) :=
+  ((fitComposition (TO := TO) E domain metric d_in budget).inlTurns (Metric.Distance K ⊕ Unit)
+    (.inl none : Option PrivacyGuarantee ⊕ Bool)).withSummaryTurns ([], false)
     (haltUpdate (TO := TO) domain metric d_in budget) (haltStop (TO := TO))
 
 theorem filteredFit_private (x y : ValidInput domain)
@@ -505,7 +506,7 @@ theorem fitComposition_step_child_some (l : Ledger (Metric.Distance K))
 /-- When the children that fit admit an invocation, the replayed ledger is
     the admitted one. -/
 theorem haltUpdate_admitted (l : Ledger (Metric.Distance K)) (m : Measurement D K TO)
-    (a : ConcurrentAnswer (Observable.Answer TO) ⊕ Option PrivacyGuarantee)
+    (a : ConcurrentAnswer (Observable.Answer TO) ⊕ (Option PrivacyGuarantee ⊕ Bool))
     (next : Ledger (Metric.Distance K))
     (hc : compositionCharge domain metric (fitAdmit d_in budget) l m = some next) :
     haltUpdate (TO := TO) domain metric d_in budget (l, false) (.inl (.inl m)) a = (next, false) := by
@@ -522,8 +523,15 @@ theorem haltUpdate_admitted (l : Ledger (Metric.Distance K)) (m : Measurement D 
 
 theorem filteredFit_step_loss (s : (filteredFit (TO := TO) E domain metric d_in budget).State)
     (d : Metric.Distance K) :
-    (filteredFit (TO := TO) E domain metric d_in budget).step x s (.inr d) =
-      Law.dirac (s, .inr (compositionLoss s.1.1 d)) := by
+    (filteredFit (TO := TO) E domain metric d_in budget).step x s (.inr (.inl d)) =
+      Law.dirac (s, .inr (.inl (compositionLoss s.1.1 d))) := by
+  obtain ⟨⟨l, h⟩, c⟩ := s
+  cases h <;> rfl
+
+theorem filteredFit_step_exhausted (s : (filteredFit (TO := TO) E domain metric d_in budget).State)
+    (u : Unit) :
+    (filteredFit (TO := TO) E domain metric d_in budget).step x s (.inr (.inr u)) =
+      Law.dirac (s, .inr (.inr s.1.2)) := by
   obtain ⟨⟨l, h⟩, c⟩ := s
   cases h <;> rfl
 
@@ -554,7 +562,7 @@ theorem filteredFit_step_live (l : Ledger (Metric.Distance K))
 /-- When the children that fit refuse an invocation, the replayed ledger
     does not grow. -/
 theorem haltUpdate_refused (l : Ledger (Metric.Distance K)) (m : Measurement D K TO)
-    (a : ConcurrentAnswer (Observable.Answer TO) ⊕ Option PrivacyGuarantee)
+    (a : ConcurrentAnswer (Observable.Answer TO) ⊕ (Option PrivacyGuarantee ⊕ Bool))
     (hc : compositionCharge domain metric (fitAdmit d_in budget) l m = none) :
     (haltUpdate (TO := TO) domain metric d_in budget (l, false) (.inl (.inl m)) a).1 = l := by
   unfold haltUpdate
@@ -570,8 +578,8 @@ end Steps
 
 /-- The filtered release has the views of the reference protocol. -/
 theorem fullyAdaptive_view (x : ValidInput domain)
-    (analyst : Analyst (ConcurrentQuery (Measurement D K TO) (Observable.Query TO) ⊕ Metric.Distance K)
-      (ConcurrentAnswer (Observable.Answer TO) ⊕ Option PrivacyGuarantee)) (n : Nat) :
+    (analyst : Analyst (ConcurrentQuery (Measurement D K TO) (Observable.Query TO) ⊕ (Metric.Distance K ⊕ Unit))
+      (ConcurrentAnswer (Observable.Answer TO) ⊕ (Option PrivacyGuarantee ⊕ Bool))) (n : Nat) :
     ((fullyAdaptiveProgram (TO := TO) domain metric compatible d_in budget).world E).view x analyst n =
       (filteredFit (TO := TO) E domain metric d_in budget).view x analyst n := by
   have hinit : (filteredFit (TO := TO) E domain metric d_in budget).init x =
@@ -596,7 +604,7 @@ theorem fullyAdaptive_view (x : ValidInput domain)
   · rintro ⟨⟨l', halted⟩, ⟨⟨l, cs⟩⟩⟩ q hs
     change l' = l at hs
     subst l'
-    rcases q with (m | ⟨k, cq⟩) | d
+    rcases q with (m | ⟨k, cq⟩) | d | u
     · cases halted
       · refine (congrArg (fun L => Law.push L _) (filteredFit_step_live x l (l, cs) m)).trans ?_
         change _ = (Random.map _ (Random.map _ (compositionStep ledgerAdmit domain metric x l m))).law E
@@ -622,7 +630,7 @@ theorem fullyAdaptive_view (x : ValidInput domain)
             rw [haltUpdate_admitted (TO := TO) l m _ _ hc, ite_eq_left ha]
             refine Prod.ext (Prod.ext rfl List.map_append) ?_
             exact congrArg (fun n => (Sum.inl (some (Sum.inl n)) :
-              ConcurrentAnswer (Observable.Answer TO) ⊕ Option PrivacyGuarantee)) (List.length_map _).symm
+              ConcurrentAnswer (Observable.Answer TO) ⊕ (Option PrivacyGuarantee ⊕ Bool))) (List.length_map _).symm
           · have hc : compositionCharge domain metric (fitAdmit d_in budget) l m = none := by
               rw [compositionCharge, ite_eq_left hon, fitAdmit, ite_eq_right ha]
             refine (congrArg (fun L => Law.push (Law.push L _) _)
@@ -687,10 +695,13 @@ theorem fullyAdaptive_view (x : ValidInput domain)
         exact Prod.ext (Prod.ext rfl List.map_set) rfl
     · refine (congrArg (fun L => Law.push L _) (filteredFit_step_loss x _ d)).trans ?_
       exact Law.dirac_push _ _
+    · refine (congrArg (fun L => Law.push L _) (filteredFit_step_exhausted x _ u)).trans ?_
+      refine (Law.dirac_push _ _).trans ?_
+      cases halted <;> rfl
   · rintro ⟨⟨l', halted⟩, ⟨⟨l, cs⟩⟩⟩ q t b hs hne
     change l' = l at hs
     subst l'
-    rcases q with (m | ⟨k, cq⟩) | d
+    rcases q with (m | ⟨k, cq⟩) | d | u
     · cases halted
       · rw [filteredFit_step_live x l (l, cs) m] at hne
         obtain ⟨z, hz, hzt⟩ := Law.push_ne_zero hne
@@ -726,6 +737,10 @@ theorem fullyAdaptive_view (x : ValidInput domain)
         rfl
     · have hne' := fun h => hne ((congrFun (filteredFit_step_loss x
         ((l, halted), ULift.up (l, cs)) d) (t, b)).trans h)
+      cases Law.dirac_ne_zero hne'
+      rfl
+    · have hne' := fun h => hne ((congrFun (filteredFit_step_exhausted x
+        ((l, halted), ULift.up (l, cs)) u) (t, b)).trans h)
       cases Law.dirac_ne_zero hne'
       rfl
 

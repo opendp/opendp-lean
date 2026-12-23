@@ -128,8 +128,9 @@ and the answer. Decide this together with the generic data type that
 replaces `Int` for host arguments and replies.
 
 **Tried: one output type indexed by depth.** `Output n = Int ⊕ Deep n`,
-where `Deep 0` is empty and `Deep (n+1)` is a queryable whose queries are
-measurements with output `Output n`. The experiment (`tests/pure_depth.lean`)
+where `Deep 0` is empty and `Deep (n+1)` is a queryable, or a privacy
+filter's odometer queryable, whose queries are measurements with output
+`Output n`. The experiment (`tests/pure_depth.lean`)
 found:
 
 - The family is defined by recursion on `n` and stays in `Type 1`, with
