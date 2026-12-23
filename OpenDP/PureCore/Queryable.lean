@@ -118,6 +118,28 @@ theorem observe_law_inr (E : Env) (s : Queryable Q A × List (Observable.State A
   | none => simp only [observe, h, Random.pure_law]
   | some t => simp only [observe, h, Random.map_law]
 
+/-- A query to the queryable itself reads the registry of handles only
+    through its length: on any registry of the same length it makes the
+    same step and appends the same handle. So a runtime may keep each
+    handle's state in a cell of its own, and the parent's copy may be stale. -/
+theorem observe_inl_registry (q : Queryable Q A) (L L' : List (Observable.State A))
+    (hl : L'.length = L.length) (x : Q) :
+    observe (q, L') (.inl x) =
+      (observe (q, L) (.inl x)).map fun (s, a) => ((s.1, L' ++ s.2.drop L.length), a) := by
+  simp only [observe, Random.map_map]
+  congr 1
+  funext ta
+  obtain ⟨t, a⟩ := ta
+  cases a <;> simp [hl]
+
+/-- A query to handle `k` steps only that handle's state, with its own
+    observation. -/
+theorem observe_inr_registry (q : Queryable Q A) (L : List (Observable.State A)) (k : Nat)
+    (t : Observable.State A) (h : L[k]? = some t) (x : Observable.Query A) :
+    observe (q, L) (.inr (k, x)) =
+      (Observable.step t x).map fun (u, b) => ((q, L.set k u), some (.inr b)) := by
+  simp only [observe, h]
+
 end Queryable
 
 instance (Q : Type u) (A : Type v) [Observable.{v, va, wa} A] :

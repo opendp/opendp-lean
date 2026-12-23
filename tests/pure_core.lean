@@ -14,9 +14,10 @@ abbrev Composed := Queryable Leaf Int
 
 def noise : Leaf := laplace 1 1 (by decide) (by decide)
 
-/-- The same map, released by the host component "laplace". It has the
-    type of `noise`, so a compositor admits either. -/
-def hostNoise : Leaf := hostLaplace "laplace" 1 1 (by decide) (by decide)
+/-- The same map, released by the host component "laplace". Its release
+    is `none` if the host fails. -/
+def hostNoise : PureCore.Measurement IntegerDomain IntegerMetric (Option Int) :=
+  hostLaplace "laplace" 1 1 (by decide) (by decide)
 
 /-- Two pure-DP slots of ε = 1 each, at input distance 1. -/
 def inner : PureCore.Measurement IntegerDomain IntegerMetric Composed :=
@@ -74,9 +75,10 @@ theorem nestedInteraction (E : Env)
 
 #print axioms nestedInteraction
 
-/-- Children with different outputs: a compositor whose outputs are either
-    an integer or an inner compositor, like OpenDP's `AnyMeasurement`. -/
-abbrev Mixed := Int ⊕ Composed
+/-- Children with different outputs: a compositor whose outputs are an
+    integer, a host reply or an inner compositor, like OpenDP's
+    `AnyMeasurement`. -/
+abbrev Mixed := Int ⊕ (Option Int ⊕ Composed)
 
 def mixed : PureCore.Measurement IntegerDomain IntegerMetric
     (Queryable (PureCore.Measurement IntegerDomain IntegerMetric Mixed) Mixed) :=
@@ -85,7 +87,7 @@ def mixed : PureCore.Measurement IntegerDomain IntegerMetric
 
 /-- Its queries: a built-in release, a host release and an inner compositor. -/
 def mixedQueries : List (PureCore.Measurement IntegerDomain IntegerMetric Mixed) :=
-  [noise.inl, hostNoise.inl, _root_.inner.inr]
+  [noise.inl, hostNoise.inl.inr, _root_.inner.inr.inr]
 
 theorem mixedPrivacy (E : Env) :
     RosterLeafPrivacy (mixed.toMeasurementProgram.world E) (input 0) (input 1)

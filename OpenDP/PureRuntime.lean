@@ -96,10 +96,12 @@ def Entropy.ofFill (fill : IO ByteArray) : Entropy where
 
 /-! ## Host components -/
 
-/-- Implementations of host components, by name. The privacy theorems
-    apply to execution only if every implementation follows this rule:
+/-- Implementations of host components, by name. An exception is a
+    failure: the program receives `none`, as the model's reply law does,
+    and the exception's text is dropped. The privacy theorems apply to
+    execution only if every implementation follows this rule:
 
-    * its reply depends only on its argument;
+    * its reply, or its failure, depends only on its argument;
     * it keeps no state across calls, including a cached copy of the input;
     * it draws fresh randomness on each call, shared with no other
       component and not taken from the runtime's entropy source.
@@ -112,17 +114,18 @@ abbrev Host := String → Int → IO Int
 def Host.none : Host := fun name _ => throw (IO.userError s!"no host component {name}")
 
 /-- Execute a program: samples from the entropy source, calls to the host,
-    in program order. A host reply its component does not accept fails the
-    execution. The result may be large, so it is passed to `finish` rather
-    than returned. -/
+    in program order. A host exception is the reply `none`. A reply its
+    component does not accept fails the execution, and the message names
+    only the component: the reply may depend on the private data. The
+    result may be large, so it is passed to `finish` rather than returned. -/
 def drive {A : Type u} {R : Type} (entropy : Entropy) (host : Host) (finish : A → IO R) :
     Random A → IO R
   | .pure a => finish a
   | .sample p k => do drive entropy host finish (k (← entropy.draw p))
   | .call c a k => do
-    let r ← host c.name a
+    let r ← try some <$> host c.name a catch _ => pure none
     unless c.accepts r do
-      throw (IO.userError s!"host component {c.name} replied {r}, outside its declared range")
+      throw (IO.userError s!"host component {c.name} gave a reply outside its declared range")
     drive entropy host finish (k r)
 
 /-! ## Cells -/
@@ -139,13 +142,14 @@ private inductive Taken (S : Type u) where
   | busy
   | poisoned
 
-/-- Send one query to the cell. `none` means the cell is poisoned. A step in
-    progress on another thread makes this throw without touching the cell.
-    If sampling or a host call fails, the cell is poisoned and the error
-    rethrown. -/
-private def send {S : Type u} [Inhabited S] {Q : Type v} {B : Type}
+/-- Run one step on the cell, then `after` on the new state and the
+    answer, while the cell is still held. `none` means the cell is
+    poisoned. A step in progress on another thread makes this throw
+    without touching the cell. If sampling, a host call or `after` fails,
+    the cell is poisoned and the error rethrown. -/
+private def withCell {S : Type u} [Inhabited S] {B X : Type}
     (entropy : Entropy) (host : Host) (cell : IO.Ref (Cell S))
-    (step : S → Q → Random (S × B)) (q : Q) : IO (Option B) := do
+    (step : S → Random (S × B)) (after : S → B → IO X) : IO (Option X) := do
   let taken ← cell.modifyGet fun
     | .ready s => (Taken.state s, .running)
     | .running => (.busy, .running)
@@ -156,30 +160,87 @@ private def send {S : Type u} [Inhabited S] {Q : Type v} {B : Type}
   | .state s =>
     try
       drive entropy host (fun next => do
+        let x ← after next.1 next.2
         cell.set (.ready (Box.mk next.1))
-        return some next.2) (step s.get q)
+        return some x) (step s.get)
     catch e =>
       cell.set .poisoned
       throw e
 
-/-! ## Runtime forms of outputs -/
+/-! ## Slots
 
-/-- A port sends one observation query; `none` means the release refuses
-    everything because its cell is poisoned. -/
-abbrev Port (T : Type u) [Observable.{u, v, w} T] :=
-  Observable.Query T → IO (Option (Observable.Answer T))
+Each release, and each handle a release hands out, has a cell of its own.
+A query to a handle runs on that handle's cell only, so handles are
+independent: no query routes through an ancestor, and a failure poisons one
+cell. This executes the model's protocol because a queryable reads its
+registry of handles only through its length
+(`Queryable.observe_inl_registry`, `OdometerQueryable.observe_own_registry`)
+and a query to handle `k` steps only that handle's state, by its own
+`Observable.step` (`Queryable.observe_inr_registry`,
+`OdometerQueryable.observe_inr_registry`). The parent's copy of a handle's
+state is its start state, never read again. -/
+
+/-- Exclusive access to the observation state of one release: run a step
+    on it, and `after` on the new state while it is held. `none` means the
+    release is poisoned. -/
+structure Slot (T : Type u) [Observable.{u, v, w} T] where
+  private ofBox ::
+  private box : Box ({B X : Type} → (Observable.State T → Random (Observable.State T × B)) →
+    (Observable.State T → B → IO X) → IO (Option X))
+
+private instance [Observable.{u, v, w} T] : Inhabited (Observable.State T) :=
+  ⟨Observable.default⟩
+
+namespace Slot
+
+variable {T : Type u} [Observable.{u, v, w} T]
+
+private instance : Inhabited ({B X : Type} → (Observable.State T → Random (Observable.State T × B)) →
+    (Observable.State T → B → IO X) → IO (Option X)) :=
+  ⟨fun _ _ => pure none⟩
+
+/-- A slot that refuses everything. -/
+def dead : Slot T := ⟨Box.mk fun _ _ => pure none⟩
+
+instance : Inhabited (Slot T) := ⟨dead⟩
+
+/-- Run a step, and `after` on the new state while it is held. -/
+def run {B X : Type} (slot : Slot T) (step : Observable.State T → Random (Observable.State T × B))
+    (after : Observable.State T → B → IO X) : IO (Option X) :=
+  slot.box.get step after
+
+/-- A new cell holding `s`. -/
+private def ofState (entropy : Entropy) (host : Host) (s : Observable.State T) : IO (Slot T) := do
+  let cell ← IO.mkRef (Cell.ready (Box.mk s))
+  return ⟨Box.mk fun step after => withCell entropy host cell step after⟩
+
+/-- Send one observation query and return its answer. -/
+def send (slot : Slot T) (q : Observable.Query T) : IO (Option (Observable.Answer T)) :=
+  slot.run (fun s => Observable.step s q) fun _ b => pure b
+
+end Slot
+
+/-- Where a release draws its randomness and calls its host components. -/
+structure Context where
+  entropy : Entropy
+  host : Host
+
+instance : Inhabited Context :=
+  ⟨⟨⟨fun _ => throw (IO.userError "no entropy")⟩, Host.none⟩⟩
+
+/-! ## Runtime forms of outputs -/
 
 /-- The runtime form of an output type. A plain value is read once; a
     queryable becomes a handle. -/
 class Live (T : Type u) [Observable.{u, v, w} T] where
   Out : Type
-  attach : Port T → IO Out
+  attach : Entropy → Host → Slot T → IO Out
 
 /-- A plain value is read in full, once. -/
 instance (T : Type) [Inhabited T] : Live T where
   Out := T
-  attach port := do
-    match ← port () with
+  attach _ _ slot := do
+    match ← slot.send () with
     | some t => return t
     | none => throw (IO.userError "release failed")
 
@@ -191,50 +252,42 @@ inductive Refusal where
   /-- The odometer queryable refuses every query from now on, as a filter
       does once a query would have left its budget. -/
   | exhausted
-  /-- A step of the release failed. Every handle of the release refuses. -/
+  /-- A step of the release failed. Every later query to it is refused. -/
   | poisoned
   deriving Repr, BEq, DecidableEq
 
-/-- A live queryable: a port into the root cell of its release. -/
+/-- The new handle `k` of a registry, moved into a cell of its own. -/
+private def spawn {A : Type v} [Observable.{v, va, wa} A] (entropy : Entropy) (host : Host)
+    (registry : List (Observable.State A)) (k : Nat) : IO (Slot A) :=
+  Slot.ofState entropy host (registry[k]?.getD Observable.default)
+
+/-- A live queryable: the slot of its release. -/
 structure Handle (Q : Type u) (A : Type v) [Observable.{v, va, wa} A] where
   private ofBox ::
-  private port : Box (Port (Queryable Q A))
+  private slot : Box (Slot (Queryable Q A))
+  private ctx : Box Context
 
-/-- Wraps a port the caller already holds; it grants no other access. -/
-def Handle.ofPort {Q : Type u} {A : Type v} [Observable.{v, va, wa} A]
-    (port : Port (Queryable Q A)) : Handle Q A :=
-  ⟨Box.mk port⟩
-
-private instance {T : Type u} [Observable.{u, v, w} T] : Inhabited (Port T) :=
-  ⟨fun _ => pure none⟩
-
-/-- Attach the child `k` of a queryable or odometer release, given how to
-    send it a query through the parent's port. -/
-private def attachChild {A : Type v} [Observable.{v, va, wa} A] [Live A]
-    (send : Observable.Query A → IO (Option (Option (Observable.Answer A)))) : IO (Live.Out A) :=
-  Live.attach (T := A) fun q' => do
-    match ← send q' with
-    | some (some b) => return some b
-    | _ => return none
-
-/-- Ask one query. A released output is attached as a child of this
-    handle, routed through the same root cell. -/
+/-- Ask one query. A released output gets a cell of its own. -/
 def Handle.eval {Q : Type u} {A : Type v} [Observable.{v, va, wa} A] [Live A]
     (h : Handle Q A) (q : Q) : IO (Except Refusal (Live.Out A)) := do
-  let port := h.port.get
-  match ← port (.inl q) with
-  | some (some (.inl k)) =>
-    .ok <$> attachChild (A := A) fun q' => do
-      return (← port (.inr (k, q'))).map fun
-        | some (.inr b) => some b
-        | _ => none
-  | some _ => return .error .refused
+  let child ← h.slot.get.run (fun s => Observable.step s (.inl q)) fun s a =>
+    match a with
+    | some (.inl k) => some <$> spawn h.ctx.get.entropy h.ctx.get.host s.2 k
+    | _ => pure none
+  match child with
+  | some (some c) => .ok <$> Live.attach h.ctx.get.entropy h.ctx.get.host c
+  | some none => return .error .refused
   | none => return .error .poisoned
+
+/-- Wraps a slot the caller already holds; it grants no other access. -/
+def Handle.ofSlot {Q : Type u} {A : Type v} [Observable.{v, va, wa} A]
+    (slot : Slot (Queryable Q A)) (ctx : Context) : Handle Q A :=
+  ⟨Box.mk slot, Box.mk ctx⟩
 
 instance {Q : Type u} {A : Type v} [Observable.{v, va, wa} A] [Live A] :
     Live (Queryable Q A) where
   Out := Handle Q A
-  attach port := return Handle.ofPort port
+  attach entropy host slot := return Handle.ofSlot slot ⟨entropy, host⟩
 
 /-- A release on one side of a sum. The analyst chose the measurement, so
     it knows the side and reads the release as that side. Reading the wrong
@@ -243,44 +296,60 @@ structure Either (A : Type ua) (B : Type ub) [Observable.{ua, va, wa} A]
     [Observable.{ub, vb, wb} B] [Inhabited (Observable.Answer A)]
     [Inhabited (Observable.Answer B)] where
   private ofBox ::
-  private port : Box (Port (A ⊕ B))
+  private slot : Box (Slot (A ⊕ B))
+  private ctx : Box Context
 
 section Either
 
 variable {A : Type ua} {B : Type ub} [Observable.{ua, va, wa} A] [Observable.{ub, vb, wb} B]
   [Inhabited (Observable.Answer A)] [Inhabited (Observable.Answer B)]
 
-/-- Wraps a port the caller already holds; it grants no other access. -/
-def Either.ofPort (port : Port (A ⊕ B)) : Either A B := ⟨Box.mk port⟩
+/-- The left side of a sum release, on the same cell. A step on a release
+    of the other side is refused. -/
+private def Slot.left (slot : Slot (A ⊕ B)) : Slot A :=
+  ⟨Box.mk fun step after => do
+    let r ← slot.run (B := Option _) (X := Option _)
+      (fun s => match s with
+        | .inl a => (step a).map fun (a', b) => (.inl a', some b)
+        | .inr _ => Random.pure (s, none))
+      (fun s b => match s, b with
+        | .inl a, some b => some <$> after a b
+        | _, _ => pure none)
+    return r.join⟩
+
+/-- The right side of a sum release, on the same cell. -/
+private def Slot.right (slot : Slot (A ⊕ B)) : Slot B :=
+  ⟨Box.mk fun step after => do
+    let r ← slot.run (B := Option _) (X := Option _)
+      (fun s => match s with
+        | .inr a => (step a).map fun (a', b) => (.inr a', some b)
+        | .inl _ => Random.pure (s, none))
+      (fun s b => match s, b with
+        | .inr a, some b => some <$> after a b
+        | _, _ => pure none)
+    return r.join⟩
 
 /-- Read the release as its left side. -/
 def Either.left [Live A] (e : Either A B) : IO (Live.Out A) :=
-  let port := e.port.get
-  Live.attach (T := A) fun q => do
-    match ← port (.inl q) with
-    | some (.inl a) => return some a
-    | _ => return none
+  Live.attach (T := A) e.ctx.get.entropy e.ctx.get.host (Slot.left e.slot.get)
 
 /-- Read the release as its right side. -/
 def Either.right [Live B] (e : Either A B) : IO (Live.Out B) :=
-  let port := e.port.get
-  Live.attach (T := B) fun q => do
-    match ← port (.inr q) with
-    | some (.inr b) => return some b
-    | _ => return none
+  Live.attach (T := B) e.ctx.get.entropy e.ctx.get.host (Slot.right e.slot.get)
+
+/-- Wraps a slot the caller already holds; it grants no other access. -/
+def Either.ofSlot (slot : Slot (A ⊕ B)) (ctx : Context) : Either A B :=
+  ⟨Box.mk slot, Box.mk ctx⟩
 
 instance : Live (A ⊕ B) where
   Out := Either A B
-  attach port := return Either.ofPort port
+  attach entropy host slot := return Either.ofSlot slot ⟨entropy, host⟩
 
 end Either
 
 /-! ## Invocation -/
 
 variable {D K : Type} [Domain D] [Metric K] [MetricSpace D K]
-
-private instance [Observable.{u, v, w} T] : Inhabited (Observable.State T) :=
-  ⟨Observable.default⟩
 
 namespace Testing
 
@@ -291,8 +360,7 @@ def invokeWith {TO : Type u} [Observable.{u, v, w} TO] [Live TO]
     (entropy : Entropy) (host : Host) (m : Measurement D K TO) (x : ValidInput m.inputDomain) :
     IO (Live.Out TO) :=
   drive entropy host (fun o => do
-    let cell ← IO.mkRef (Cell.ready (Box.mk (Observable.start o)))
-    Live.attach (T := TO) (send entropy host cell Observable.step)) (m.invoke x)
+    Live.attach (T := TO) entropy host (← Slot.ofState entropy host (Observable.start o))) (m.invoke x)
 
 /-- `interact` on a chosen entropy source. For tests. -/
 def interactWith {TO : Type u} [Observable.{u, v, w} TO] {R : Type}
@@ -303,8 +371,8 @@ def interactWith {TO : Type u} [Observable.{u, v, w} TO] {R : Type}
 
 end Testing
 
-/-- Invoke a measurement. The runtime owns the entropy source, the root
-    cell and every handle of the release. `host` implements the host
+/-- Invoke a measurement. The runtime owns the entropy source, the cells
+    and every handle of the release. `host` implements the host
     components the release calls. -/
 def invoke {TO : Type u} [Observable.{u, v, w} TO] [Live TO]
     (m : Measurement D K TO) (x : ValidInput m.inputDomain) (host : Host := Host.none) :
@@ -325,62 +393,67 @@ def interact {TO : Type u} [Observable.{u, v, w} TO] {R : Type}
 
 /-! ## Odometers -/
 
-/-- A live odometer queryable: a port into the root cell of its release.
-    Invocations and loss queries are both `Observable.step` on that cell. -/
+/-- A live odometer queryable: the slot of its release. Invocations and
+    loss queries are both `Observable.step` on its cell. -/
 structure OdometerHandle (Q : Type u) (A : Type v) [Observable.{v, va, wa} A] (QU : Type) where
   private ofBox ::
-  private port : Box (Port (OdometerQueryable Q A QU))
+  private slot : Box (Slot (OdometerQueryable Q A QU))
+  private ctx : Box Context
 
 namespace OdometerHandle
 
 variable {Q : Type u} {A : Type v} [Observable.{v, va, wa} A] {QU : Type}
 
-/-- Wraps a port the caller already holds; it grants no other access. -/
-def ofPort (port : Port (OdometerQueryable Q A QU)) : OdometerHandle Q A QU :=
-  ⟨Box.mk port⟩
-
 /-- Whether the queryable refuses every query from now on. -/
 def exhausted (h : OdometerHandle Q A QU) : IO (Except Refusal Bool) := do
-  match ← h.port.get (.inr (.inr ())) with
+  match ← h.slot.get.send (.inr (.inr ())) with
   | some (.inr (.inr b)) => return .ok b
   | some _ => return .error .refused
   | none => return .error .poisoned
 
-/-- Ask one query. A released output is attached as a child of this
-    handle, routed through the same root cell. A refusal is reported as
-    `exhausted` if the queryable is exhausted right after it. That is a
-    second step on the cell: a query from another thread in between can
-    only exhaust the queryable, so the reason may be `exhausted` where the
-    refusal itself was not. -/
+/-- Ask one query. A released output gets a cell of its own. A refusal is
+    followed, in the same hold of the cell, by asking whether the queryable
+    is exhausted, which says why it was refused. -/
 def invoke [Live A] (h : OdometerHandle Q A QU) (q : Q) : IO (Except Refusal (Live.Out A)) := do
-  let port := h.port.get
-  match ← port (.inl (.inl q)) with
-  | some (.inl (some (.inl k))) =>
-    .ok <$> attachChild (A := A) fun q' => do
-      return (← port (.inl (.inr (k, q')))).map fun
-        | .inl (some (.inr b)) => some b
-        | _ => none
-  | some _ =>
-    match ← h.exhausted with
-    | .ok true => return .error .exhausted
-    | .ok false => return .error .refused
-    | .error e => return .error e
+  let r ← h.slot.get.run
+    (B := (ConcurrentAnswer (Observable.Answer A) ⊕ (Option PrivacyGuarantee ⊕ Bool)) × Bool)
+    (fun s => (Observable.step s (.inl (.inl q))).bind fun (s, a) =>
+      match a with
+      | .inl (some _) => Random.pure (s, (a, false))
+      | _ => (Observable.step s (.inr (.inr ()))).map fun (s, e) =>
+        (s, (a, match e with | .inr (.inr b) => b | _ => false)))
+    fun s (a, exhausted) =>
+      match a with
+      | .inl (some (.inl k)) => (Except.ok ∘ some) <$> spawn h.ctx.get.entropy h.ctx.get.host s.2 k
+      | .inl (some (.inr _)) => pure (.ok none)
+      | _ => pure (.error (if exhausted then Refusal.exhausted else .refused))
+  match r with
+  | some (.ok (some c)) => .ok <$> Live.attach h.ctx.get.entropy h.ctx.get.host c
+  | some (.ok none) => return .error .refused
+  | some (.error e) => return .error e
   | none => return .error .poisoned
 
 /-- The privacy loss so far at input distance `d`, as OpenDP's
-    `privacy_loss`. `none` means no loss is certified at `d`. -/
+    `privacy_loss`. `none` means no loss is certified at `d`. The loss is
+    what a filter reads; it is not itself a proved guarantee of what has
+    been released. -/
 def privacyLoss (h : OdometerHandle Q A QU) (d : QU) : IO (Except Refusal (Option PrivacyGuarantee)) := do
-  match ← h.port.get (.inr (.inl d)) with
+  match ← h.slot.get.send (.inr (.inl d)) with
   | some (.inr (.inl g)) => return .ok g
   | some _ => return .error .refused
   | none => return .error .poisoned
 
 end OdometerHandle
 
+/-- Wraps a slot the caller already holds; it grants no other access. -/
+def OdometerHandle.ofSlot {Q : Type u} {A : Type v} [Observable.{v, va, wa} A] {QU : Type}
+    (slot : Slot (OdometerQueryable Q A QU)) (ctx : Context) : OdometerHandle Q A QU :=
+  ⟨Box.mk slot, Box.mk ctx⟩
+
 instance {Q : Type u} {A : Type v} [Observable.{v, va, wa} A] {QU : Type} :
     Live (OdometerQueryable Q A QU) where
   Out := OdometerHandle Q A QU
-  attach port := return OdometerHandle.ofPort port
+  attach entropy host slot := return OdometerHandle.ofSlot slot ⟨entropy, host⟩
 
 /-- Release an odometer on a chosen entropy source. An odometer has no
     privacy contract of its own: its release is unbounded. For tests. -/
@@ -388,9 +461,8 @@ def Testing.invokeOdometerWith {Q : Type u} {A : Type v} [Observable.{v, va, wa}
     (entropy : Entropy) (host : Host) (o : Odometer D K Q A) (x : ValidInput o.inputDomain) :
     IO (OdometerHandle Q A (Metric.Distance K)) :=
   drive entropy host (fun q => do
-    let cell ← IO.mkRef (Cell.ready (Box.mk (Observable.start q)))
-    Live.attach (T := OdometerQueryable Q A (Metric.Distance K))
-      (send entropy host cell Observable.step)) (o.invoke x)
+    Live.attach (T := OdometerQueryable Q A (Metric.Distance K)) entropy host
+      (← Slot.ofState entropy host (Observable.start q))) (o.invoke x)
 
 /-- Release an odometer, as OpenDP's `invoke` on an odometer. The release
     reports its loss and admits queries without bound; to bound it, release

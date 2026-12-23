@@ -40,9 +40,9 @@ def gaussian (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
   .ofSampler (makeDiscreteGaussian integerDomain integerMetric num den hn hd)
 
 /-- A host component declaring the discrete Laplace map with scale
-    `num/den`. -/
+    `num/den`. Its release is `none` if the host fails. -/
 def hostLaplace (name : String) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement IntegerDomain IntegerMetric Int :=
+    Measurement IntegerDomain IntegerMetric (Option Int) :=
   .foreign name integerDomain integerMetric trivial (·.val)
     (fun d => some ((makeDiscreteLaplace integerDomain integerMetric num den hn hd).map d))
 

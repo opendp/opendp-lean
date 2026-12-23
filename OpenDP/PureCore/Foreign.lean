@@ -63,9 +63,9 @@ theorem revealProtocol_rosterLeafPrivacy (Q : Type) (reply : X → Law A)
 variable [Domain D] [Metric K] [MetricSpace D K]
 
 /-- What a host measurement declares: on inputs close at `d`, its reply
-    laws satisfy the guarantee its map gives for `d`. -/
+    laws, failures included, satisfy the guarantee its map gives for `d`. -/
 def ForeignClaim (domain : D) (metric : K) (encode : ValidInput domain → Int)
-    (map : Metric.Distance K → Option PrivacyGuarantee) (k : Int → Law Int) : Prop :=
+    (map : Metric.Distance K → Option PrivacyGuarantee) (k : Int → Law (Option Int)) : Prop :=
   ∀ (x y : ValidInput domain) d g, MetricSpace.close domain metric x.val y.val d →
     map d = some g → g.Holds (k (encode x)) (k (encode y))
 
@@ -77,11 +77,11 @@ def clampMap (map : Metric.Distance K → Option PrivacyGuarantee) :
 /-- A clamped claim is met by a host that ignores its input. -/
 theorem foreignClaim_realizable (domain : D) (metric : K) (encode : ValidInput domain → Int)
     (map : Metric.Distance K → Option PrivacyGuarantee) :
-    ∃ k : Int → Law Int, (∀ a, (k a).IsProbability) ∧
+    ∃ k : Int → Law (Option Int), (∀ a, (k a).IsProbability) ∧
       ForeignClaim domain metric encode (clampMap map) k := by
-  refine ⟨fun _ => Law.dirac 0, fun _ => Law.dirac_probability 0, fun x y d g _ hg => ?_⟩
+  refine ⟨fun _ => Law.dirac none, fun _ => Law.dirac_probability none, fun x y d g _ hg => ?_⟩
   obtain ⟨g0, _, rfl⟩ := Option.map_eq_some_iff.mp hg
-  exact g0.clamp_holds_self _ (Law.dirac_probability 0)
+  exact g0.clamp_holds_self _ (Law.dirac_probability none)
 
 /-- The component behind a host measurement. -/
 def foreignComponent (name : String) (domain : D) (metric : K) (encode : ValidInput domain → Int)
@@ -92,7 +92,9 @@ def foreignComponent (name : String) (domain : D) (metric : K) (encode : ValidIn
 
 /-- A measurement released by the host component `name` on the encoded
     input, with the declared map clamped into its valid range. No proof is
-    asked of the caller: a clamped map is always satisfiable.
+    asked of the caller: a clamped map is always satisfiable. The release
+    is the host's reply, `none` if the host failed; the declared map covers
+    failures as it covers every other reply.
 
     The host function must be stateless and draw fresh randomness on every
     call (see `Runtime.Host`). Each call is modelled as an independent draw
@@ -101,7 +103,7 @@ def foreignComponent (name : String) (domain : D) (metric : K) (encode : ValidIn
 def Measurement.foreign (name : String) (domain : D) (metric : K)
     (compatible : MetricSpace.compatible domain metric) (encode : ValidInput domain → Int)
     (map : Metric.Distance K → Option PrivacyGuarantee) :
-    Measurement D K Int where
+    Measurement D K (Option Int) where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := compatible
@@ -110,7 +112,7 @@ def Measurement.foreign (name : String) (domain : D) (metric : K)
   normalized _ := fun _ => trivial
   private' E x y d g close hg := by
     let c := foreignComponent name domain metric encode map
-    let reply : ValidInput domain → Law Int := fun z => E.reply c (encode z)
+    let reply : ValidInput domain → Law (Option Int) := fun z => E.reply c (encode z)
     have hp (z : ValidInput domain) : (reply z).IsProbability := E.probability c _
     have refine (z : ValidInput domain) :
         Protocol.StateRefinement (MeasurementProgram.world {
@@ -121,7 +123,7 @@ def Measurement.foreign (name : String) (domain : D) (metric : K)
       ⟨id, by
         change Law.push (Law.push ((E.reply c (encode z)).bind fun r => Law.dirac r) id) id =
           E.reply c (encode z)
-        rw [Law.push_id, Law.push_id, Law.bind_dirac (A := Int)]
+        rw [Law.push_id, Law.push_id, Law.bind_dirac (A := Option Int)]
         exact Law.push_id _,
        fun s _ => by
         change Law.push ((Random.pure (s, s)).law E) (fun a => (id a.1, a.2)) = Law.dirac (s, s)
@@ -147,13 +149,13 @@ def clampStability (map : Metric.Distance K → Option (Metric.Distance K')) :
     Metric.Distance K → Option (Metric.Distance K') :=
   fun d => (map d).map (DistanceClamp.clamp (D := D'))
 
-/-- What a host transformation declares: its reply is a function of its
-    argument, the decoded reply is in the output domain, and replies on
-    close inputs are close under its stability map. -/
+/-- What a host transformation declares: it never fails, its reply is a
+    function of its argument, the decoded reply is in the output domain,
+    and replies on close inputs are close under its stability map. -/
 def ForeignStability (domain : D) (metric : K) (outputDomain : D') (outputMetric : K')
     (encode : ValidInput domain → Int) (decode : Int → Domain.Carrier D')
-    (map : Metric.Distance K → Option (Metric.Distance K')) (k : Int → Law Int) : Prop :=
-  ∃ g : Int → Int, (∀ a, k a = Law.dirac (g a)) ∧
+    (map : Metric.Distance K → Option (Metric.Distance K')) (k : Int → Law (Option Int)) : Prop :=
+  ∃ g : Int → Int, (∀ a, k a = Law.dirac (some (g a))) ∧
     (∀ x : ValidInput domain, Domain.member outputDomain (decode (g (encode x)))) ∧
     ∀ (x y : ValidInput domain) d d', MetricSpace.close domain metric x.val y.val d →
       map d = some d' →
@@ -165,16 +167,17 @@ theorem foreignStability_realizable (domain : D) (metric : K) (outputDomain : D'
     (outputMetric : K') (encode : ValidInput domain → Int) (decode : Int → Domain.Carrier D')
     (map : Metric.Distance K → Option (Metric.Distance K')) (sample : Int)
     (hs : Domain.member outputDomain (decode sample)) :
-    ∃ k : Int → Law Int, (∀ a, (k a).IsProbability) ∧
+    ∃ k : Int → Law (Option Int), (∀ a, (k a).IsProbability) ∧
       ForeignStability domain metric outputDomain outputMetric encode decode
         (clampStability (D' := D') map) k := by
-  refine ⟨fun _ => Law.dirac sample, fun _ => Law.dirac_probability sample,
+  refine ⟨fun _ => Law.dirac (some sample), fun _ => Law.dirac_probability _,
     fun _ => sample, fun _ => rfl, fun _ => hs, fun x y d d' _ h => ?_⟩
   obtain ⟨d0, _, rfl⟩ := Option.map_eq_some_iff.mp h
   exact DistanceClamp.close_self outputDomain outputMetric _ d0 hs
 
 /-- The component behind a host transformation. It accepts a reply only
-    if the decoded value is in the output domain. -/
+    if the host did not fail and the decoded value is in the output
+    domain. -/
 def foreignTransformationComponent (name : String) (domain : D) (metric : K)
     (outputDomain : D') (outputMetric : K') (encode : ValidInput domain → Int)
     (decode : Int → Domain.Carrier D') (member : DecidablePred (Domain.member outputDomain))
@@ -185,27 +188,30 @@ def foreignTransformationComponent (name : String) (domain : D) (metric : K)
     (clampStability (D' := D') map)
   realizable := foreignStability_realizable domain metric outputDomain outputMetric encode decode
     map sample hs
-  accepts r := @decide _ (member (decode r))
+  accepts
+    | some r => @decide _ (member (decode r))
+    | none => false
 
-/-- The program of a host transformation. A reply outside the output
-    domain is replaced by `sample` here; the runtime rejects it instead.
-    In every honest environment the replacement is never taken. -/
+/-- The program of a host transformation. A failure or a reply outside
+    the output domain is replaced by `sample` here; the runtime rejects it
+    instead. In every honest environment the replacement is never taken. -/
 def foreignTransformationFunction (c : Component) (domain : D) (outputDomain : D')
     (encode : ValidInput domain → Int) (decode : Int → Domain.Carrier D')
     (member : DecidablePred (Domain.member outputDomain)) (sample : Int)
     (hs : Domain.member outputDomain (decode sample)) (x : ValidInput domain) :
     Random (ValidInput outputDomain) :=
-  .call c (encode x) fun r =>
-    if h : Domain.member outputDomain (decode r) then .pure ⟨decode r, h⟩
-    else .pure ⟨decode sample, hs⟩
+  .call c (encode x) fun
+    | some r => if h : Domain.member outputDomain (decode r) then .pure ⟨decode r, h⟩
+      else .pure ⟨decode sample, hs⟩
+    | none => .pure ⟨decode sample, hs⟩
 
 /-- A transformation computed by the host component `name` on the encoded
     input, with the declared stability map clamped. `hs` says the sample
     reply decodes into the output domain; `Transformation.foreign` checks it.
 
     The host function must be deterministic: the same argument always gets
-    the same reply, with no randomness and no state. At runtime a reply
-    outside the output domain poisons the release. That check is a
+    the same reply, with no randomness, no state and no failure. At runtime
+    a failure or a reply outside the output domain poisons the release. That check is a
     defence; the privacy theorems hold because the claim already rules
     such replies out. -/
 def Transformation.foreignChecked (name : String) (domain : D) (metric : K)
@@ -225,16 +231,17 @@ def Transformation.foreignChecked (name : String) (domain : D) (metric : K)
     outputCompatible := outputCompatible
     function := foreignTransformationFunction c domain outputDomain encode decode member sample hs
     map := clampStability (D' := D') map
-    normalized := fun _ _ => by
-      change Random.Normalized (dite _ _ _)
-      split <;> trivial
+    normalized := fun _ r => by
+      cases r with
+      | none => trivial
+      | some r =>
+        change Random.Normalized (dite _ _ _)
+        split <;> trivial
     stable := fun E => by
       obtain ⟨g, hk, hmem, hst⟩ := E.honest c
       refine ⟨fun x => ⟨decode (g (encode x)), hmem x⟩, fun x => ?_, hst⟩
-      change (E.reply c (encode x)).bind (fun r => Random.law E (dite _ _ _)) = _
-      rw [hk, Law.dirac_bind]
-      simp only [hmem x, ↓reduceDIte]
-      rfl }
+      simp only [foreignTransformationFunction, Random.law, hk, Law.dirac_bind, hmem x,
+        ↓reduceDIte] }
 
 /-- A host transformation, as `foreignChecked`. The caller gives one
     `sample` reply and no proof: the builder checks that it decodes into

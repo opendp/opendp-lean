@@ -87,6 +87,29 @@ theorem observe_normalized (s : OdometerQueryable Q A QU × List (Observable.Sta
   · exact Random.pure_normalized _
   · exact Random.pure_normalized _
 
+/-- An invocation or a report reads the registry of handles only through
+    its length, as `Queryable.observe_inl_registry`. -/
+theorem observe_own_registry (o : OdometerQueryable Q A QU) (L L' : List (Observable.State A))
+    (hl : L'.length = L.length) (x : Q ⊕ (QU ⊕ Unit)) :
+    observe (o, L') (x.elim (fun q => .inl (.inl q)) .inr) =
+      (observe (o, L) (x.elim (fun q => .inl (.inl q)) .inr)).map
+        fun (s, a) => ((s.1, L' ++ s.2.drop L.length), a) := by
+  rcases x with q | d | _
+  · simp only [Sum.elim_inl, observe, Random.map_map]
+    congr 1
+    funext ta
+    obtain ⟨t, a⟩ := ta
+    cases a <;> simp [hl]
+  · simp [observe, Random.map]
+  · simp [observe, Random.map]
+
+/-- A query to handle `k` steps only that handle's state. -/
+theorem observe_inr_registry (o : OdometerQueryable Q A QU) (L : List (Observable.State A)) (k : Nat)
+    (t : Observable.State A) (h : L[k]? = some t) (x : Observable.Query A) :
+    observe (o, L) (.inl (.inr (k, x))) =
+      (Observable.step t x).map fun (u, b) => ((o, L.set k u), .inl (some (.inr b))) := by
+  simp only [observe, h]
+
 end OdometerQueryable
 
 instance (Q : Type u) (A : Type v) (QU : Type) [Observable.{v, va, wa} A] :

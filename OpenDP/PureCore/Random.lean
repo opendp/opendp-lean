@@ -24,8 +24,10 @@ value in the program. It is supplied by an environment, and every theorem
 about a program holds for every honest environment. -/
 
 /-- A host component, for this trial with integer arguments and replies.
-    `claim` is what the component declares about its reply law. It must be
-    satisfiable by some kernel, so that honest environments exist.
+    A reply is `some r`, or `none` when the host fails: a failure is an
+    outcome of the call, so the component's claim covers it like any other
+    reply. `claim` is what the component declares about its reply law. It
+    must be satisfiable by some kernel, so that honest environments exist.
 
     `accepts` is a runtime defence and no part of the model: the driver
     rejects a reply it refuses, which poisons the release. A claim that
@@ -33,16 +35,16 @@ about a program holds for every honest environment. -/
     honest environment. -/
 structure Component where
   name : String
-  claim : (Int → Law Int) → Prop
-  realizable : ∃ k : Int → Law Int, (∀ a, (k a).IsProbability) ∧ claim k
-  accepts : Int → Bool := fun _ => true
+  claim : (Int → Law (Option Int)) → Prop
+  realizable : ∃ k : Int → Law (Option Int), (∀ a, (k a).IsProbability) ∧ claim k
+  accepts : Option Int → Bool := fun _ => true
 
 /-- An environment: a reply law for each component, satisfying its claim.
     Native execution is assumed to realize some environment: each host
     call's reply is drawn from its component's law, independently of
     everything else in the execution. -/
 structure Env where
-  reply : Component → Int → Law Int
+  reply : Component → Int → Law (Option Int)
   probability : ∀ c a, (reply c a).IsProbability
   honest : ∀ c : Component, c.claim (reply c)
 
@@ -56,7 +58,7 @@ theorem Env.nonempty : Nonempty Env :=
 inductive Random (A : Type u) : Type (max 1 u) where
   | pure (a : A)
   | sample {B : Type} (p : Sampler B) (k : B → Random A)
-  | call (c : Component) (arg : Int) (k : Int → Random A)
+  | call (c : Component) (arg : Int) (k : Option Int → Random A)
 
 namespace Random
 

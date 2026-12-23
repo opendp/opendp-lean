@@ -12,7 +12,15 @@ abbrev Composed := Queryable Leaf Int
 
 def noise : Leaf := laplace 1 1 (by decide) (by decide)
 
-def hostNoise : Leaf := hostLaplace "laplace" 1 1 (by decide) (by decide)
+/-- A host release: `none` if the host fails. -/
+abbrev HostLeaf := PureCore.Measurement IntegerDomain IntegerMetric (Option Int)
+
+def hostNoise : HostLeaf := hostLaplace "laplace" 1 1 (by decide) (by decide)
+
+/-- Two slots of ε = 1 for host releases. -/
+def hostInner : PureCore.Measurement IntegerDomain IntegerMetric (Queryable HostLeaf (Option Int)) :=
+  makeAdaptiveComposition integerDomain integerMetric trivial
+    (dpFixed [1, 1] (by simp)).toAccountant (1 : Nat)
 
 def inner : PureCore.Measurement IntegerDomain IntegerMetric Composed :=
   makeAdaptiveComposition integerDomain integerMetric trivial
@@ -91,9 +99,10 @@ def nested : IO (Int × Int) := do
   return (a, b)
 
 /-- Entropy fails in a release from the inner compositor, after its charge.
-    The failing call throws. Afterwards every handle of the release refuses,
-    including the outer one, even with entropy restored: the earlier state
-    (one slot left in the inner, one in the outer) is not restored. -/
+    The failing call throws. Afterwards the inner compositor refuses, even
+    with entropy restored: its earlier state (one slot left) is not
+    restored. The outer compositor has a cell of its own and still admits
+    its second child. -/
 def poison : IO Unit := do
   let (fill, budget) ← entropy 1
   let top ← invokeWith (.ofFill fill) Host.none outer (input 3)
@@ -104,7 +113,7 @@ def poison : IO Unit := do
   check failed "a release without entropy succeeded"
   budget.set 1000000
   check (reason (← child.eval noise) == some .poisoned) "poisoned inner answered"
-  check (reason (← top.eval _root_.inner) == some .poisoned) "poisoned outer answered"
+  check (answered (← top.eval _root_.inner)) "the outer compositor was poisoned too"
 
 /-- An analyst passed to the library: open an inner compositor, release
     and read two Laplace values, then ask for a third. Handle indices are
@@ -152,33 +161,47 @@ private def loggingHost (log : IO.Ref (List (String × Int))) : Host := fun name
   let lap := makeDiscreteLaplace integerDomain integerMetric 1 1 (by decide) (by decide)
   (Entropy.ofHandle (← Entropy.openSource)).draw (lap.eval x)
 
-/-- A host release inside a compositor next to a built-in one. The host
-    receives the private input once per admitted host query and never for a
-    refused one. -/
+/-- Host releases in a compositor. The host receives the private input once
+    per admitted host query and never for a refused one. -/
 def hostCalls : IO Int := do
   let log ← IO.mkRef []
   let (fill, _) ← entropy 4096
-  let top ← invokeWith (.ofFill fill) (loggingHost log) outer (input 3)
-  let .ok child ← top.eval _root_.inner | throw (IO.userError "outer refused")
-  let .ok a ← child.eval hostNoise | throw (IO.userError "host release refused")
-  check (answered (← child.eval noise)) "built-in release refused"
-  check (reason (← child.eval hostNoise) == some .refused) "a third release was admitted"
+  let top ← invokeWith (.ofFill fill) (loggingHost log) hostInner (input 3)
+  let .ok (some a) ← top.eval hostNoise | throw (IO.userError "host release refused or failed")
+  check (answered (← top.eval hostNoise)) "second host release refused"
+  check (reason (← top.eval hostNoise) == some .refused) "a third release was admitted"
   let calls ← log.get
-  check (calls == [("laplace", 3)]) s!"host calls {calls}"
+  check (calls == [("laplace", 3), ("laplace", 3)]) s!"host calls {calls}"
   return a
 
-/-- A host failure after the charge poisons every handle of the release. -/
+/-- A host failure is a release, `none`, like any other reply: it does not
+    poison the compositor, and its text is not shown. -/
 def hostFailure : IO Unit := do
   let (fill, _) ← entropy 4096
   let failing : Host := fun _ _ => throw (IO.userError "host failed")
-  let top ← invokeWith (.ofFill fill) failing outer (input 3)
-  let .ok child ← top.eval _root_.inner | throw (IO.userError "outer refused")
-  let failed ← try (do let _ ← child.eval hostNoise; pure false) catch _ => pure true
-  check failed "a failing host call succeeded"
-  check (reason (← child.eval noise) == some .poisoned) "poisoned inner answered"
-  check (reason (← top.eval _root_.inner) == some .poisoned) "poisoned outer answered"
+  let top ← invokeWith (.ofFill fill) failing hostInner (input 3)
+  check ((← top.eval hostNoise) matches .ok none) "a failing host call was not released as none"
+  check ((← top.eval hostNoise) matches .ok none) "the compositor stopped after a host failure"
 
-abbrev Mixed := Int ⊕ Composed
+/-- A filter at ε = 2 over host releases. -/
+def hostFilter : PureCore.Measurement IntegerDomain IntegerMetric
+    (OdometerQueryable HostLeaf (Option Int) (Metric.Distance IntegerMetric)) :=
+  makePrivacyFilter (makeFullyAdaptiveComposition (TO := Option Int) integerDomain integerMetric trivial)
+    (1 : Nat) (.approxDP 2 0)
+
+/-- A host release of ε = 3, which never fits the budget of 2. -/
+def hostWide : HostLeaf := hostLaplace "laplace" 1 3 (by decide) (by decide)
+
+/-- A host that fails only on the argument 42. A refused child's failure
+    does not change why it was refused. -/
+def refusedFailure : IO Unit := do
+  let (fill, _) ← entropy 4096
+  let picky : Host := fun _ x => if x == 42 then throw (IO.userError "42") else pure x
+  for x in [41, 42] do
+    let top ← invokeWith (.ofFill fill) picky hostFilter (input x)
+    check (reason (← top.invoke hostWide) == some .exhausted) s!"refusal reason changed at {x}"
+
+abbrev Mixed := Int ⊕ (Option Int ⊕ Composed)
 
 def mixed : PureCore.Measurement IntegerDomain IntegerMetric
     (Queryable (PureCore.Measurement IntegerDomain IntegerMetric Mixed) Mixed) :=
@@ -193,10 +216,10 @@ def mixedSession : IO (Int × Int × Int) := do
   let top ← invokeWith (.ofFill fill) (loggingHost log) mixed (input 3)
   let .ok r ← top.eval noise.inl | throw (IO.userError "built-in refused")
   let a : Int ← r.left
-  let .ok r ← top.eval hostNoise.inl | throw (IO.userError "host refused")
-  let b : Int ← r.left
-  let .ok r ← top.eval (_root_.inner.inr (A := Int)) | throw (IO.userError "inner refused")
-  let child ← r.right
+  let .ok r ← top.eval (hostNoise.inl.inr (A := Int)) | throw (IO.userError "host refused")
+  let some b ← (← r.right).left | throw (IO.userError "host failed")
+  let .ok r ← top.eval ((_root_.inner.inr (A := Option Int)).inr (A := Int)) | throw (IO.userError "inner refused")
+  let child ← (← r.right).right
   let .ok c ← child.eval noise | throw (IO.userError "inner child refused")
   let c : Int := c
   check (reason (← top.eval noise.inl) == some .refused) "a fourth child was admitted"
@@ -221,21 +244,25 @@ private def clampHost (log : IO.Ref (List (String × Int))) (escape : Bool) : Ho
   return if escape then 20 else max 0 (min 10 x)
 
 /-- The chained release calls the host once. A reply outside the output
-    domain fails the release and poisons the compositor that admitted it. -/
+    domain fails the release and poisons the compositor that ran it, and
+    only that one; the message does not show the reply. -/
 def transformationSession : IO Int := do
   let log ← IO.mkRef []
   let (fill, _) ← entropy 4096
   let a : Int ← invokeWith (.ofFill fill) (clampHost log false) hostChain (input 3)
   check ((← log.get) == [("clamp", 3)]) s!"host calls {← log.get}"
   let escaping : IO Int := invokeWith (.ofFill fill) (clampHost log true) hostChain (input 3)
-  let failed ← try (do let _ ← escaping; pure false) catch _ => pure true
-  check failed "an escaping reply was released"
+  let message ← try (do let _ ← escaping; pure none) catch e => pure (some (toString e))
+  check (message.isSome) "an escaping reply was released"
+  check (!((message.getD "").splitOn "20").length > 1) s!"the message shows the reply: {message}"
   let top ← invokeWith (.ofFill fill) (clampHost log true) outer (input 3)
   let .ok child ← top.eval _root_.inner | throw (IO.userError "outer refused")
   let failed ← try (do let _ ← child.eval hostChain; pure false) catch _ => pure true
   check failed "an escaping reply was released in a compositor"
   check (reason (← child.eval noise) == some .poisoned) "poisoned inner answered"
-  check (reason (← top.eval _root_.inner) == some .poisoned) "poisoned outer answered"
+  -- Each release has its own cell: the failure poisons only the compositor
+  -- that ran it.
+  check (answered (← top.eval _root_.inner)) "the outer compositor was poisoned too"
   return a
 
 def odometer : Odometer IntegerDomain IntegerMetric Leaf Int :=
@@ -416,6 +443,7 @@ def system : IO Unit := do
   let h ← hostCalls
   let m ← mixedSession
   hostFailure
+  refusedFailure
   let t ← transformationSession
   filterSession
   wideSession

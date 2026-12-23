@@ -75,7 +75,7 @@ example (n : Nat) (m : Measurement D K (Output D K n)) (E : Env) x y d g
 set_option warn.classDefReducibility false in
 open Runtime in
 def liveDeep : (n : Nat) → Live (Deep D K n)
-  | 0 => ⟨PUnit, fun _ => pure ⟨⟩⟩
+  | 0 => ⟨PUnit, fun _ _ _ => pure ⟨⟩⟩
   | n + 1 =>
     letI := liveDeep n
     inferInstanceAs (Live (Queryable (Measurement D K (Output D K n)) (Output D K n) ⊕
