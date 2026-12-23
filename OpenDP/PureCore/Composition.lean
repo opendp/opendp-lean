@@ -187,6 +187,40 @@ noncomputable def composition_refinement (E : Env) (domain : D) (metric : K)
         rw [List.map_set]
         rfl
 
+/-- The children a compositor admits, composed concurrently, have the
+    accountant's guarantee on inputs close at `d_in`, when every admission
+    is a charge of the child's map at `d_in`. -/
+theorem composition_concurrent (E : Env) (domain : D) (metric : K)
+    (a : Accountant.{max 1 u, 0, v, w}) (d_in : Metric.Distance K)
+    (admit : R → Measurement D K TO → Option R) (start : R) (project : R → a.State)
+    (hstart : project start = a.initial)
+    (hadmit : ∀ r m next, admit r m = some next →
+      a.chargeMap d_in (project r) m.map = some (project next))
+    (x y : ValidInput domain) (near : MetricSpace.close domain metric x.val y.val d_in) :
+    RosterLeafPrivacy (concurrentProtocol (compositionChild (TO := TO) E domain metric)
+      (compositionCharge domain metric admit) start) x y a.guarantee :=
+  a.sound (compositionChild (TO := TO) E domain metric) x y
+    (fun m => m.map d_in) (compositionCharge domain metric admit) start project hstart
+    (by
+      intro r m next hr
+      unfold compositionCharge at hr
+      split at hr
+      · exact a.chargeMap_sound d_in (project r) (project next) m.map (hadmit r m next hr)
+      · contradiction)
+    (by
+      rintro m gi hg ⟨r, next, hr⟩
+      have h : OnSpace domain metric m := by
+        unfold compositionCharge at hr
+        split at hr
+        · assumption
+        · contradiction
+      have close' : MetricSpace.close m.inputDomain m.inputMetric x.val y.val d_in := by
+        rw [h.1, h.2]
+        exact near
+      exact RosterLeafPrivacy.of_refinement (compositionChild_refinement E domain metric m h x)
+        (compositionChild_refinement E domain metric m h y)
+        (m.private' E (castInput m h.1 x) (castInput m h.1 y) d_in gi close' hg))
+
 /-- A compositor whose ledger tracks an accountant: `project` reads the
     accountant state off the ledger, and every admission is a charge of
     the child's map at `d_in`. Its guarantee is the accountant's. -/
@@ -206,33 +240,12 @@ def makeCompositionWith (domain : D) (metric : K)
       next hcov =>
         cases Option.some.inj hmap
         have near := (MetricSpace.covers (D := D) d d_in).property hcov domain metric x.val y.val close
-        have concurrent := a.sound (compositionChild (TO := TO) E domain metric) x y
-          (fun m => m.map d_in) (compositionCharge domain metric admit) start project hstart
-          (by
-            intro r m next hr
-            unfold compositionCharge at hr
-            split at hr
-            · exact a.chargeMap_sound d_in (project r) (project next) m.map (hadmit r m next hr)
-            · contradiction)
-          (by
-            rintro m gi hg ⟨r, next, hr⟩
-            have h : OnSpace domain metric m := by
-              unfold compositionCharge at hr
-              split at hr
-              · assumption
-              · contradiction
-            have close' : MetricSpace.close m.inputDomain m.inputMetric x.val y.val d_in := by
-              rw [h.1, h.2]
-              exact near
-            exact RosterLeafPrivacy.of_refinement (compositionChild_refinement E domain metric m h x)
-              (compositionChild_refinement E domain metric m h y)
-              (m.private' E (castInput m h.1 x) (castInput m h.1 y) d_in gi close' hg))
         exact RosterLeafPrivacy.of_views
           (fun h n => ((composition_refinement E domain metric compatible admit start a.guarantee
             d_in x).view_eq h n).symm)
           (fun h n => ((composition_refinement E domain metric compatible admit start a.guarantee
             d_in y).view_eq h n).symm)
-          concurrent
+          (composition_concurrent E domain metric a d_in admit start project hstart hadmit x y near)
       next => contradiction }
 
 /-- OpenDP's `make_adaptive_composition`, for any accountant: a measurement

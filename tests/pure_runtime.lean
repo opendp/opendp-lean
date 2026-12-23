@@ -229,32 +229,73 @@ def transformationSession : IO Int := do
   check (← top.eval _root_.inner).isNone "poisoned outer answered"
   return a
 
-/-- A pure-DP filter at ε = 2: the odometer stopped at a budget. -/
-def filter : PureCore.Measurement IntegerDomain IntegerMetric Composed :=
-  makePrivacyFilter (makeFullyAdaptiveComposition integerDomain integerMetric trivial) (1 : Nat) 2
-    (by norm_num)
+def odometer : Odometer IntegerDomain IntegerMetric Leaf Int :=
+  makeFullyAdaptiveComposition integerDomain integerMetric trivial
 
+/-- A pure-DP filter at ε = 2: the odometer stopped at a budget. -/
+def filter : PureCore.Measurement IntegerDomain IntegerMetric
+    (OdometerQueryable Leaf Int (Metric.Distance IntegerMetric)) :=
+  makePrivacyFilter odometer (1 : Nat) (.approxDP 2 0)
+
+/-- A release of ε = 3, which never fits the budget of 2. -/
+def wide : Leaf := laplace 1 3 (by decide) (by decide)
+
+/-- ε = 1/2 at distance 1. -/
+def half : Leaf := laplace 2 1 (by decide) (by decide)
+
+/-- A compositor of one slot of ε = 1/2; its map is ε = 1/2. -/
+def small : PureCore.Measurement IntegerDomain IntegerMetric Composed :=
+  makeAdaptiveComposition integerDomain integerMetric trivial
+    (dpFixed [1/2] (by norm_num)).toAccountant (1 : Nat)
+
+/-- A pure-DP filter at ε = 2 whose children are compositors. -/
+def compositorFilter : PureCore.Measurement IntegerDomain IntegerMetric
+    (OdometerQueryable (PureCore.Measurement IntegerDomain IntegerMetric Composed) Composed
+      (Metric.Distance IntegerMetric)) :=
+  makePrivacyFilter (makeFullyAdaptiveComposition integerDomain integerMetric trivial) (1 : Nat)
+    (.approxDP 2 0)
+
+/-- The pure-DP part of a reported loss. -/
+private def pureLoss {Q : Type u} {A : Type v} [Observable.{v, va, wa} A]
+    (h : OdometerHandle Q A Nat) (d : Nat) : IO (Option Rat) :=
+  return (← h.privacyLoss d).bind PrivacyGuarantee.finitePureCost
+
+/-- The filter's loss starts at zero and rises with each admitted child.
+    A child past the budget is refused and leaves the loss unchanged; from
+    then on the filter refuses even a child that would fit, while the
+    children already released still answer. -/
 def filterSession : IO Unit := do
   let (fill, _) ← entropy 4096
-  let top ← invokeWith (.ofFill fill) Host.none filter (input 3)
-  check (← top.eval noise).isSome "first release refused"
-  check (← top.eval noise).isSome "second release refused"
-  check (← top.eval noise).isNone "a release past the budget was admitted"
+  let top ← invokeWith (.ofFill fill) Host.none compositorFilter (input 3)
+  check ((← pureLoss top 1) == some 0) "loss before any release"
+  let some first ← top.invoke small | throw (IO.userError "first child refused")
+  check ((← pureLoss top 1) == some (1/2)) "loss after one child"
+  check (← top.invoke small).isSome "second child refused"
+  check ((← pureLoss top 1) == some 1) "loss after two children"
+  check ((← top.privacyLoss (2 : Nat)).isNone) "a loss certified at a distance the children do not cover"
+  check (← top.invoke _root_.inner).isNone "a release past the budget was admitted"
+  check ((← pureLoss top 1) == some 1) "a refused release was counted"
+  check (← top.invoke small).isNone "a release that fits was admitted after the filter stopped"
+  check ((← pureLoss top 1) == some 1) "a release after the stop was counted"
+  check (← first.eval half).isSome "an earlier child stopped answering"
 
-/-- The same filter with loss queries, answered from the admitted maps. -/
-def filterLossSession : IO Unit := do
+/-- A filter refuses a child larger than its budget at once. -/
+def wideSession : IO Unit := do
   let (fill, _) ← entropy 4096
-  let o := makeFullyAdaptiveComposition integerDomain integerMetric trivial
-  let f : FilterHandle IntegerDomain IntegerMetric Int (Option Rat) ←
-    invokeFilterWith (.ofFill fill) Host.none o (makePrivacyFilter o (1 : Nat) 2 (by norm_num))
-      (input 3)
-  check ((← f.privacyLoss (1 : Nat)) == some 0) "loss before any release"
-  check (← f.invoke noise).isSome "first release refused"
-  check ((← f.privacyLoss (1 : Nat)) == some 1) "loss after one release"
-  check (← f.invoke noise).isSome "second release refused"
-  check (← f.invoke noise).isNone "a release past the budget was admitted"
-  check ((← f.privacyLoss (1 : Nat)) == some 2) "a refused release was counted"
-  check ((← f.privacyLoss (2 : Nat)) == some 4) "loss at distance 2"
+  let top ← invokeWith (.ofFill fill) Host.none filter (input 3)
+  check (← top.invoke wide).isNone "a release past the budget was admitted"
+  check ((← pureLoss top 1) == some 0) "a refused release was counted"
+  check (← top.invoke noise).isNone "the filter answered after it stopped"
+
+/-- A bare odometer is released without a budget and reports its loss. -/
+def odometerSession : IO Unit := do
+  let (fill, _) ← entropy 4096
+  let top ← invokeOdometerWith (.ofFill fill) Host.none odometer (input 3)
+  check ((← pureLoss top 1) == some 0) "odometer loss before any release"
+  for _ in [0:3] do
+    check (← top.invoke wide).isSome "the odometer refused a release"
+  check ((← pureLoss top 1) == some 9) "odometer loss after three releases"
+  check ((← pureLoss top 2) == some 18) "odometer loss at distance 2"
 
 /-- The exported entry point draws from the system source. -/
 def system : IO Unit := do
@@ -272,7 +313,8 @@ def system : IO Unit := do
   hostFailure
   let t ← transformationSession
   filterSession
-  filterLossSession
+  wideSession
+  odometerSession
   let pairs ← (List.range 20).mapM session
   check (pairs.any (· != pairs.head!)) "every session agreed"
   IO.println s!"PURE_RUNTIME_OK {x} {a} {b} {h} {m} {t} {pairs.take 5}"

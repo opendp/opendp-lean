@@ -1,8 +1,8 @@
 module
 
 public import OpenDP.PureCore.Composition
-public import OpenDP.PureCore.DP
-public import OpenDP.PureCore.ZCDP
+public import OpenDP.PureCore.Budget
+public import OpenDP.PureCore.HistoryTurns
 
 @[expose] public section
 
@@ -14,157 +14,236 @@ set_option warningAsError true
 
 /-! # Odometers and privacy filters
 
-An odometer is OpenDP's `make_fully_adaptive_composition`: a queryable
-that invokes every measurement on its space and reports the privacy loss
-spent so far. It has no privacy contract: its loss is unbounded.
+As in OpenDP, an odometer is a function from the data to a queryable that
+also reports its privacy loss, and it has no privacy contract of its own.
+`makePrivacyFilter` turns any odometer into a measurement: the queryable is
+wrapped once, by `OdometerQueryable.filter`, which refuses the first query
+whose loss would leave the budget and every query after it. What an
+odometer proves is that every such filtered release is private at its
+budget (`Odometer.private'`). -/
 
-A privacy filter is the odometer stopped at a budget. Its queryable keeps
-the odometer's ledger and, beside it, an accountant state; it admits a
-child only if the accountant can charge it. Such a stopped odometer is a
-measurement (`Odometer.stop`), and `makePrivacyFilter` is the pure-DP case
-with `dpFilter` as the accountant. -/
+/-- A queryable that also reports its privacy loss, as OpenDP's
+    `OdometerQueryable`. The loss is a function of the state: asking it
+    draws nothing and changes nothing. `none` means no loss is certified at
+    that distance. -/
+structure OdometerQueryable (Q : Type u) (A : Type v) (QU : Type) extends Queryable Q A where
+  loss : State → QU → Option PrivacyGuarantee
 
-/-- A query to an odometer: invoke a measurement, or ask the privacy loss
-    so far at an input distance. -/
-inductive OdometerQuery (Q : Type u) (QU : Type) where
-  | invoke (q : Q)
-  | privacyLoss (d : QU)
+namespace OdometerQueryable
 
-/-- The maps of the measurements an odometer has invoked, in order. It is
-    public: it depends only on what the analyst submitted. -/
-abbrev Ledger (QU : Type) := List (QU → Option PrivacyGuarantee)
+variable {Q : Type u} {A : Type v} {QU : Type}
 
-variable [Domain D] [Metric K] [MetricSpace D K] [DecidableEq D] [DecidableEq K]
-variable {TO : Type u} [Observable.{u, v, w} TO]
+/-- The privacy loss so far at input distance `d`. -/
+def privacyLoss (o : OdometerQueryable Q A QU) (d : QU) : Option PrivacyGuarantee :=
+  o.loss o.state d
 
-/-- An odometer admits every measurement on its space. -/
-def ledgerAdmit (l : Ledger (Metric.Distance K)) (m : Measurement D K TO) :
-    Option (Ledger (Metric.Distance K)) :=
-  some (l ++ [m.map])
+/-- Invoke one query. A refused query may still change the state. -/
+def invoke (o : OdometerQueryable Q A QU) (q : Q) : Random (OdometerQueryable Q A QU × Option A) :=
+  (o.step o.state q).map fun (s, a) => ({ o with state := s }, a)
 
-/-- Pure-DP privacy loss of a ledger at `d`: the sum of the children's
-    pure costs, or `none` if some child has none at `d`. -/
-def pureDPLoss (l : Ledger QU) (d : QU) : Option Rat :=
-  l.foldr (fun f acc => do
-    let e ← (f d).bind PrivacyGuarantee.finitePureCost
-    let t ← acc
-    pure (e + t)) (some 0)
+/-- Refuses every query and reports no loss. -/
+def refuse : OdometerQueryable Q A QU :=
+  { Queryable.refuse with loss := fun _ _ => none }
 
-/-- Approximate-zCDP privacy loss of a ledger at `d`: ρ adds, and δ
-    composes as `1 - Π (1 - δᵢ)`, as the zCDP filter charges it. `none` if
-    some child has no zCDP cost at `d`. -/
-def zcdpLoss (l : Ledger QU) (d : QU) : Option (Rat × Rat) :=
-  l.foldr (fun f acc => do
-    let c ← (f d).bind PrivacyGuarantee.approxZCDPScalarCost
-    let t ← acc
-    pure (c.1 + t.1, productSlack c.2 t.2)) (some (0, 0))
+variable [Observable.{v, va, wa} A]
 
-/-- An odometer, as `make_fully_adaptive_composition` gives it: its space
-    and how it reports loss. It is a program only. -/
-structure Odometer (D K : Type) [Domain D] [Metric K] [MetricSpace D K] (L : Type) where
+/-- One transition of the observation of an odometer queryable and its
+    handles. An invocation is observed as a queryable's query is: an answer
+    becomes the next handle. A loss query is answered with the loss itself,
+    takes no handle and changes nothing. -/
+def observe (s : OdometerQueryable Q A QU × List (Observable.State A)) :
+    ConcurrentQuery Q (Observable.Query A) ⊕ QU →
+      Random ((OdometerQueryable Q A QU × List (Observable.State A)) ×
+        (ConcurrentAnswer (Observable.Answer A) ⊕ Option PrivacyGuarantee))
+  | .inl (.inl q) => (s.1.step s.1.state q).map fun (t, a) =>
+    match a with
+    | none => (({ s.1 with state := t }, s.2), .inl none)
+    | some a => (({ s.1 with state := t }, s.2 ++ [Observable.start a]), .inl (some (.inl s.2.length)))
+  | .inl (.inr (k, q)) =>
+    match s.2[k]? with
+    | none => Random.pure (s, .inl none)
+    | some t => (Observable.step t q).map fun (u, b) => ((s.1, s.2.set k u), .inl (some (.inr b)))
+  | .inr d => Random.pure (s, .inr (s.1.loss s.1.state d))
+
+theorem observe_normalized (s : OdometerQueryable Q A QU × List (Observable.State A))
+    (query : ConcurrentQuery Q (Observable.Query A) ⊕ QU) : (observe s query).Normalized := by
+  rcases query with (q | ⟨k, q⟩) | d
+  · exact Random.map_normalized _ _ (s.1.normalized _ _)
+  · cases h : s.2[k]? with
+    | none => simpa only [observe, h] using Random.pure_normalized _
+    | some t =>
+      simpa only [observe, h] using Random.map_normalized
+        (fun (u, b) => ((s.1, s.2.set k u),
+          (Sum.inl (some (.inr b)) : ConcurrentAnswer (Observable.Answer A) ⊕ Option PrivacyGuarantee)))
+        _ (Observable.normalized t q)
+  · exact Random.pure_normalized _
+
+end OdometerQueryable
+
+instance (Q : Type u) (A : Type v) (QU : Type) [Observable.{v, va, wa} A] :
+    Observable (OdometerQueryable Q A QU) where
+  Query := ConcurrentQuery Q (Observable.Query A) ⊕ QU
+  Answer := ConcurrentAnswer (Observable.Answer A) ⊕ Option PrivacyGuarantee
+  State := OdometerQueryable Q A QU × List (Observable.State A)
+  start o := (o, [])
+  default := (OdometerQueryable.refuse, [])
+  step := OdometerQueryable.observe
+  normalized := OdometerQueryable.observe_normalized
+
+instance (Q : Type u) (A : Type v) (QU : Type) [Observable.{v, va, wa} A] :
+    Inhabited (Observable.Answer (OdometerQueryable Q A QU)) :=
+  ⟨(Sum.inl none : ConcurrentAnswer (Observable.Answer A) ⊕ Option PrivacyGuarantee)⟩
+
+/-! ## The filter -/
+
+namespace OdometerQueryable
+
+variable {Q : Type u} {A : Type v} {QU : Type}
+
+/-- The filter's decision after the inner step: keep the new state if its
+    loss at `d_in` is within the budget, else keep the old one, withhold the
+    answer and stop. -/
+def filterDecide (o : OdometerQueryable Q A QU) (d_in : QU) (budget : PrivacyBudget)
+    (old : o.State) (p : o.State × Option A) : (o.State × Bool) × Option A :=
+  if budget.allowsLoss (o.loss p.1 d_in) then ((p.1, true), p.2) else ((old, false), none)
+
+/-- OpenDP's continuation rule: the odometer queryable stopped at `budget`
+    for inputs at distance `d_in`. While live, each query runs the inner
+    step and is kept only if the loss stays within the budget. The first
+    query that would leave it is refused, the state before it is kept, and
+    every query after it is refused. Loss queries report the inner loss of
+    the kept state. -/
+def filter (d_in : QU) (budget : PrivacyBudget) (o : OdometerQueryable Q A QU) :
+    OdometerQueryable Q A QU where
+  State := o.State × Bool
+  state := (o.state, true)
+  step s q := if s.2 then (o.step s.1 q).map (o.filterDecide d_in budget s.1)
+    else Random.pure ((s.1, false), none)
+  normalized s q := by
+    split
+    · exact Random.map_normalized _ _ (o.normalized _ _)
+    · exact Random.pure_normalized _
+  loss s := o.loss s.1
+
+/-- The filter's decision never keeps a state whose loss leaves the budget,
+    if the old state's did not. -/
+theorem filterDecide_allowed (o : OdometerQueryable Q A QU) (d_in : QU) (budget : PrivacyBudget)
+    (old : o.State) (p : o.State × Option A) (hold : budget.allowsLoss (o.loss old d_in)) :
+    budget.allowsLoss (o.loss (o.filterDecide d_in budget old p).1.1 d_in) := by
+  unfold filterDecide
+  split
+  · assumption
+  · exact hold
+
+/-- A filtered queryable never reports a loss at `d_in` that the budget
+    does not allow, if its current loss is allowed: every state a step can
+    reach, in every environment, has an allowed loss. With
+    `filter_loss_initial`, this holds along every run whose initial loss is
+    allowed. -/
+theorem filter_loss_allowed (o : OdometerQueryable Q A QU) (d_in : QU) (budget : PrivacyBudget)
+    (E : Env) (s : (o.filter d_in budget).State) (q : Q)
+    (hs : budget.allowsLoss ((o.filter d_in budget).loss s d_in))
+    (t : (o.filter d_in budget).State × Option A) (ht : ((o.filter d_in budget).step s q).law E t ≠ 0) :
+    budget.allowsLoss ((o.filter d_in budget).loss t.1 d_in) := by
+  classical
+  change budget.allowsLoss (o.loss s.1 d_in) at hs
+  change budget.allowsLoss (o.loss t.1.1 d_in)
+  change ((if s.2 then (o.step s.1 q).map (o.filterDecide d_in budget s.1)
+    else Random.pure ((s.1, false), none)).law E) t ≠ 0 at ht
+  split at ht
+  · rw [Random.map_law] at ht
+    by_contra hno
+    apply ht
+    unfold Law.push
+    refine tsum_eq_zero_iff.mpr fun z => ?_
+    split
+    next h =>
+      subst h
+      exact absurd (filterDecide_allowed o d_in budget s.1 z hs) hno
+    next => rfl
+  · rw [Random.pure_law] at ht
+    unfold Law.dirac at ht
+    split at ht
+    next h => subst h; exact hs
+    next => exact absurd rfl ht
+
+/-- A filter starts at the inner queryable's state and loss. -/
+theorem filter_loss_initial (o : OdometerQueryable Q A QU) (d_in : QU) (budget : PrivacyBudget) :
+    (o.filter d_in budget).privacyLoss d_in = o.privacyLoss d_in := rfl
+
+end OdometerQueryable
+
+/-! ## Odometers -/
+
+variable [Domain D] [Metric K] [MetricSpace D K]
+
+section Filtered
+
+variable {Q : Type u} {A : Type v} [Observable.{v, va, wa} A]
+
+/-- The release of an odometer stopped at `budget` for inputs at distance
+    `d_in`, as a program: the odometer's queryable, filtered. Its map
+    certifies the budget at every distance `d_in` covers. -/
+def filteredProgram (domain : D) (metric : K) (compatible : MetricSpace.compatible domain metric)
+    (function : ValidInput domain → Random (OdometerQueryable Q A (Metric.Distance K)))
+    (normalized : ∀ x, (function x).Normalized) (d_in : Metric.Distance K) (budget : PrivacyBudget) :
+    MeasurementProgram D K (OdometerQueryable Q A (Metric.Distance K)) where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := compatible
+  function x := (function x).map (OdometerQueryable.filter d_in budget)
+  map d := if (MetricSpace.covers (D := D) d d_in).val && budget.valid then some budget.toGuarantee
+    else none
+  normalized x := Random.map_normalized _ _ (normalized x)
+
+end Filtered
+
+/-- A privacy odometer, as OpenDP's `Odometer`: input descriptors and a
+    function from the data to an odometer queryable. It has no privacy map.
+    Its proof is that the queryable, filtered at any valid budget for inputs
+    at distance `d_in`, is private at that budget for inputs at that
+    distance. -/
+structure Odometer (D K : Type) [Domain D] [Metric K] [MetricSpace D K] (Q : Type u) (A : Type v)
+    [Observable.{v, va, wa} A] where
   inputDomain : D
   inputMetric : K
   inputCompatible : MetricSpace.compatible inputDomain inputMetric
-  loss : Ledger (Metric.Distance K) → Metric.Distance K → L
-
-/-- OpenDP's `make_fully_adaptive_composition` with pure-DP loss. -/
-def makeFullyAdaptiveComposition (domain : D) (metric : K)
-    (compatible : MetricSpace.compatible domain metric) : Odometer D K (Option Rat) :=
-  ⟨domain, metric, compatible, pureDPLoss⟩
-
-/-- `make_fully_adaptive_composition` with approximate-zCDP loss. -/
-def makeFullyAdaptiveCompositionZCDP (domain : D) (metric : K)
-    (compatible : MetricSpace.compatible domain metric) : Odometer D K (Option (Rat × Rat)) :=
-  ⟨domain, metric, compatible, zcdpLoss⟩
+  function : ValidInput inputDomain → Random (OdometerQueryable Q A (Metric.Distance K))
+  normalized : ∀ x, (function x).Normalized
+  private' : ∀ (E : Env) (x y : ValidInput inputDomain) (d_in : Metric.Distance K)
+    (budget : PrivacyBudget), MetricSpace.close inputDomain inputMetric x.val y.val d_in →
+    budget.valid → RosterLeafPrivacy
+      ((filteredProgram inputDomain inputMetric inputCompatible function normalized d_in budget).world E)
+      x y budget.toGuarantee
 
 namespace Odometer
 
-variable {L : Type}
+variable {Q : Type u} {A : Type v} [Observable.{v, va, wa} A]
 
-/-- One step of the odometer's queryable. Invocation is the compositor's
-    step with every child on the space admitted. -/
-def step (o : Odometer D K L) (x : ValidInput o.inputDomain) (l : Ledger (Metric.Distance K)) :
-    OdometerQuery (Measurement D K TO) (Metric.Distance K) →
-      Random (Ledger (Metric.Distance K) × Option (TO ⊕ L))
-  | .invoke m => (compositionStep ledgerAdmit o.inputDomain o.inputMetric x l m).map
-      fun p => (p.1, p.2.map Sum.inl)
-  | .privacyLoss d => Random.pure (l, some (.inr (o.loss l d)))
-
-theorem step_normalized (o : Odometer D K L) (x : ValidInput o.inputDomain)
-    (l : Ledger (Metric.Distance K)) (q : OdometerQuery (Measurement D K TO) (Metric.Distance K)) :
-    (o.step (TO := TO) x l q).Normalized := by
-  cases q with
-  | invoke m => exact Random.map_normalized _ _ (compositionStep_normalized _ _ _ _ _ _)
-  | privacyLoss _ => exact Random.pure_normalized _
-
-/-- The odometer's queryable on the data `x`. -/
-def queryable (o : Odometer D K L) (x : ValidInput o.inputDomain) (l : Ledger (Metric.Distance K)) :
-    Queryable (OdometerQuery (Measurement D K TO) (Metric.Distance K)) (TO ⊕ L) where
-  State := Ledger (Metric.Distance K)
-  state := l
-  step := o.step x
-  normalized := o.step_normalized x
-
-/-- Invoke the odometer: a queryable with an empty ledger. -/
-def invoke (o : Odometer D K L) (x : ValidInput o.inputDomain) :
-    Random (Queryable (OdometerQuery (Measurement D K TO) (Metric.Distance K)) (TO ⊕ L)) :=
-  Random.pure (o.queryable x [])
-
-/-- Admission of the stopped odometer: the odometer's ledger grows as
-    before, and the accountant must charge the child's map at `d_in`. -/
-def stopAdmit (a : Accountant) (d_in : Metric.Distance K)
-    (r : Ledger (Metric.Distance K) × a.State) (m : Measurement D K TO) :
-    Option (Ledger (Metric.Distance K) × a.State) :=
-  (a.chargeMap d_in r.2 m.map).map fun s => (r.1 ++ [m.map], s)
-
-/-- The odometer stopped by accountant `a` at input distance `d_in`. It is
-    a measurement with the accountant's guarantee. -/
-def stop (o : Odometer D K L) (a : Accountant.{max 1 u, 0, v, w}) (d_in : Metric.Distance K) :
-    Measurement D K (Queryable (Measurement D K TO) TO) :=
-  makeCompositionWith o.inputDomain o.inputMetric o.inputCompatible a d_in (stopAdmit a d_in)
-    ([], a.initial) Prod.snd rfl (fun r m next h => by
-      obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp h
-      exact hs)
-
-/-- The stopped odometer runs the odometer's own invocation: when the
-    accountant admits a child, the step is the odometer's step with the
-    new accountant state beside the ledger. -/
-theorem stop_step_admitted (o : Odometer D K L) (a : Accountant) (d_in : Metric.Distance K)
-    (x : ValidInput o.inputDomain) (l : Ledger (Metric.Distance K)) (s next : a.State)
-    (m : Measurement D K TO) (hc : a.chargeMap d_in s m.map = some next) :
-    compositionStep (stopAdmit a d_in) o.inputDomain o.inputMetric x (l, s) m =
-      (compositionStep ledgerAdmit o.inputDomain o.inputMetric x l m).map
-        fun p => ((p.1, if p.2.isSome then next else s), p.2) := by
-  unfold compositionStep
-  split
-  · simp only [stopAdmit, hc, Option.map_some, ledgerAdmit, Random.map_map]
-    rfl
-  · rfl
-
-/-- When the accountant refuses, the stopped odometer refuses and changes
-    nothing. -/
-theorem stop_step_refused (a : Accountant) (d_in : Metric.Distance K) (domain : D) (metric : K)
-    (x : ValidInput domain) (l : Ledger (Metric.Distance K)) (s : a.State)
-    (m : Measurement D K TO) (hc : a.chargeMap d_in s m.map = none) :
-    compositionStep (stopAdmit a d_in) domain metric x (l, s) m = Random.pure ((l, s), none) := by
-  unfold compositionStep
-  split
-  · simp only [stopAdmit, hc, Option.map_none]
-  · rfl
+/-- Invoke the odometer: its queryable on the data. -/
+def invoke (o : Odometer D K Q A) (x : ValidInput o.inputDomain) :
+    Random (OdometerQueryable Q A (Metric.Distance K)) :=
+  o.function x
 
 end Odometer
 
-/-- OpenDP's `make_privacy_filter` for pure DP: the odometer stopped once
-    its loss at `d_in` would exceed `budget`. -/
-def makePrivacyFilter (o : Odometer D K (Option Rat)) (d_in : Metric.Distance K) (budget : Rat)
-    (h : 0 ≤ budget) : Measurement D K (Queryable (Measurement D K TO) TO) :=
-  o.stop (dpFilter budget h).toAccountant d_in
-
-/-- `make_privacy_filter` for approximate zCDP: the odometer stopped once
-    its loss at `d_in` would exceed `budget = (ρ, δ)`, with δ < 1. -/
-def makeZCDPPrivacyFilter (o : Odometer D K (Option (Rat × Rat))) (d_in : Metric.Distance K)
-    (budget : Rat × Rat) (h : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) :
-    Measurement D K (Queryable (Measurement D K TO) TO) :=
-  o.stop (zcdpFilter budget h).toAccountant d_in
+/-- OpenDP's `make_privacy_filter`: the odometer, stopped at `budget` for
+    inputs at distance `d_in`, is a measurement whose map gives the budget
+    at every distance `d_in` covers, if the budget is valid. -/
+def makePrivacyFilter {Q : Type u} {A : Type v} [Observable.{v, va, wa} A] (o : Odometer D K Q A)
+    (d_in : Metric.Distance K) (budget : PrivacyBudget) :
+    Measurement D K (OdometerQueryable Q A (Metric.Distance K)) :=
+  { filteredProgram o.inputDomain o.inputMetric o.inputCompatible o.function o.normalized d_in budget with
+    private' := by
+      intro E x y d g close hmap
+      change (if (MetricSpace.covers (D := D) d d_in).val && budget.valid then
+        some budget.toGuarantee else none) = some g at hmap
+      split at hmap
+      next h =>
+        cases Option.some.inj hmap
+        obtain ⟨hcov, hvalid⟩ := Bool.and_eq_true_iff.mp h
+        exact o.private' E x y d_in budget
+          ((MetricSpace.covers (D := D) d d_in).property hcov _ _ x.val y.val close) hvalid
+      next => contradiction }
 
 end OpenDP.PureCore

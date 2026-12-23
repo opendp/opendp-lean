@@ -148,38 +148,53 @@ compositor. Accountants (`PureCore/DP.lean`, `PureCore/ZCDP.lean`) give
 pure-DP and approximate-zCDP (δ > 0) fixed slots, consumed in order as in
 Rust, and filters.
 
-**Odometers and filters.** `PureCore/Odometer.lean`.
+**Odometers and filters.** `PureCore/Budget.lean`, `PureCore/Odometer.lean`,
+`PureCore/FullyAdaptive.lean`.
 
-- `makeFullyAdaptiveComposition` is `make_fully_adaptive_composition`. It
-  returns an `Odometer`, a program with no privacy contract. Its queryable
-  takes `OdometerQuery.invoke m` and `privacyLoss d`. Its state is a ledger
-  of the admitted children's maps, never the children. Invocation is the
-  compositor's step with every child on the space admitted; a loss query
-  answers the ledger's pure-DP loss at `d`.
-- `Odometer.stop o a d_in` is the odometer stopped by accountant `a`. Its
-  ledger is the odometer's, with the accountant state beside it, and a child
-  is admitted only if `a` charges its map at `d_in`. It is a measurement with
-  `a`'s guarantee. `stop_step_admitted` and `stop_step_refused` state that
-  its step is the odometer's step, or a refusal that changes nothing.
-- `makePrivacyFilter o d_in budget` is `make_privacy_filter` for pure DP:
-  `o.stop` with `dpFilter budget`. `makeZCDPPrivacyFilter` is the
-  approximate-zCDP one, with `zcdpFilter (ρ, δ)`; its odometer
-  (`makeFullyAdaptiveCompositionZCDP`) reports ρ summed and δ composed as
-  `1 - Π (1 - δᵢ)`, as the filter charges it. Rust picks the measure by
-  type; here each measure has its own builder, and the odometer's loss type
-  (`Option Rat` or `Option (Rat × Rat)`) keeps them apart.
-- **Loss queries.** The filter's measurement answers invocations only. A
-  loss answer is a function of public data, namely the maps of the admitted
-  children, so the runtime answers it. `Runtime.invokeFilter o filter x` returns a
-  `FilterHandle` whose `invoke` submits through the release's cell and
-  records the map of each admitted child. Its `privacyLoss d` applies the
-  odometer's loss function to that record and never touches the cell. In
-  the proven core, a loss answer would become a registered handle like
-  any other answer and shift child indices. That would need a
-  history-dependent relabelling theorem for no gain in what the analyst
-  learns.
-- Both `makeAdaptiveComposition` and `Odometer.stop` are
-  `makeCompositionWith`. It is the compositor for any admission rule whose
+- `PrivacyBudget` is Rust's `PrivacyBudget`: `approxDP ε δ`, `zCDP ρ δ` or
+  `renyiDP α ε δ`. `valid` requires non-negative fields, δ < 1 and α > 1
+  (Rust allows δ = 1; the proofs need the strict bound). `allows b g` reads
+  only the field of `b`'s kind in both directions of `g`; it never converts
+  between measures, and a Rényi budget allows nothing yet. `toGuarantee` is
+  the budget as a guarantee.
+- `OdometerQueryable Q A QU` is Rust's `OdometerQueryable`: a `Queryable`
+  with a pure `loss : State → QU → Option PrivacyGuarantee`. Its
+  `Observable` instance answers invocations as a queryable does (an output
+  becomes a handle) and loss queries with the loss itself, which takes no
+  handle and changes nothing.
+- `OdometerQueryable.filter d_in budget` is Rust's continuation rule. Its
+  state is the inner state and a live flag. While live, a query runs the
+  inner step and keeps it if the new loss at `d_in` is allowed; otherwise
+  it withholds the answer, keeps the old state and stops. A stopped filter
+  refuses everything. `filter_loss_allowed`: no reachable state reports a
+  loss at `d_in` the budget does not allow, given the current one is
+  allowed.
+- An `Odometer` is Rust's `Odometer`: input descriptors and a function from
+  the data to an `OdometerQueryable`. It has no map. Its `private'` states
+  that the filtered release (`filteredProgram`) is private at
+  `budget.toGuarantee`, for every valid budget and every pair of inputs
+  close at `d_in`.
+- `makePrivacyFilter o d_in budget` is `make_privacy_filter`: the
+  odometer's function mapped through `filter`, with map `budget.toGuarantee`
+  at every distance `d_in` covers, if the budget is valid. It is a
+  measurement, so it can be the child of any compositor.
+- `makeFullyAdaptiveComposition` is `make_fully_adaptive_composition`. Its
+  state is the compositor's ledger of admitted maps, never the children.
+  Every child on the space is admitted. Its loss at `d` is defined only if
+  every admitted map certifies `d`; it carries the pure-DP sum (rounded up)
+  and the approximate-zCDP loss (ρ summed, δ composed as `1 - Π (1 - δᵢ)`).
+  Its proof compares the filtered release with `fitComposition`, the
+  concurrent compositor whose admission is the filter's test on the ledger,
+  run under `withSummaryTurns` (`PureCore/HistoryTurns.lean`), a generic
+  transformer that answers some turns, here loss queries and queries after
+  the stop, from a summary of the public history. Running a refused child
+  and withholding its answer has the same law as not running it, so the
+  two views are equal (`fullyAdaptive_view`). `fitComposition` is private
+  by `dpFilter` (as `toApproxAccountant`) for pure DP and by `zcdpFilter`
+  for zCDP; under a Rényi budget it admits nothing and both views are
+  equal.
+- Both `makeAdaptiveComposition` and `fitComposition` are
+  `composition_concurrent`: the compositor for any admission rule whose
   ledger maps onto an accountant state, with each admission a charge. Its
   privacy proof is written once.
 
@@ -259,12 +274,19 @@ plain value or a `Handle`, never a `Queryable` or a `Random`.
     driver and through a test driver at refill sizes 1, 2, 7 and 4096;
   - nested handles route through one cell and are refused once the budget is
     spent;
-  - an entropy failure after a charge poisons every handle of the release.
+  - an entropy failure after a charge poisons every handle of the release;
+  - a filter's loss starts at zero, rises with each admitted child, is
+    unchanged by a refused one; after a refusal a child that would fit is
+    refused, and earlier children still answer;
+  - a bare odometer is released and reports its loss.
+- `OdometerHandle` is the runtime form of an `OdometerQueryable`: `invoke`
+  and `privacyLoss` both go through the root cell as `Observable.step`.
+  `Runtime.invokeOdometer o x` releases a bare odometer. It is unbounded,
+  as in Rust; only `makePrivacyFilter` makes it a measurement.
 
 **Not done:**
 
-- Releasing a bare odometer through the runtime. It has no contract, so
-  `Runtime.invoke` does not accept it.
+- Nested odometers, and a Rényi accountant for Rényi budgets.
 - Most transformations of the existing library (only `scale` is bridged),
   float noise and Rényi tables.
 - The foreign interface. The earlier C/Python pilot was removed.

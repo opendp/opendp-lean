@@ -301,51 +301,65 @@ def interact {TO : Type u} [Observable.{u, v, w} TO] {R : Type}
     (host : Host := Host.none) : IO R := do
   Testing.interactWith (.ofHandle (← Entropy.openSource)) host m x analyst n result
 
-/-! ## Privacy filters -/
+/-! ## Odometers -/
 
-/-- A privacy filter's release with OpenDP's loss query. The loss is a
-    function of public data only: the maps of the children the filter
-    admitted. So it is computed here from a record of those maps, outside
-    the release's cell, and needs no privacy proof. Children can be
-    submitted only through `invoke`, so the record is complete. -/
-structure FilterHandle (D K : Type) [Domain D] [Metric K] [MetricSpace D K]
-    (TO : Type u) [Observable.{u, v, w} TO] (L : Type) where
-  private handle : Handle (Measurement D K TO) TO
-  private ledger : IO.Ref (Ledger (Metric.Distance K))
-  private loss : Ledger (Metric.Distance K) → Metric.Distance K → L
+/-- A live odometer queryable: a port into the root cell of its release.
+    Invocations and loss queries are both `Observable.step` on that cell. -/
+structure OdometerHandle (Q : Type u) (A : Type v) [Observable.{v, va, wa} A] (QU : Type) where
+  private ofBox ::
+  private port : Box (Port (OdometerQueryable Q A QU))
 
-namespace FilterHandle
+namespace OdometerHandle
 
-variable {TO : Type u} [Observable.{u, v, w} TO] [Live TO] {L : Type}
+variable {Q : Type u} {A : Type v} [Observable.{v, va, wa} A] {QU : Type}
 
-/-- Submit a measurement to the filter. `none` means refused. -/
-def invoke (f : FilterHandle D K TO L) (m : Measurement D K TO) : IO (Option (Live.Out TO)) := do
-  let r ← f.handle.eval m
-  if r.isSome then f.ledger.modify (· ++ [m.map])
-  return r
+/-- Wraps a port the caller already holds; it grants no other access. -/
+def ofPort (port : Port (OdometerQueryable Q A QU)) : OdometerHandle Q A QU :=
+  ⟨Box.mk port⟩
 
-/-- The privacy loss so far at input distance `d`, as the odometer reports it. -/
-def privacyLoss (f : FilterHandle D K TO L) (d : Metric.Distance K) : IO L :=
-  return f.loss (← f.ledger.get) d
+/-- Ask one query. `none` means refused. A released output is attached as
+    a child of this handle, routed through the same root cell. -/
+def invoke [Live A] (h : OdometerHandle Q A QU) (q : Q) : IO (Option (Live.Out A)) := do
+  let port := h.port.get
+  match ← port (.inl (.inl q)) with
+  | some (.inl (some (.inl k))) =>
+    some <$> Live.attach (T := A) fun q' => do
+      match ← port (.inl (.inr (k, q'))) with
+      | some (.inl (some (.inr b))) => return some b
+      | _ => return none
+  | _ => return none
 
-end FilterHandle
+/-- The privacy loss so far at input distance `d`, as OpenDP's
+    `privacy_loss`. `none` means no loss is certified at `d`, or the release
+    is poisoned. -/
+def privacyLoss (h : OdometerHandle Q A QU) (d : QU) : IO (Option PrivacyGuarantee) := do
+  match ← h.port.get (.inr d) with
+  | some (.inr g) => return g
+  | _ => return none
 
-/-- Release a privacy filter built from the odometer `o`, such as
-    `makePrivacyFilter o d_in budget h`, on a chosen entropy source. Loss
-    queries use `o`'s loss function. For tests. -/
-def Testing.invokeFilterWith {TO : Type u} [Observable.{u, v, w} TO] [Live TO] {L : Type}
-    (entropy : Entropy) (host : Host) (o : Odometer D K L)
-    (filter : Measurement D K (Queryable (Measurement D K TO) TO))
-    (x : ValidInput filter.inputDomain) : IO (FilterHandle D K TO L) := do
-  let handle : Handle (Measurement D K TO) TO ← Testing.invokeWith entropy host filter x
-  return ⟨handle, ← IO.mkRef [], o.loss⟩
+end OdometerHandle
 
-/-- Invoke a privacy filter built from the odometer `o`. The release is the
-    filter's queryable, with OpenDP's loss queries answered from public
-    data by `o`'s loss function. -/
-def invokeFilter {TO : Type u} [Observable.{u, v, w} TO] [Live TO] {L : Type}
-    (o : Odometer D K L) (filter : Measurement D K (Queryable (Measurement D K TO) TO))
-    (x : ValidInput filter.inputDomain) (host : Host := Host.none) : IO (FilterHandle D K TO L) := do
-  Testing.invokeFilterWith (.ofHandle (← Entropy.openSource)) host o filter x
+instance {Q : Type u} {A : Type v} [Observable.{v, va, wa} A] {QU : Type} :
+    Live (OdometerQueryable Q A QU) where
+  Out := OdometerHandle Q A QU
+  attach port := return OdometerHandle.ofPort port
+
+/-- Release an odometer on a chosen entropy source. An odometer has no
+    privacy contract of its own: its release is unbounded. For tests. -/
+def Testing.invokeOdometerWith {Q : Type u} {A : Type v} [Observable.{v, va, wa} A]
+    (entropy : Entropy) (host : Host) (o : Odometer D K Q A) (x : ValidInput o.inputDomain) :
+    IO (OdometerHandle Q A (Metric.Distance K)) :=
+  drive entropy host (fun q => do
+    let cell ← IO.mkRef (Cell.ready (Box.mk (Observable.start q)))
+    Live.attach (T := OdometerQueryable Q A (Metric.Distance K))
+      (send entropy host cell Observable.step)) (o.invoke x)
+
+/-- Release an odometer, as OpenDP's `invoke` on an odometer. The release
+    reports its loss and admits queries without bound; to bound it, release
+    `makePrivacyFilter o d_in budget` instead. -/
+def invokeOdometer {Q : Type u} {A : Type v} [Observable.{v, va, wa} A]
+    (o : Odometer D K Q A) (x : ValidInput o.inputDomain) (host : Host := Host.none) :
+    IO (OdometerHandle Q A (Metric.Distance K)) := do
+  Testing.invokeOdometerWith (.ofHandle (← Entropy.openSource)) host o x
 
 end OpenDP.PureCore.Runtime
