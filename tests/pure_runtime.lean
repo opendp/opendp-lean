@@ -375,6 +375,23 @@ def renyiPureSession : IO Unit := do
   check (answered (← top.invoke noise)) "a release costing ε at order 4 was refused"
   check (reason (← top.invoke noise) == some .exhausted) "a second release past the budget was admitted"
 
+/-- Discrete Gaussian with scale 1, a zCDP release with no pure-DP bound. -/
+def gauss : Leaf := gaussian 1 1 (by decide) (by decide)
+
+/-- A zCDP filter at ρ = 1. -/
+def zFilter : PureCore.Measurement IntegerDomain IntegerMetric
+    (OdometerQueryable Leaf Int (Metric.Distance IntegerMetric)) :=
+  makePrivacyFilter odometer (1 : Nat) (.zCDP 1 0)
+
+/-- A filter does not convert between kinds: a zCDP release is rejected by
+    the pure-DP filter, and admitted by a zCDP one. -/
+def kindSession : IO Unit := do
+  let (fill, _) ← entropy 4096
+  let top ← invokeWith (.ofFill fill) Host.none filter (input 3)
+  check (!answered (← top.invoke gauss)) "the pure-DP filter admitted a zCDP release"
+  let z ← invokeWith (.ofFill fill) Host.none zFilter (input 3)
+  check (answered (← z.invoke gauss)) "the zCDP filter refused a zCDP release"
+
 /-- A bare odometer is released without a budget and reports its loss. -/
 def odometerSession : IO Unit := do
   let (fill, _) ← entropy 4096
@@ -406,6 +423,7 @@ def system : IO Unit := do
   IO.println s!"RENYI_LOSS {repr (← renyiSession)}"
   renyiHostSession
   renyiPureSession
+  kindSession
   let pairs ← (List.range 20).mapM session
   check (pairs.any (· != pairs.head!)) "every session agreed"
   IO.println s!"PURE_RUNTIME_OK {x} {a} {b} {h} {m} {t} {pairs.take 5}"

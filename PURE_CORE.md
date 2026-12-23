@@ -111,7 +111,8 @@ a `Random` only so that a host can compute it.
   on a mismatch. A chained measurement's privacy is `m`'s privacy at the
   transformed inputs, transported by a state refinement.
 - `Transformation.ofPure` takes a checked transformation of the existing
-  library. `scale c` (`PureCore/Builtins.lean`) is a built-in example.
+  library. No built-in transformation exists yet; the tests chain a fixture
+  that multiplies an integer by a constant.
 - `Transformation.foreign` builds a transformation computed by a host
   component. Its claim: the reply is a function of the argument, decodes
   into the output domain, and is stable under the declared map. The caller
@@ -133,7 +134,7 @@ a `Random` only so that a host can compute it.
   that poisons the release. A host transformation accepts exactly the
   replies that decode into its output domain. The model maps any other
   reply to the sample, a branch no honest environment takes.
-- `tests/pure_core.lean` proves privacy of Laplace after `scale 2` and after
+- `tests/pure_core.lean` proves privacy of Laplace after that fixture and after
   a host transformation, and checks that chaining refuses mismatched
   spaces. `tests/pure_runtime.lean` runs the host chain alone and inside a
   compositor, and checks that an out-of-domain reply poisons it.
@@ -156,7 +157,10 @@ Rust, and filters.
   non-negative fields, δ < 1 and a finite α > 1 (Rust allows δ = 1; the
   proofs need the strict bound). `allows b g` reads only the field of `b`'s
   kind in both directions of `g`, for Rényi its curve at α; it never
-  converts between measures. `toGuarantee` is the budget as a guarantee; a
+  converts between measures, so a filter rejects a child that would need a
+  conversion (a zCDP release under an `(ε, δ)` budget), and that rejection
+  halts it like any child that does not fit. Converting inside the filter
+  is not covered by either accountant's proof. `toGuarantee` is the budget as a guarantee; a
   Rényi budget certifies ε at every order up to α, as in Rust, which holds
   because Rényi divergence does not decrease with the order
   (`renyiMoment_order_le`, `PureCore/Renyi.lean`, by Hölder).
@@ -313,9 +317,16 @@ plain value or a `Handle`, never a `Queryable` or a `Random`.
 
 **Not done:**
 
-- Nested odometers. Conversions between measures in `allows`.
-- Most transformations of the existing library (only `scale` is bridged),
-  float noise and Rényi tables.
+- An `(ε, δ)` filter charges only pure ε, so it also rejects children
+  with δ > 0. Charging `(εᵢ, δᵢ)` (`concurrent_scalarDPFilter_of_charge`)
+  would admit them.
+- Eventually: implicit conversions in filters, and a rejected child that
+  refuses without halting the filter. Deferred until the rewrite lands.
+- Composition with accumulators: a composed Rényi curve is evaluated by
+  reading every child's curve, O(n) in the number of children. Not an
+  immediate priority.
+- The existing library's float-valued noise mechanisms, once the design
+  is settled.
 - The foreign interface. The earlier C/Python pilot was removed.
 
 This document is the built-in core. A companion builds on it and is not

@@ -57,17 +57,4 @@ instance : DistanceClamp (IntDomain Int) (AbsoluteDistance Nat) where
   clamp := id
   close_self _ _ x d _ := (integer_close_iff _ _ x x d).mpr ⟨by omega, by omega⟩
 
-/-- Multiply an integer by `c`; distances scale by `c`. -/
-def scale (c : Nat) : Transformation IntegerDomain IntegerMetric IntegerDomain IntegerMetric :=
-  .ofPure (.ofPure integerDomain integerMetric integerDomain integerMetric
-    (fun x => (c : Int) * x) (fun d => c * d) trivial trivial
-    (fun _ _ => ⟨⟨trivial, trivial⟩, ⟨trivial, trivial⟩⟩)
-    (fun (x y : Int) (d : Nat) _ _ h => by
-      obtain ⟨h1, h2⟩ := (integer_close_iff _ _ x y d).mp h
-      have hc : (0 : Int) ≤ c := Int.natCast_nonneg c
-      have e1 := mul_le_mul_of_nonneg_left h1 hc
-      have e2 := mul_le_mul_of_nonneg_left h2 hc
-      refine (integer_close_iff _ _ ((c : Int) * x) ((c : Int) * y) (c * d)).mpr ⟨?_, ?_⟩ <;>
-        push_cast <;> linarith))
-
 end OpenDP.PureCore

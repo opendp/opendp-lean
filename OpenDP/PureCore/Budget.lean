@@ -77,8 +77,10 @@ def fitsRenyi (o : Numerics.Binary64) (e d : Rat) : Option RenyiRepresentation �
 
 /-- Whether a guarantee certifies the budget, as OpenDP's `allows`. This
     reads only the guarantee's field of the budget's own kind, in both
-    directions. OpenDP also converts between kinds: pure DP certifies a
-    zCDP or Rényi budget, and zCDP a Rényi one. That is left for later. -/
+    directions. It does not convert between kinds, so a filter rejects a
+    child that would need a conversion, such as a zCDP release under an
+    `(ε, δ)` budget. Converting inside a fully adaptive filter is not
+    covered by either accountant's proof. -/
 def allows : PrivacyBudget → PrivacyGuarantee → Bool
   | approxDP e d, g => fitsApproxDP e d g.forward.approxDP && fitsApproxDP e d g.reverse.approxDP
   | zCDP r d, g => fitsZCDP r d g.forward.zcdp && fitsZCDP r d g.reverse.zcdp
