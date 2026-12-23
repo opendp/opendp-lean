@@ -84,7 +84,7 @@ The only moment input is a table: `MomentTableDomain` with the distance `MomentB
 **Definition.**
 
 - A dataset is a numeric tensor (rows × fields) and a set of key columns. Each key column has a role: equality key, ordered index (time) or factor level. This is `MomentInputSchema` (`MomentBatch.lean:20`), unchanged.
-- The domain holds the field bounds, a public row cap, and public invariants per grouping (a tuple of key lanes, possibly empty): a key range on index lanes, and a table of group lengths. A fixed row count is the length invariant on the empty grouping.
+- The domain holds the field bounds, a public row cap, and public invariants per grouping (a tuple of key lanes, possibly empty): a key range on index lanes, a table of group lengths, and a maximum group length. A fixed row count is the length invariant on the empty grouping.
 - Closeness compares keyed rows as multisets. Two tables are close under a bound set if their symmetric difference satisfies every bound in it.
 
 **Contribution bounds live in the distance.** As in OpenDP Polars, `d_in` is a set of pairs, one per grouping:
@@ -368,7 +368,7 @@ The moment and fit layers are about 19,800 lines of Lean today (`OpenDP/Transfor
 | Lag-one residual covariance | Keep the existing estimand, expressed through the mass extension; remove `MomentLagAtom` |
 | Formula parser and planning | In Lean; hosts become thin |
 | Composition mechanism | Shared terms through one compiler. Summing separately compiled plans is not the primary mechanism |
-| Contribution bounds | In the input distance: a set of (grouping, L0, L∞) pairs, as in OpenDP Polars; no L1; never checked against data. Public invariants (key ranges, group lengths) stay in the domain |
+| Contribution bounds | In the input distance: a set of (grouping, L0, L∞) pairs, as in OpenDP Polars; no L1; never checked against data. Public invariants (key ranges, group lengths, maximum group length) stay in the domain |
 | Weighted mass | Extend the normalized-pair stability proofs, as a proof spike; releasing weighted sums and mass as coordinates is the fallback |
 
 **Open.**
@@ -376,7 +376,7 @@ The moment and fit layers are about 19,800 lines of Lean today (`OpenDP/Transfor
 - **Bound parity.** Unknown until stage 0. It decides how many certificates must be restated.
 - **Exact-read performance.** Unmeasured for large Grams. If it is too slow, the fallback is exact decoding of only the coordinates a read uses, which the local-failure rule already requires.
 - **Weighted mass in the bound.** A mass that is a sum of a private weight field makes normalized terms ratios of two private quantities. The plan is to extend the normalized-pair stability proofs to weighted mass, as a proof spike run like stage 0. With nonnegative weights bounded by a public maximum, inserting a row moves a weighted mean by at most w·B/(M+w) ≤ B, the same shape as the count case (*inferred*). The proof must handle groups with zero mass, by the convention 0/0 = 0, and the weight’s own bound. If the spike fails, per-key weighted terms fall back to releasing weighted sums and mass as their own coordinates and dividing after noise. That fallback widens the release with the number of keys and is noisy for small groups. Pooled terms, whose outer group is `all`, can use either route at the cost of one coordinate.
-- **Key-level one-row rewrite.** A `k`-normalized product equals the pooled product when every group of key `k` has one row. A length table cannot say that without listing, and so publishing, every key. A per-group row cap that lists no keys, like `max_length` on a Polars margin, would express it. The carrier has no such invariant yet; deciding whether to add one is stage 3 work or later.
+- **Key-level one-row rewrite.** A `k`-normalized product equals the pooled product when every group of key `k` has one row. A length table cannot say that without listing, and so publishing, every key. A per-group row cap that lists no keys, like `max_length` on a Polars margin, would express it. The carrier now has `maxLength` (stage 3 step 4), checked by membership; the compiler reads it as a per-group bound (twice it for a pair of tables, once for the magnitude allowance). The one-row rewrite itself is not built.
 - **Default gain policy.** The interface is fixed; the default priorities per estimator are not. Start from today’s mixed default, which prioritizes the fixed-effect summary (`PersonFit.lean:687-696`).
 - **Estimator semantics for unusual combinations.** Each stage needs a stated estimand when combined with the others, in particular instruments with random blocks and penalties with variance components.
 - **Fate of non-fit moment consumers.** `make_moments`, calendar views and Torch scatter also use the deleted carriers. They need to move to the table or be removed; this design covers only fitting.

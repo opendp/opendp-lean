@@ -58,6 +58,10 @@ gated <- .lm_with_domain(chain(.moment_table_rows(.moment_table_space(space, fac
     invariants = list(list(by = 0L, lengths = list(list(0, 2), list(1, 2), list(2, 2)))))), old), domain)
 expect("lengths: member", !fails(invoke(gated, rows)))
 expect("lengths: non-member", fails(invoke(gated, rows[-1, ])))
+limited <- function(n) .lm_with_domain(chain(.moment_table_rows(.moment_table_space(space, factors = 0L,
+    invariants = list(list(by = 0L, max_length = n)))), old), domain)
+expect("max_length: member", !fails(invoke(limited(2), rows)))
+expect("max_length: non-member", fails(invoke(limited(1), rows)))
 expect("key range on a factor lane refused",
        fails(.moment_table_space(space, factors = 0L, invariants = list(list(by = 0L, key_range = 3)))))
 

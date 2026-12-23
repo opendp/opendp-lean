@@ -103,6 +103,13 @@ expect("lengths: A,B,B is not", raises(lambda: gated([a, b, b])))
 expect("lengths: A,A is not", raises(lambda: gated([a, a])))
 expect("lengths: member output equals the unconstrained fit", gated([a, b, a]) == fit([a, b, a]))
 
+# A maximum group length: no level has more than two rows.
+capped = _moment_table_space(space, factors=(0,), invariants=[{"by": (0,), "max_length": 2}])
+limited = _with_domain(_moment_table_rows(capped) >> fit, domain)
+expect("max_length: A,A,B is a member", not raises(lambda: limited([a, a, b])))
+expect("max_length: A,A,A is not", raises(lambda: limited([a, a, a])))
+expect("max_length: member output equals the unconstrained fit", limited([b, a, b]) == fit([b, a, b]))
+
 print(f"{checks} checks, {len(failures)} failures")
 for f in failures:
     print("FAILED:", f)

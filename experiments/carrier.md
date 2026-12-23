@@ -34,7 +34,7 @@ data. It was removed for three reasons:
 ## The model
 
 - **Domain** (`MomentTableDomain`). It holds a schema (`MomentInputSchema`, unchanged), the field bounds, a row cap and a list of public invariants. The carrier is `MomentBatch` with `offsets = none`. There are no ids and no person structure.
-- **Invariant** (`MomentInvariant`). Each invariant is on one grouping, a list of key lanes that may be empty. It may carry a key range on index lanes, a table of exact group lengths, or both. A fixed row count is the length table `[([], n)]` on `[]`.
+- **Invariant** (`MomentInvariant`). Each invariant is on one grouping, a list of key lanes that may be empty. It may carry a key range on index lanes, a table of exact group lengths, and a maximum group length (`maxLength`, Python and R `max_length`; added in stage 3 step 4). A fixed row count is the length table `[([], n)]` on `[]`.
 - **Distance** (`MomentBoundsDistance`, distance type `List MomentBound`). A bound is `{lanes, groups := L0, perGroup := L∞, exclusive}`. L0 and L∞ may be absent, and `exclusive` defaults to false. There is no L1.
 - **Closeness.** `MomentBoundsClose x y bs` holds when `x ~ c ++ a`, `y ~ c ++ b` as multisets of keyed rows, every bound holds on `D = a ++ b`, and no row of `D` shares a group of an exclusive grouping with a row of `c`. `per_group` counts insertions plus deletions in a group, so a replacement is 2 on `∅`.
 - **No checks.** The data is never checked against the bounds. `d_in` is the analyst's claim, as in Polars.

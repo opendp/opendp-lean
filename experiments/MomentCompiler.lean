@@ -752,8 +752,15 @@ def partF : IO Unit := do
     let newMap : Rat := p.transformation.map (personBounds k)
     let ratio := if k == 0 then "-" else fmt (newMap/oldMap)
     IO.println s!"| person exclusive, num_groups {k}, per_group 3 | {fmt oldMap} | {fmt newMap} | {ratio} | {fmt (oldTx.map (2*k))} |"
+  let big : MomentTableDomain := {lagTable with maxRows := 10000}
+  let some pBig := compileMomentTable? big (MomentBatchRowMap.identity big.schema big.row)
+    (MomentIndicators.empty _) logical | throw (IO.userError "lag: big table refused")
   for k in ([1,2] : List Nat) do
-    IO.println s!"| person not exclusive, num_groups {k} (row-cap fallback) | - | {fmt (p.transformation.map (openBounds k))} | - |"
+    let o : Rat := oldTx.map k
+    let n9 : Rat := p.transformation.map (openBounds k)
+    let nb : Rat := pBig.transformation.map (openBounds k)
+    IO.println s!"| person not exclusive, num_groups {k}, max_rows 9 | {fmt o} | {fmt n9} | {fmt (n9/o)} | - |"
+    IO.println s!"| person not exclusive, num_groups {k}, max_rows 10^4 | {fmt o} | {fmt nb} | {fmt (nb/o)} | - |"
   -- one statistic per request, compiled alone
   IO.println "| request | old map k=1 | new map k=1 | old map k=2 | new map k=2 |"
   IO.println "|---|---|---|---|---|"
@@ -903,6 +910,204 @@ def partH : IO Unit := do
       let newMap : Rat := p.transformation.map (personBounds k)
       IO.println s!"| person exclusive, num_groups {k}, per_group 3 | {fmt oldMap} | {fmt newMap} | {if k == 0 then "-" else fmt (newMap/oldMap)} |"
 
+/-! ## Part I: two models sharing statistics (step 4)
+
+A grouped mixed model (Part A's 105 statistics) and a pooled least-squares
+fit on the same design, which needs the pooled Gram the mixed model also
+requests. Each model compiled alone, then both in one release; maps compared
+in squares (zCDP at equal noise). -/
+
+def partI : IO Unit := do
+  IO.println ""
+  IO.println "Part I: a mixed model and a pooled OLS fit sharing the pooled Gram."
+  let eqs (cs : List MomentPairComponent) : Option (Array MomentStatRequest) := do
+    let rs ← (momentPairRegressionRequests design cs).mapM fun (q : MomentCovarianceRequest) => match q with
+      | .equality r => some r
+      | .lag _ => none
+    return rs.map MomentPairRequest.toTerms
+  let some mixed := eqs components | throw (IO.userError "mixed")
+  let some ols := eqs [⟨.equality .singleton,[(1,[],[])]⟩] | throw (IO.userError "ols")
+  let compile (rs : Array MomentStatRequest) := compileMomentTable? table
+    (MomentBatchRowMap.identity table.schema table.row) (MomentIndicators.empty _) rs
+  let some pm := compile mixed | throw (IO.userError "mixed refused")
+  let some po := compile ols | throw (IO.userError "ols refused")
+  let some pj := compile (mixed ++ ols) | throw (IO.userError "joint refused")
+  let shared := (ols.filter fun r => mixed.contains r).size
+  IO.println s!"  statistics: mixed {mixed.size}, OLS {ols.size} ({shared} requested identically by both); physical width mixed {pm.layout.physical.size}, OLS {po.layout.physical.size}, joint {pj.layout.physical.size}"
+  for (name,rows) in [("fixture",regressionFixture),("without person 1",regressionFixture.filter (·.person != 1))] do
+    let some b := batchOf rows | throw (IO.userError "batch")
+    let reference := (mixed ++ ols).map fun r => r.value (MomentTermData.ofRows (rows.toList.map fun r =>
+      ([r.person,r.site],fun c => if c = 0 then r.x else if c = 1 then r.t else r.y)))
+    IO.println s!"  {name}: joint exact decode = term reference {decodeExact pj b == reference}"
+  IO.println "| bounds | mixed map² | OLS map² | separate total | joint map² | joint / separate |"
+  IO.println "|---|---|---|---|---|---|"
+  for k in ([1,2] : List Nat) do
+    let sq (q : Rat) : Rat := q^2
+    let a := sq (pm.transformation.map (personBounds k))
+    let o := sq (po.transformation.map (personBounds k))
+    let j := sq (pj.transformation.map (personBounds k))
+    IO.println s!"| person exclusive, num_groups {k} | {fmt a} | {fmt o} | {fmt (a+o)} | {fmt j} | {fmt (j/(a+o))} |"
+
+/-! ## Part J: keyed person, grouped and mixed fixtures (step 4)
+
+The statistics of the person, grouped and mixed fixtures of
+`tests/moment_pair_compiler.lean`, on their data (rows (x, y) = (0,0), (1,1),
+(2,4), (4,16), fields of radius 4 and 16). The old side is the old compiler
+on its person domain (map at person distance k, decode of its release); the
+new side is the same requests on a table with lanes person, then the
+fixture's keys, under {by: [person], num_groups: k, per_group: cap,
+exclusive}. -/
+
+def pfFields : MomentFieldDomain := ⟨#[⟨1,4,false⟩,⟨1,16,false⟩]⟩
+
+abbrev PfPerson := List (List Nat × Rat × Rat)
+
+def pfTable (lanes cap people : Nat) : MomentTableDomain :=
+  ⟨⟨[1,1],List.replicate (lanes+1) .equality,[]⟩,pfFields,cap*people,[{lanes := [0], maxLength := some cap}]⟩
+
+def pfBatch (lanes : Nat) (persons : List PfPerson) : Option MomentBatch :=
+  let rows := persons.zipIdx.flatMap fun (p,i) => p.map fun (ks,x,y) => (i :: ks,x,y)
+  MomentBatch.decode? ⟨[1,1],List.replicate (lanes+1) .equality,[]⟩ rows.length
+    ⟨(rows.flatMap fun (_,x,y) => [toF x,toF y]).toArray⟩
+    (keyBytes ((List.range (lanes+1)).map fun j => rows.map fun (ks,_,_) => ((ks[j]?.getD 0 : Nat) : Int))) none
+
+def pfRowsOf (persons : List PfPerson) : MomentTermRows :=
+  persons.zipIdx.flatMap fun (p,i) => p.map fun (ks,x,y) => (i :: ks,fun c => if c = 0 then x else y)
+
+def pfOld (persons : List PfPerson) : List (List (List Nat × Array FloatArray)) :=
+  persons.map (·.map fun (ks,x,y) => (ks,#[⟨#[toF x]⟩,⟨#[toF y]⟩]))
+
+def capBounds (k cap : Nat) : List MomentBound :=
+  [{lanes := [0], groups := some k, perGroup := some cap, exclusive := true}]
+
+def pfData : List PfPerson := [[([0],0,0),([1],1,1)],[([1],2,4),([0],4,16)]]
+def pfSingles : List PfPerson := [[([0],0,0)],[([1],1,1)],[([1],2,4)],[([0],4,16)]]
+def pfInterleaved : List PfPerson := [[([0],0,0),([1],2,4)],[([1],1,1),([0],4,16)]]
+
+/-- Decode a release through sparse rows, exactly. -/
+def sparseDecode (z : FloatArray) (rows : List (List (Nat × Rat))) : Option (Array Rat) := do
+  let zs := (← z.data.toList.mapM decodeFloat).toArray
+  return (rows.map fun r => (r.map fun (j,q) => q*zs[j]!).sum).toArray
+
+/-- Remap the key groups of a term (pair key `i` is table lane `i+1`). -/
+def remapGroup (f : List Nat → List Nat) : MomentTermGroup → MomentTermGroup
+  | .keys ls => .keys (f ls)
+  | .singleton => .singleton
+
+structure PortCase where
+  label : String
+  lanes : Nat
+  cap : Nat
+  people : Nat
+  persons : List PfPerson
+  logical : Array MomentPairRequest
+  oldMap : Nat → Option Rat
+  oldDecode : Option (Array Rat)
+  oldWidth : Nat
+  regroup : List Nat → List Nat := id
+  allocation : Option MomentPairAllocation := none
+
+def portLine (c : PortCase) : IO Unit := do
+  let t := pfTable c.lanes c.cap c.people
+  let logical := c.logical.map fun r => r.toTerms.map fun u =>
+    {u with outer := remapGroup c.regroup u.outer, inner := remapGroup c.regroup u.inner}
+  let some p := compileMomentTable? t (MomentBatchRowMap.identity t.schema t.row) (MomentIndicators.empty _) logical
+      c.allocation
+    | IO.println s!"| {c.label} | REFUSED |"
+  let some b := pfBatch c.lanes c.persons | throw (IO.userError s!"{c.label}: batch")
+  let reference := logical.map fun r => r.value (MomentTermData.ofRows (pfRowsOf c.persons))
+  let exact := decodeExact p b == reference
+  let released := (decodeReleased p b).all (near · reference)
+  let old := match c.oldDecode with
+    | some o => if near o reference then "yes" else s!"NO {o.toList.map fmt} vs {reference.toList.map fmt}"
+    | none => "-"
+  let newMap (k : Nat) : Rat := p.transformation.map (capBounds k c.cap)
+  let ratio (k : Nat) : String := match c.oldMap k with
+    | some o => if o == 0 then s!"{fmt (newMap k)}/0" else fmt (newMap k/o)
+    | none => "n/a"
+  let zero := match c.oldMap 0 with
+    | some o => s!"{fmt (newMap 0)}, {fmt o}" | none => "n/a"
+  let ok := ([1,2] : List Nat).all fun k => match c.oldMap k with
+    | some o => newMap k ≤ o | none => false
+  let gap := match c.oldMap 1 with
+    | some o => s!"{toF ((newMap 1 - o)/o * 1e12)}e-12 rel; rounding allowance 2E new {toF (2*p.allowance*1e12)}e-12, old {toF ((c.oldMap 0).getD 0*1e12)}e-12; sqrt part equal: {momentSqrtUpper (p.energy (capBounds 1 c.cap)) == o - (c.oldMap 0).getD 0}"
+    | none => "n/a"
+  IO.println s!"| {c.label} | {c.oldWidth}/{p.layout.physical.size} | {@decide _ (t.memberDecidable b)} | {exact && released} | {old} | {zero} | {ratio 1} | {ratio 2} | {ok} | {gap} |"
+
+def pfDomain (cap people : Nat) (time : Option (MomentTimeAxis (List Nat)) := none) :=
+  momentDatasetDomain (momentDatasetDomain ({row := pfFields, time} : MomentKeyedRowDomain (List Nat)) cap false) people false
+
+def personCase (label : String) (cap people : Nat) (persons : List PfPerson) (requests : Array MomentPairRequest)
+    (allocation : Option MomentPairAllocation := none) : Option PortCase := do
+  let d := pfDomain cap people
+  let work : PersonFitEqualityWorkload d := ⟨.rows,.unkeyed,requests,allocation⟩
+  let (program,rows) ← work.compile?
+  let tx ← program.program.toTransformationWithEval?
+  let z : FloatArray := tx.val.eval (pfOld persons)
+  return { label := label, lanes := 1, cap := cap, people := people, persons := persons, logical := requests, oldMap := fun k => some (tx.val.map k), oldDecode := sparseDecode z rows, oldWidth := z.size, allocation := allocation }
+
+def groupedCase (label : String) (slots : List Nat) (persons : List PfPerson) (requests : Array MomentPairRequest) :
+    Option PortCase := do
+  let s ← MomentInputSchema.ofCodes? [1,1] [0,0,1]
+  let keys ← s.keyProjections? [slots]
+  let d := pfDomain 2 3
+  let work : PersonFitEqualityWorkload d := ⟨.rows,.grouped keys.val,requests,none⟩
+  let (program,_) ← work.compile?
+  let tx ← program.program.toTransformationWithEval?
+  return { label := label, lanes := 3, cap := 2, people := 3, persons := persons, logical := requests, oldMap := fun k => some (tx.val.map k), oldDecode := none, oldWidth := program.program.width, regroup := fun ls => if ls == [1] then slots.map (·+1) else ls }
+
+def mixedCase (label : String) (persons : List PfPerson) (spec : Value) (gain : Float) (mode : UInt8) :
+    Option PortCase := do
+  let d := pfDomain 2 3
+  let sp ← makeSpace .momentShared d 7
+  let design : LinearFitDesign := ⟨[(1,0)],[[(0,0)]],true,none,true⟩
+  let p ← ffiMakeMixedFitLayout sp (linearDesignValue design) spec (.mk .float gain) mode
+  let (tag,width,rows) ← fitPlanRows? p
+  let layout ← readMixedFitLayout? tag
+  let logical := mixedEqualityRequests (← layout.workload? 2)
+  let index := layout.slotIndex
+  let g := index.tSlot layout.residualIndex 0 0
+  let q ← decodeFloat gain
+  let allocation : Option MomentPairAllocation := if gain == 1 then none else
+    some (.priority ((List.range (index.tStride-1)).map (g+·)) q)
+  let z ← (p.invoke (.mk .momentSharedGroups (pfOld persons))).toOption.bind (·.as .f64Array)
+  return { label := label, lanes := 1, cap := 2, people := 3, persons := persons, logical := logical, oldMap := oldMapAt p, oldDecode := sparseDecode z rows, oldWidth := width, allocation := allocation }
+
+def mixedSpec (group : Nat) (slopes : List (List (Nat × Nat))) : Value :=
+  .list #[.list #[.product (.mk .nat group) (linearTermsValue slopes)],.list #[.mk .natList [0]]]
+
+def partJ : IO Unit := do
+  IO.println ""
+  IO.println "Part J: keyed person, grouped and mixed fixtures. Map ratio new/old at person distance k."
+  IO.println "| fixture | width old/new | member | decode = term reference | old decode = reference | map k=0 (new, old) | ratio k=1 | ratio k=2 | no larger |"
+  IO.println "|---|---|---|---|---|---|---|---|---|"
+  let pooled : MomentPairRequest := [⟨.singleton,.all,[0],[0],1⟩]
+  let person : MomentPairRequest := [⟨.privacyUnit,.all,[0],[0],1⟩]
+  let groupingData : List PfPerson :=
+    [[([0,7,1],0,0),([1,7,2],1,1)],[([1,7,3],2,4),([0,7,4],4,16)]]
+  let cases : List (Option PortCase) :=
+    [personCase "capOnePairCost (cap 1): pooled" 1 4 pfSingles #[pooled],
+     personCase "capOnePairCost (cap 1): pooled + person x²" 1 4 pfSingles #[pooled,person],
+     personCase "capOnePairCost (cap 2): pooled + person x²" 2 4 pfData #[pooled,person],
+     personCase "repeatedPriorityAlias (no priority gain): person, pooled" 2 3 pfData #[person,pooled],
+     personCase "repeatedPriorityAlias: pooled, person, priority 2 on pooled" 2 3 pfData #[pooled,person]
+       (some (.priority [0] 2)),
+     groupedCase "packedGroupingNeighbors: parent-child key (0,1)" [0,1] groupingData #[[⟨.key 0,.key 0,[0],[0],1⟩]],
+     groupedCase "packedGroupingNeighbors: child key (1)" [1] groupingData #[[⟨.key 0,.key 0,[0],[0],1⟩]],
+     mixedCase "mixedBasisStructure: person, slopes {1, x}" pfData (mixedSpec 0 [[],[(0,0)]]) 1 0,
+     mixedCase "mixedBasisStructure: person, slopes {1, x}, panel 7" pfData (mixedSpec 0 [[],[(0,0)]]) 1 14,
+     mixedCase "mixedBasisStructure: site, intercept" pfData (mixedSpec 1 [[]]) 1 0,
+     mixedCase "mixedBasisStructure: site, intercept, panel 7" pfData (mixedSpec 1 [[]]) 1 14,
+     mixedCase "unitParity (gain 1)" pfData (mixedSpec 1 [[]]) 1 14,
+     mixedCase "unitParity (gain 1, interleaved)" pfInterleaved (mixedSpec 1 [[]]) 1 14,
+     mixedCase "unitParity (gain 0.5)" pfData (mixedSpec 1 [[]]) 0.5 14]
+  for c in cases do
+    match c with
+    | some c => portLine c
+    | none => IO.println "| (old side refused) |"
+  let some two := pfBatch 1 pfData | throw (IO.userError "batch")
+  IO.println s!"  membership: two rows per person on the cap-1 table {@decide _ ((pfTable 1 1 4).memberDecidable two)}, on the cap-2 table {@decide _ ((pfTable 1 2 4).memberDecidable two)}"
+
 end MomentCompilerExperiment
 
 #eval show IO Unit from do
@@ -915,3 +1120,5 @@ end MomentCompilerExperiment
   MomentCompilerExperiment.partF
   MomentCompilerExperiment.partG
   MomentCompilerExperiment.partH
+  MomentCompilerExperiment.partI
+  MomentCompilerExperiment.partJ

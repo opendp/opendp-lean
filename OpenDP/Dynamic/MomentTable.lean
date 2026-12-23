@@ -41,8 +41,9 @@ def momentReadAll? {α : Type} (item : MomentWordReader α) (ws : List Nat) : Op
   | _ => none
 
 /-- One invariant: lane count `k`, the lanes, an optional key range of `k`
-    words, and an optional length table (a group count, then `k` key words
-    and a length per group). Key words are 64-bit two's complement. -/
+    words, an optional length table (a group count, then `k` key words and a
+    length per group), and an optional maximum group length. Key words are
+    64-bit two's complement. -/
 def MomentWordReader.invariant : MomentWordReader MomentInvariant := do
   let k ← word
   let lanes ← words k
@@ -50,7 +51,8 @@ def MomentWordReader.invariant : MomentWordReader MomentInvariant := do
   let lengths ← optional do
     let g ← word
     (List.range g).mapM fun _ => return (← words k, ← word)
-  return {lanes, keyRange, lengths}
+  let maxLength ← optional word
+  return {lanes, keyRange, lengths, maxLength}
 
 /-- One bound: lane count `k`, the lanes, optional `num_groups` (L0),
     optional `per_group` (L∞), and the exclusive flag (`0` or `1`). -/

@@ -29,7 +29,8 @@
     words
 }
 # Public facts about a grouping: `by`, an optional `key_range` (one exclusive
-# bound per index lane), and optional `lengths`, a list of list(key, count).
+# bound per index lane), optional `lengths`, a list of list(key, count), and an
+# optional `max_length` (no group has more rows).
 .moment_invariant_words <- function(invariants) {
     dec <- function(x) format(x, scientific = FALSE, trim = TRUE)
     words <- dec(length(invariants))
@@ -37,10 +38,12 @@
         lanes <- as.numeric(invariant$by)
         words <- c(words, dec(length(lanes)), dec(lanes))
         words <- c(words, if (is.null(invariant$key_range)) "0" else c("1", dec(invariant$key_range)))
-        if (is.null(invariant$lengths)) { words <- c(words, "0"); next }
-        words <- c(words, "1", dec(length(invariant$lengths)))
-        for (entry in invariant$lengths)
-            words <- c(words, vapply(entry[[1L]], function(k) dec(.unword(.word(k, TRUE), 0L)), ""), dec(entry[[2L]]))
+        if (is.null(invariant$lengths)) words <- c(words, "0") else {
+            words <- c(words, "1", dec(length(invariant$lengths)))
+            for (entry in invariant$lengths)
+                words <- c(words, vapply(entry[[1L]], function(k) dec(.unword(.word(k, TRUE), 0L)), ""), dec(entry[[2L]]))
+        }
+        words <- c(words, if (is.null(invariant$max_length)) "0" else c("1", dec(invariant$max_length)))
     }
     words
 }

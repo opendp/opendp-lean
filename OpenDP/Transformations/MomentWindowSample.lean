@@ -12,7 +12,8 @@ rows of its series. It equals a term on raw rows of a derived table with one
 row per input row, the same keys, and as values:
 
 * coordinate 0: 1 when the row anchors a complete window, else 0;
-* coordinate `1 + pair c h`: coordinate `c` of the row `h` steps back, or 0.
+* coordinate `1 + pair c h`: on a window row, with `h` zero or a lag, coordinate
+  `c` of the row `h` steps back (0 if none); otherwise 0.
 
 The flag joins each monomial (it is 0 or 1), mass counted over windows becomes
 mass weighted by the flag, and mass counted over raw rows stays a row count
@@ -22,9 +23,13 @@ A derived row reads only its own series. When some exclusive grouping lies in
 the series columns, no unchanged row's window reads a changed row, so derived
 tables of close tables are close under the same bounds
 (`momentDerived_close`). Without one, the derived tables are close under the
-row cap alone (`momentDerived_close_capped`). A term that sees only window
+row cap alone (`momentDerived_close_capped`) and under the total
+`(1 + 2k)·T`, `k` the number of read offsets (`momentDerived_close_spread`). A term that sees only window
 rows is bounded on them under per-group bounds lowered by the number of
-distinct nonzero lags (`momentWindows_close`).
+distinct nonzero lags (`momentWindows_close`). When the time column has a
+range `R`, a series holds at most `R` minus the largest lag windows, one per
+time (`momentUnits_le_range`), and a grouping that is the series takes the
+smaller of the two caps.
 -/
 
 namespace OpenDP
@@ -67,9 +72,11 @@ def momentLagCoordinate (c h : Nat) : Nat := 1 + Nat.pair c h
 /-- The derived row of `r` within `X`. -/
 def momentDerivedRow (series : List Nat) (time : Nat) (lags : List Nat) (X : MomentTermRows)
     (r : List Nat × (Nat → Rat)) : List Nat × (Nat → Rat) :=
-  (r.1,fun k => if k = 0 then (if momentWindowUnit series time lags X r then 1 else 0) else
-    let p := Nat.unpair (k-1)
-    ((momentLagRow? series time X r p.2).map fun s => s.2 p.1).getD 0)
+  (r.1,fun k => if momentWindowUnit series time lags X r then
+    (if k = 0 then 1 else
+      let p := Nat.unpair (k-1)
+      if p.2 = 0 ∨ p.2 ∈ lags then ((momentLagRow? series time X r p.2).map fun s => s.2 p.1).getD 0 else 0)
+    else 0)
 
 /-- The derived table. -/
 def momentDerived (series : List Nat) (time : Nat) (lags : List Nat) (X : MomentTermRows) : MomentTermRows :=
@@ -286,29 +293,35 @@ def momentShiftMonomial (m : List MomentFactor) : List MomentFactor :=
   momentFlagFactor :: m.map momentShiftFactor
 
 theorem momentDerived_product (S : List Nat) (τ : Nat) (Λ : List Nat) (X : MomentTermRows)
-    (i : Fin X.length) (m : List MomentFactor) :
+    (i : Fin X.length) (m : List MomentFactor) (hm : ∀ f ∈ m, f.offset = 0 ∨ f.offset ∈ Λ) :
     momentRowProduct (momentDerivedRow S τ Λ X X[i]).2 (momentShiftMonomial m) =
       (if (MomentTermSample.windows S τ Λ).unit (MomentTermData.ofRows X) i then 1 else 0) *
         (MomentTermSample.windows S τ Λ).product (MomentTermData.ofRows X) i m := by
   unfold momentRowProduct momentShiftMonomial MomentTermSample.product
   simp only [List.map_cons,List.prod_cons,List.map_map]
-  congr 1
-  · simp [momentFlagFactor,momentDerivedRow,momentUnit_eq]
-  · congr 1
+  rw [momentUnit_eq]
+  simp only [Fin.getElem_fin]
+  by_cases hu : momentWindowUnit S τ Λ X X[i.val] = true
+  · simp only [momentFlagFactor,momentDerivedRow,hu,↓reduceIte,one_mul]
+    apply congrArg List.prod
     apply List.map_congr_left
-    intro f _
-    simp only [Function.comp,momentShiftFactor,momentLagCoordinate,ite_true,momentDerivedRow]
-    rw [ite_eq_right (by omega)]
-    simp only [Nat.add_sub_cancel_left,Nat.unpair_pair]
-    rw [← momentLag_map S τ Λ X i f.offset]
+    intro f hf
+    simp only [Function.comp,momentShiftFactor,momentLagCoordinate,↓reduceIte]
+    have hne : 1 + Nat.pair f.field f.offset ≠ 0 := by omega
+    simp only [hne,↓reduceIte,Nat.add_sub_cancel_left,Nat.unpair_pair,hm f hf]
+    have := momentLag_map S τ Λ X i f.offset
+    simp only [Fin.getElem_fin] at this
+    rw [← this]
     cases (MomentTermSample.windows S τ Λ).lag? (MomentTermData.ofRows X) i f.offset <;> rfl
+  · simp [momentFlagFactor,momentDerivedRow,hu]
 
-/-- The raw-row term on the derived table, when the mass is counted over raw
-    rows or over the term's windows, unweighted. -/
+/-- The raw-row term on the derived table, when every offset is zero or a lag
+    and the mass is counted over raw rows or over the term's windows, unweighted. -/
 def MomentStatTerm.derived? (t : MomentStatTerm) : Option MomentStatTerm :=
   match t.sample with
   | .rows => none
-  | .windows _ _ _ =>
+  | .windows _ _ Λ =>
+    if ¬ (∀ f ∈ t.left ++ t.right, f.offset = 0 ∨ f.offset ∈ Λ) then none else
     let mass? : Option MomentTermMass :=
       match t.outer with
       | .singleton =>
@@ -347,12 +360,13 @@ theorem momentDerived_group (g : MomentTermGroup) (i : Fin X.length) :
     rfl
   | singleton => simp [MomentTermGroup.at,momentDerivedIndex]
 
-theorem momentDerived_rowProduct (i : Fin X.length) (m : List MomentFactor) :
+theorem momentDerived_rowProduct (i : Fin X.length) (m : List MomentFactor)
+    (hm : ∀ f ∈ m, f.offset = 0 ∨ f.offset ∈ Λ) :
     MomentTermSample.rows.product (MomentTermData.ofRows (momentDerived S τ Λ X)) (momentDerivedIndex S τ Λ X i)
       (momentShiftMonomial m) =
       (if (MomentTermSample.windows S τ Λ).unit (MomentTermData.ofRows X) i then 1 else 0) *
         (MomentTermSample.windows S τ Λ).product (MomentTermData.ofRows X) i m := by
-  rw [MomentTermSample.rows_product,← momentDerived_product S τ Λ X i m]
+  rw [MomentTermSample.rows_product,← momentDerived_product S τ Λ X i m hm]
   change momentRowProduct ((momentDerived S τ Λ X)[momentDerivedIndex S τ Λ X i]).2 _ = _
   rw [momentDerivedIndex_get]
 
@@ -361,10 +375,11 @@ theorem momentDerived_flag (i : Fin X.length) :
       if (MomentTermSample.windows S τ Λ).unit (MomentTermData.ofRows X) i then 1 else 0 := by
   change ((momentDerived S τ Λ X)[momentDerivedIndex S τ Λ X i]).2 0 = _
   rw [momentDerivedIndex_get,momentUnit_eq]
-  rfl
+  simp [momentDerivedRow]
 
 /-- The window term equals the derived term when the masses agree on window rows. -/
 theorem momentDerived_value_core (g h : MomentTermGroup) (m m' : MomentTermMass) (l r : List MomentFactor)
+    (hl : ∀ f ∈ l, f.offset = 0 ∨ f.offset ∈ Λ) (hr : ∀ f ∈ r, f.offset = 0 ∨ f.offset ∈ Λ)
     (hM : ∀ i : Fin X.length, (MomentTermSample.windows S τ Λ).unit (MomentTermData.ofRows X) i = true →
       m'.at (MomentTermData.ofRows (momentDerived S τ Λ X)) g (momentDerivedIndex S τ Λ X i) =
         m.at (MomentTermData.ofRows X) g i) :
@@ -374,7 +389,8 @@ theorem momentDerived_value_core (g h : MomentTermGroup) (m m' : MomentTermMass)
   unfold momentTermValue
   refine Fintype.sum_equiv (momentDerivedIndex S τ Λ X) _ _ (fun i => ?_)
   refine Fintype.sum_equiv (momentDerivedIndex S τ Λ X) _ _ (fun j => ?_)
-  simp only [momentRows_unit,true_and,momentDerived_group,momentDerived_rowProduct]
+  simp only [momentRows_unit,true_and,momentDerived_group,momentDerived_rowProduct S τ Λ X _ _ hl,
+    momentDerived_rowProduct S τ Λ X _ _ hr]
   by_cases hi : (MomentTermSample.windows S τ Λ).unit (MomentTermData.ofRows X) i = true
   · by_cases hj : (MomentTermSample.windows S τ Λ).unit (MomentTermData.ofRows X) j = true
     · simp only [hi,hj,true_and,ite_true,one_mul,hM i hi]
@@ -391,9 +407,15 @@ theorem MomentStatTerm.derived_value (t t' : MomentStatTerm) {S : List Nat} {τ 
   simp only at hs
   subst hs
   unfold MomentStatTerm.derived? at h
+  dsimp only at h
+  split at h
+  · simp at h
+  next hok =>
+  simp only [not_not] at hok
   obtain ⟨m',hm',rfl⟩ := Option.map_eq_some_iff.mp h
   simp only [MomentStatTerm.value]
-  apply momentDerived_value_core
+  apply momentDerived_value_core S τ Λ X _ _ _ _ _ _ (fun f hf => hok f (List.mem_append_left _ hf))
+    (fun f hf => hok f (List.mem_append_right _ hf))
   intro i hi
   cases g with
   | singleton =>
@@ -464,28 +486,33 @@ theorem momentDerived_bound (S : List Nat) (τ : Nat) (Λ : List Nat) (X : Momen
     ∀ row ∈ momentDerived S τ Λ X, ∀ k, |row.2 k| ≤ momentDerivedBound B k := by
   intro row hrow k
   obtain ⟨r,hr,rfl⟩ := List.mem_map.mp hrow
-  show |(if k = 0 then (if momentWindowUnit S τ Λ X r then (1:Rat) else 0) else
-    ((momentLagRow? S τ X r (Nat.unpair (k-1)).2).map fun s => s.2 (Nat.unpair (k-1)).1).getD 0)| ≤
-      momentDerivedBound B k
-  unfold momentDerivedBound
-  by_cases hk : k = 0
-  · simp only [hk, ite_true]; split <;> simp
-  · simp only [hk, ite_false]
-    generalize hl : momentLagRow? S τ X r (Nat.unpair (k-1)).2 = o
-    cases o with
-    | none => simpa using hB _
-    | some s =>
-      simp only [Option.map_some, Option.getD_some]
-      rcases momentLagRow_mem S τ hl with rfl | hs
-      · exact hv _ hr _
-      · exact hv s hs _
+  have h0 := momentDerivedBound_nonneg B hB k
+  unfold momentDerivedBound at h0 ⊢
+  simp only [momentDerivedRow]
+  by_cases hu : momentWindowUnit S τ Λ X r = true
+  · simp only [hu,ite_true]
+    by_cases hk : k = 0
+    · simp [hk]
+    · simp only [hk,ite_false]
+      split
+      · generalize hl : momentLagRow? S τ X r (Nat.unpair (k-1)).2 = o
+        cases o with
+        | none => simpa using hB _
+        | some s =>
+          simp only [Option.map_some,Option.getD_some]
+          rcases momentLagRow_mem S τ hl with rfl | hs
+          · exact hv _ hr _
+          · exact hv s hs _
+      · simpa using hB _
+  · simp only [hu]
+    simpa using h0
 
 theorem momentDerived_flag_nonneg (S : List Nat) (τ : Nat) (Λ : List Nat) (X : MomentTermRows) :
     ∀ row ∈ momentDerived S τ Λ X, 0 ≤ row.2 0 := by
   intro row hrow
   obtain ⟨r,_,rfl⟩ := List.mem_map.mp hrow
-  show 0 ≤ (if momentWindowUnit S τ Λ X r then (1:Rat) else 0)
-  split <;> norm_num
+  simp only [momentDerivedRow]
+  split <;> simp
 
 /-! ## Windows only
 
@@ -503,9 +530,29 @@ def momentWindows (S : List Nat) (τ : Nat) (Λ : List Nat) (X : MomentTermRows)
 /-- The number of distinct nonzero lags. -/
 def momentLagCount (Λ : List Nat) : Nat := (Λ.filter (· ≠ 0)).dedup.length
 
-/-- Lower by `ℓ` the per-group bound of each grouping inside the series. -/
-def momentLowered (bs : List MomentBound) (S : List Nat) (ℓ : Nat) : List MomentBound :=
-  bs.map fun q => if q.lanes ⊆ S then {q with perGroup := q.perGroup.map (· - ℓ)} else q
+/-- The largest lag. -/
+def momentMaxLag (Λ : List Nat) : Nat := Λ.foldr max 0
+
+theorem momentMaxLag_le {Λ : List Nat} {n : Nat} (h : ∀ x ∈ Λ, x ≤ n) : momentMaxLag Λ ≤ n := by
+  induction Λ with
+  | nil => exact Nat.zero_le _
+  | cons x xs ih =>
+    simp only [momentMaxLag,List.foldr_cons] at ih ⊢
+    exact max_le (h x List.mem_cons_self) (ih fun y hy => h y (List.mem_cons_of_mem _ hy))
+
+/-- The window bound of a changed group whose rows number `k`: each side's
+    units leave room for `ℓ` earlier rows, and with `C` some, a group that is
+    one series has at most `C` units on each side. -/
+def momentLowerCount (ℓ : Nat) (C : Option Nat) (k : Nat) : Nat :=
+  match C with
+  | none => k - ℓ
+  | some C => max (min (k - ℓ) C) (min (k - 2*ℓ) (2*C))
+
+/-- Lower the per-group bound of each grouping inside the series: by `ℓ`,
+    and to the per-series window cap `C` when the grouping is the series. -/
+def momentLowered (bs : List MomentBound) (S : List Nat) (ℓ : Nat) (C : Option Nat := none) : List MomentBound :=
+  bs.map fun q => if q.lanes ⊆ S then
+    {q with perGroup := q.perGroup.map (momentLowerCount ℓ (if S ⊆ q.lanes then C else none))} else q
 
 theorem momentLagRow_spec {S : List Nat} {τ : Nat} {X : MomentTermRows} {r s : List Nat × (Nat → Rat)} {h : Nat}
     (hs : momentLagRow? S τ X r h = some s) (h0 : h ≠ 0) :
@@ -587,6 +634,70 @@ theorem momentUnits_le (S : List Nat) (τ : Nat) (Λ : List Nat) (X A : MomentTe
   change A.countP P + momentLagCount Λ ≤ A.length
   omega
 
+/-- Units of one series, with every time below `R`, number at most `R`
+    minus the largest lag: one per time, from the largest lag on. -/
+theorem momentUnits_le_range (S : List Nat) (τ : Nat) (Λ : List Nat) (X A : MomentTermRows)
+    (hsub : A.Sublist X) (hser : ∀ r ∈ A, ∀ s ∈ A, momentGroupKey S s.1 = momentGroupKey S r.1)
+    (R : Nat) (htime : ∀ r ∈ X, momentRowTime τ r < R) :
+    A.countP (momentWindowUnit S τ Λ X) ≤ R - momentMaxLag Λ := by
+  classical
+  let P := momentWindowUnit S τ Λ X
+  let U := A.filter P
+  let T := U.map (momentRowTime τ)
+  have hcount (t : Nat) : T.count t ≤ 1 := by
+    rw [List.count_eq_countP,List.countP_map]
+    by_cases hex : ∃ r ∈ U, momentRowTime τ r = t
+    · obtain ⟨r,hrU,hrt⟩ := hex
+      obtain ⟨hrA,hrP⟩ := List.mem_filter.mp hrU
+      have hone := hrP
+      simp only [P,momentWindowUnit,Bool.and_eq_true,beq_iff_eq] at hone
+      have hle1 : U.countP (fun s => momentRowTime τ s == t) ≤ A.countP (fun s => momentRowTime τ s == t) := by
+        simp only [U,List.countP_filter]
+        exact List.countP_mono_left fun x _ h => by simp_all
+      have hAeq : A.filter (fun s => momentRowTime τ s == t) =
+          A.filter (fun s => momentGroupKey S s.1 == momentGroupKey S r.1 && momentRowTime τ s == t) := by
+        apply List.filter_congr
+        intro s hs
+        simp [hser r hrA s hs]
+      have hsl := (hsub.filter (fun s => momentGroupKey S s.1 == momentGroupKey S r.1 && momentRowTime τ s == t))
+      have hlen : (momentAtTime S τ X r t).length = 1 := by rw [← hrt]; exact hone.1
+      unfold momentAtTime at hlen
+      have := hsl.length_le
+      rw [← hAeq,hlen,← List.countP_eq_length_filter] at this
+      simp only [Function.comp_def]
+      omega
+    · have : U.countP (fun s => momentRowTime τ s == t) = 0 := by
+        rw [List.countP_eq_zero]
+        intro s hs h
+        exact hex ⟨s,hs,by simpa using h⟩
+      simp only [Function.comp_def]
+      omega
+  have hnd : T.Nodup := List.nodup_iff_count_le_one.mpr hcount
+  have hT : T ⊆ List.range' (momentMaxLag Λ) (R - momentMaxLag Λ) := by
+    intro t ht
+    obtain ⟨r,hrU,rfl⟩ := List.mem_map.mp ht
+    obtain ⟨hrA,hrP⟩ := List.mem_filter.mp hrU
+    have hlt := htime r (hsub.subset hrA)
+    have hge : momentMaxLag Λ ≤ momentRowTime τ r := by
+      apply momentMaxLag_le
+      intro h hh
+      have hunit := hrP
+      simp only [P,momentWindowUnit,Bool.and_eq_true,List.all_eq_true] at hunit
+      have hs := hunit.2 h hh
+      by_cases h0 : h = 0
+      · omega
+      · unfold momentLagRow? at hs
+        simp only [h0,↓reduceIte] at hs
+        split at hs
+        · assumption
+        · simp at hs
+    rw [List.mem_range'_1]
+    omega
+  have hle := (List.Nodup.subperm hnd hT).length_le
+  rw [List.length_range',List.length_map] at hle
+  rw [List.countP_eq_length_filter]
+  exact hle
+
 theorem momentWindows_flag (S : List Nat) (τ : Nat) (Λ : List Nat) (X : MomentTermRows) :
     momentWindows S τ Λ X = (X.filter (momentWindowUnit S τ Λ X)).map (momentDerivedRow S τ Λ X) := by
   unfold momentWindows momentDerived
@@ -594,8 +705,7 @@ theorem momentWindows_flag (S : List Nat) (τ : Nat) (Λ : List Nat) (X : Moment
   congr 1
   apply List.filter_congr
   intro r _
-  simp only [Function.comp_apply]
-  show decide ((if momentWindowUnit S τ Λ X r then (1:Rat) else 0) ≠ 0) = _
+  simp only [Function.comp_apply,momentDerivedRow]
   split <;> simp_all
 
 theorem momentGroupsTouched_mono (lanes : List Nat) {D D' : List MomentKeyedRow} (h : ∀ r ∈ D, r ∈ D') :
@@ -612,8 +722,10 @@ theorem momentGroupsTouched_mono (lanes : List Nat) {D D' : List MomentKeyedRow}
 /-- With an exclusive grouping in the series, the window rows of close tables
     are close under the lowered bounds. -/
 theorem momentWindows_close (S : List Nat) (τ : Nat) (Λ : List Nat) {X Y : MomentTermRows}
-    {bs : List MomentBound} (hxy : MomentRowsClose X Y bs) (he : momentExclusive bs S = true) :
-    MomentRowsClose (momentWindows S τ Λ X) (momentWindows S τ Λ Y) (momentLowered bs S (momentLagCount Λ)) := by
+    {bs : List MomentBound} (hxy : MomentRowsClose X Y bs) (he : momentExclusive bs S = true)
+    (R : Option Nat) (hR : ∀ R0 ∈ R, ∀ r ∈ X ++ Y, momentRowTime τ r < R0) :
+    MomentRowsClose (momentWindows S τ Λ X) (momentWindows S τ Λ Y)
+      (momentLowered bs S (momentLagCount Λ) (R.map (· - momentMaxLag Λ))) := by
   classical
   obtain ⟨c,a,b,hx,hy,hd,hex⟩ := hxy
   have hsep : ∀ r ∈ a++b, ∀ s ∈ c, momentGroupKey S r.1 ≠ momentGroupKey S s.1 :=
@@ -633,7 +745,7 @@ theorem momentWindows_close (S : List Nat) (τ : Nat) (Λ : List Nat) {X Y : Mom
       rw [hsame a (fun s h => List.mem_append_left _ h) r hr,hsame b (fun s h => List.mem_append_right _ h) r hr]
     refine ⟨momentDerivedRow_congr S τ Λ r hp,?_⟩
     have := congrArg (fun z => z.2 0) (momentDerivedRow_congr S τ Λ r hp)
-    simp only [momentDerivedRow,ite_true] at this
+    simp only [momentDerivedRow,↓reduceIte] at this
     simp only [ua,ub]
     cases h1 : momentWindowUnit S τ Λ (c ++ a) r <;> cases h2 : momentWindowUnit S τ Λ (c ++ b) r <;>
       simp_all
@@ -686,7 +798,7 @@ theorem momentWindows_close (S : List Nat) (τ : Nat) (Λ : List Nat) {X Y : Mom
     have hle (u : MomentTermRows) (P : List Nat × (Nat → Rat) → Bool) (κ : List Nat) :
         (u.filter fun r => decide (momentGroupKey q.lanes r.1 = κ)).countP P ≤
           (u.filter fun r => decide (momentGroupKey q.lanes r.1 = κ)).length := List.countP_le_length
-    have hl0 : (if q.lanes ⊆ S then {q with perGroup := q.perGroup.map (· - momentLagCount Λ)} else q).lanes =
+    have hl0 : (if q.lanes ⊆ S then {q with perGroup := q.perGroup.map (momentLowerCount (momentLagCount Λ) (if S ⊆ q.lanes then R.map (· - momentMaxLag Λ) else none))} else q).lanes =
         q.lanes := by split <;> rfl
     refine ⟨fun k hk r hr => ?_,fun k hk => ?_⟩
     · have hr' := hsubl r hr
@@ -722,32 +834,67 @@ theorem momentWindows_close (S : List Nat) (τ : Nat) (Λ : List Nat) {X Y : Mom
           momentUnits_le S τ Λ (c ++ a) Aκ hA h0
         have kb (h0 : 0 < Bκ.countP ub) : Bκ.countP ub + momentLagCount Λ ≤ Bκ.length :=
           momentUnits_le S τ Λ (c ++ b) Bκ hB h0
-        change Aκ.countP ua + Bκ.countP ub ≤ k0 - momentLagCount Λ
         change Aκ.length + Bκ.length ≤ k0 at hb
         change Aκ.countP ua ≤ Aκ.length at la
         change Bκ.countP ub ≤ Bκ.length at lb
-        rcases Nat.eq_zero_or_pos (Aκ.countP ua) with h0 | h0 <;>
-          rcases Nat.eq_zero_or_pos (Bκ.countP ub) with h0' | h0'
-        · omega
-        · have := kb h0'; omega
-        · have := ka h0; omega
-        · have := ka h0; omega
+        change Aκ.countP ua + Bκ.countP ub ≤ momentLowerCount (momentLagCount Λ)
+          (if S ⊆ q.lanes then R.map (· - momentMaxLag Λ) else none) k0
+        have hplain : Aκ.countP ua + Bκ.countP ub ≤ k0 - momentLagCount Λ := by
+          rcases Nat.eq_zero_or_pos (Aκ.countP ua) with h0 | h0 <;>
+            rcases Nat.eq_zero_or_pos (Bκ.countP ub) with h0' | h0'
+          · omega
+          · have := kb h0'; omega
+          · have := ka h0; omega
+          · have := ka h0; omega
+        split
+        · next hS =>
+          cases hRo : R with
+          | none => simpa [momentLowerCount] using hplain
+          | some R0 =>
+            simp only [Option.map_some,momentLowerCount]
+            have hX := hR R0 (by simp [hRo])
+            have hser (u : MomentTermRows) : ∀ r1 ∈ u.filter (fun r' => decide (momentGroupKey q.lanes r'.1 = momentGroupKey q.lanes r.1)),
+                ∀ s1 ∈ u.filter (fun r' => decide (momentGroupKey q.lanes r'.1 = momentGroupKey q.lanes r.1)),
+                momentGroupKey S s1.1 = momentGroupKey S r1.1 := by
+              intro r1 h1 s1 h2
+              have e1 := of_decide_eq_true (List.mem_filter.mp h1).2
+              have e2 := of_decide_eq_true (List.mem_filter.mp h2).2
+              exact momentGroupKey_sub hS (e2.trans e1.symm)
+            have ca := momentUnits_le_range S τ Λ (c ++ a) Aκ
+              ((List.filter_sublist).trans (List.sublist_append_right c a)) (hser a) R0
+              (fun r1 h1 => hX r1 (List.mem_append_left _ (hx.symm.subset h1)))
+            have cb := momentUnits_le_range S τ Λ (c ++ b) Bκ
+              ((List.filter_sublist).trans (List.sublist_append_right c b)) (hser b) R0
+              (fun r1 h1 => hX r1 (List.mem_append_right _ (hy.symm.subset h1)))
+            change Aκ.countP ua ≤ R0 - momentMaxLag Λ at ca
+            change Bκ.countP ub ≤ R0 - momentMaxLag Λ at cb
+            rcases Nat.eq_zero_or_pos (Aκ.countP ua) with h0 | h0 <;>
+              rcases Nat.eq_zero_or_pos (Bκ.countP ub) with h0' | h0'
+            · omega
+            · have := kb h0'
+              exact le_trans (le_min (by omega) (by omega)) (le_max_left _ _)
+            · have := ka h0
+              exact le_trans (le_min (by omega) (by omega)) (le_max_left _ _)
+            · have := ka h0
+              have := kb h0'
+              exact le_trans (le_min (by omega) (by omega)) (le_max_right _ _)
+        · simpa [momentLowerCount] using hplain
       · have hb := hh.1 k hk r hr'
         unfold momentGroupCount at hb
         rw [hfull] at hb
         have la := hle a ua (momentGroupKey q.lanes r.1)
         have lb := hle b ub (momentGroupKey q.lanes r.1)
         omega
-    · have hg : (if q.lanes ⊆ S then {q with perGroup := q.perGroup.map (· - momentLagCount Λ)} else q).groups =
+    · have hg : (if q.lanes ⊆ S then {q with perGroup := q.perGroup.map (momentLowerCount (momentLagCount Λ) (if S ⊆ q.lanes then R.map (· - momentMaxLag Λ) else none))} else q).groups =
           q.groups := by split <;> rfl
-      have hl : (if q.lanes ⊆ S then {q with perGroup := q.perGroup.map (· - momentLagCount Λ)} else q).lanes =
+      have hl : (if q.lanes ⊆ S then {q with perGroup := q.perGroup.map (momentLowerCount (momentLagCount Λ) (if S ⊆ q.lanes then R.map (· - momentMaxLag Λ) else none))} else q).lanes =
           q.lanes := by split <;> rfl
       rw [hg] at hk
       rw [hl]
       exact (momentGroupsTouched_mono q.lanes hsubl).trans (hh.2 k hk)
   · intro q' hq' hqe r hr s hs
     obtain ⟨q,hq,rfl⟩ := List.mem_map.mp hq'
-    have hl : (if q.lanes ⊆ S then {q with perGroup := q.perGroup.map (· - momentLagCount Λ)} else q).lanes =
+    have hl : (if q.lanes ⊆ S then {q with perGroup := q.perGroup.map (momentLowerCount (momentLagCount Λ) (if S ⊆ q.lanes then R.map (· - momentMaxLag Λ) else none))} else q).lanes =
         q.lanes := by split <;> rfl
     have he' : q.exclusive = true := by
       revert hqe; split <;> exact id
@@ -796,5 +943,217 @@ theorem momentWStat_filter (rows : List MomentWRow) :
   apply Finset.sum_congr rfl
   intro h _
   rw [z (fun r => r.w*r.a) (fun r h => by simp [h]),z (fun r => r.w*r.b) (fun r h => by simp [h])]
+
+/-! ## Without an exclusive grouping in the series
+
+A changed row moves at most the derived rows that read its series at its time
+or one lag later: per offset in `0 :: Λ`, the one row there when it is alone
+(a row with a neighbour at its time anchors no window and derives zeros). So
+`n` changed rows move at most `n·(1 + 2·k)` derived rows, `k` the number of
+read offsets. -/
+
+/-- The offsets a window row reads: its own and each lag. -/
+def momentReadCount (Λ : List Nat) : Nat := (0 :: Λ).dedup.length
+
+/-- A derived row is fixed by the rows of its series at the times it reads. -/
+theorem momentDerivedRow_local (S : List Nat) (τ : Nat) (Λ : List Nat) {X X' : MomentTermRows}
+    (r : List Nat × (Nat → Rat))
+    (hat : ∀ h, (h = 0 ∨ h ∈ Λ) → h ≤ momentRowTime τ r →
+      momentAtTime S τ X r (momentRowTime τ r - h) = momentAtTime S τ X' r (momentRowTime τ r - h)) :
+    momentDerivedRow S τ Λ X r = momentDerivedRow S τ Λ X' r := by
+  have hlag (h : Nat) (hh : h = 0 ∨ h ∈ Λ) : momentLagRow? S τ X r h = momentLagRow? S τ X' r h := by
+    unfold momentLagRow?
+    split
+    · rfl
+    · split
+      · next hle => unfold momentOnlyRow?; rw [hat h hh hle]
+      · rfl
+  have hunit : momentWindowUnit S τ Λ X r = momentWindowUnit S τ Λ X' r := by
+    unfold momentWindowUnit
+    have h0 := hat 0 (Or.inl rfl) (Nat.zero_le _)
+    simp only [Nat.sub_zero] at h0
+    rw [h0]
+    congr 1
+    rw [Bool.eq_iff_iff,List.all_eq_true,List.all_eq_true]
+    exact ⟨fun H h hm => by rw [← hlag h (Or.inr hm)]; exact H h hm,
+      fun H h hm => by rw [hlag h (Or.inr hm)]; exact H h hm⟩
+  unfold momentDerivedRow
+  rw [hunit]
+  congr 1
+  funext k
+  split
+  · split
+    · rfl
+    · dsimp only
+      split
+      · next hh => rw [hlag _ hh]
+      · rfl
+  · rfl
+
+/-- `Σ_i` over a list of counts at most 1 is at most its length. -/
+theorem momentSum_le_length {β : Type} (I : List β) (f : β → Nat) (hf : ∀ i ∈ I, f i ≤ 1) :
+    (I.map f).sum ≤ I.length := by
+  induction I with
+  | nil => simp
+  | cons i is ih =>
+    simp only [List.map_cons,List.sum_cons,List.length_cons]
+    have := hf i (by simp)
+    have := ih (fun j hj => hf j (by simp [hj]))
+    omega
+
+theorem momentCountP_cover {α β : Type} (p : α → Bool) (q : β → α → Bool) (I : List β) (l : List α)
+    (h : ∀ x ∈ l, p x = true → ∃ i ∈ I, q i x = true) :
+    l.countP p ≤ (I.map fun i => l.countP (q i)).sum := by
+  induction l with
+  | nil => simp
+  | cons x xs ih =>
+    have ih' := ih (fun y hy => h y (by simp [hy]))
+    simp only [List.countP_cons]
+    have hsplit : (I.map fun i => xs.countP (q i) + (if q i x = true then 1 else 0)).sum =
+        (I.map fun i => xs.countP (q i)).sum + (I.map fun i => if q i x = true then 1 else 0).sum := by
+      rw [← List.sum_map_add]
+    rw [hsplit]
+    have hx : (if p x = true then 1 else 0) ≤ (I.map fun i => if q i x = true then 1 else 0).sum := by
+      split
+      · next hp =>
+        obtain ⟨i,hi,hq⟩ := h x (by simp) hp
+        have := List.single_le_sum (l := I.map fun i => if q i x = true then 1 else 0)
+          (fun _ _ => Nat.zero_le _) _ (List.mem_map.mpr ⟨i,hi,rfl⟩)
+        simp only [hq,↓reduceIte] at this
+        exact this
+      · exact Nat.zero_le _
+    omega
+
+/-- Without an exclusive grouping in the series, derived tables of close
+    tables are close under the total `(1 + 2·k)·T`. -/
+theorem momentDerived_close_spread (S : List Nat) (τ : Nat) (Λ : List Nat) {X Y : MomentTermRows}
+    {bs : List MomentBound} (hxy : MomentRowsClose X Y bs) {T : Nat} (hT : momentTotal? bs = some T) :
+    MomentRowsClose (momentDerived S τ Λ X) (momentDerived S τ Λ Y)
+      [{lanes := [], perGroup := some ((1 + 2*momentReadCount Λ)*T)}] := by
+  obtain ⟨c,a,b,hx,hy,hd,_⟩ := hxy
+  have hAT : a.length + b.length ≤ T := by exact_mod_cast MomentRowsClose.total_le hd hT
+  let A := a ++ b
+  let H := (0 :: Λ).dedup
+  let key (r : List Nat × (Nat → Rat)) := momentGroupKey S r.1
+  let tm (r : List Nat × (Nat → Rat)) := momentRowTime τ r
+  let P (u : List Nat × (Nat → Rat)) (h : Nat) (r : List Nat × (Nat → Rat)) : Bool :=
+    key u == key r && tm r == tm u + h
+  let near (r : List Nat × (Nat → Rat)) : Bool := A.any fun u => H.any fun h => P u h r
+  let same (r s : List Nat × (Nat → Rat)) : Bool := key s == key r && tm s == tm r
+  let uniq (r : List Nat × (Nat → Rat)) : Bool := c.countP (same r) == 1
+  let chg (r : List Nat × (Nat → Rat)) : Bool := near r && uniq r
+  let fa := momentDerivedRow S τ Λ (c ++ a)
+  let fb := momentDerivedRow S τ Λ (c ++ b)
+  -- rows of the changed part at a time in a series
+  have hatc (u : MomentTermRows) (hu : ∀ s ∈ u, s ∈ A) (r : List Nat × (Nat → Rat)) (h : Nat)
+      (hn : near r = false) (hh : h = 0 ∨ h ∈ Λ) (hle : h ≤ tm r) :
+      momentAtTime S τ (c ++ u) r (tm r - h) = momentAtTime S τ c r (tm r - h) := by
+    unfold momentAtTime
+    rw [List.filter_append,List.append_right_eq_self,List.filter_eq_nil_iff]
+    intro s hs hp
+    simp only [Bool.and_eq_true,beq_iff_eq] at hp
+    have hH : h ∈ H := List.mem_dedup.mpr (by rcases hh with rfl | hh <;> simp_all)
+    have : near r = true := List.any_eq_true.mpr ⟨s,hu s hs,List.any_eq_true.mpr ⟨h,hH,by
+      simp only [P,key,tm,Bool.and_eq_true,beq_iff_eq]
+      exact ⟨hp.1,by have := hp.2; simp only [tm] at this hle ⊢; omega⟩⟩⟩
+    rw [hn] at this
+    cases this
+  -- a row with a neighbour at its time derives zeros
+  have hdup (u : MomentTermRows) (r : List Nat × (Nat → Rat)) (hu : uniq r = false) (hr : r ∈ c) :
+      momentDerivedRow S τ Λ (c ++ u) r = (r.1,fun _ => 0) := by
+    have hpos : 0 < c.countP (same r) := List.countP_pos_iff.mpr ⟨r,hr,by simp [same]⟩
+    have h2 : 2 ≤ c.countP (same r) := by
+      simp only [uniq,beq_eq_false_iff_ne] at hu
+      omega
+    have hlen : 2 ≤ (momentAtTime S τ (c ++ u) r (momentRowTime τ r)).length := by
+      unfold momentAtTime
+      rw [← List.countP_eq_length_filter,List.countP_append]
+      have : c.countP (same r) = c.countP (fun s => momentGroupKey S s.1 == momentGroupKey S r.1 &&
+          momentRowTime τ s == momentRowTime τ r) := rfl
+      omega
+    have hnu : momentWindowUnit S τ Λ (c ++ u) r = false := by
+      unfold momentWindowUnit
+      simp only [Bool.and_eq_false_iff]
+      left
+      simp only [beq_eq_false_iff_ne]
+      omega
+    unfold momentDerivedRow
+    simp [hnu]
+  have hfix (r : List Nat × (Nat → Rat)) (hr : r ∈ c) (hc : chg r = false) : fa r = fb r := by
+    simp only [chg,Bool.and_eq_false_iff] at hc
+    rcases hc with hn | hu
+    · exact momentDerivedRow_local S τ Λ r fun h hh hle => by
+        rw [hatc a (fun s h => List.mem_append_left _ h) r h hn hh hle,
+          hatc b (fun s h => List.mem_append_right _ h) r h hn hh hle]
+    · simp only [fa,fb]
+      rw [hdup a r hu hr,hdup b r hu hr]
+  -- at most one changed unchanged-row per changed row and offset
+  have hone (u : List Nat × (Nat → Rat)) (h : Nat) : c.countP (fun r => P u h r && uniq r) ≤ 1 := by
+    by_contra hc
+    have hpos : 0 < c.countP (fun r => P u h r && uniq r) := by omega
+    obtain ⟨r1,hr1,hq1⟩ := List.countP_pos_iff.mp hpos
+    simp only [Bool.and_eq_true] at hq1
+    have hmono : c.countP (fun r => P u h r && uniq r) ≤ c.countP (same r1) := by
+      apply List.countP_mono_left
+      intro r _ hq
+      simp only [P,same,key,tm,Bool.and_eq_true,beq_iff_eq] at hq hq1 ⊢
+      exact ⟨hq.1.1.symm.trans hq1.1.1,hq.1.2.trans hq1.1.2.symm⟩
+    have := hq1.2
+    simp only [uniq,beq_iff_eq] at this
+    omega
+  let I := A.flatMap fun u => H.map fun h => (u,h)
+  have hI : I.length = A.length * H.length := by
+    simp only [I,List.length_flatMap,List.length_map,List.map_const',List.sum_replicate,smul_eq_mul]
+  have hchg : c.countP chg ≤ A.length * H.length := by
+    have hcov := momentCountP_cover chg (fun (i : (List Nat × (Nat → Rat)) × Nat) r => P i.1 i.2 r && uniq r) I c
+      (fun r _ hr => by
+        simp only [chg,near,Bool.and_eq_true,List.any_eq_true] at hr
+        obtain ⟨⟨u,hu,h,hh,hp⟩,hq⟩ := hr
+        exact ⟨(u,h),List.mem_flatMap.mpr ⟨u,hu,List.mem_map.mpr ⟨h,hh,rfl⟩⟩,by simp [hp,hq]⟩)
+    have := momentSum_le_length I _ (fun i _ => hone i.1 i.2)
+    omega
+  have hpc : c.Perm (c.filter (fun r => !chg r) ++ c.filter chg) :=
+    (List.filter_append_perm chg c).symm.trans List.perm_append_comm
+  have hside (u : MomentTermRows) (f : List Nat × (Nat → Rat) → List Nat × (Nat → Rat))
+      (hf : momentDerived S τ Λ (c ++ u) = (c ++ u).map f) (Z : MomentTermRows) (hZ : Z.Perm (c ++ u)) :
+      (momentDerived S τ Λ Z).Perm ((c.filter fun r => !chg r).map f ++ (u.map f ++ (c.filter chg).map f)) := by
+    refine (momentDerived_perm S τ Λ hZ).trans ?_
+    rw [hf,List.map_append]
+    have h1 := hpc.map f
+    rw [List.map_append] at h1
+    refine (h1.append_right _).trans ?_
+    rw [List.append_assoc]
+    exact List.Perm.append_left _ List.perm_append_comm
+  have hnc : (c.filter fun r => !chg r).map fa = (c.filter fun r => !chg r).map fb :=
+    List.map_congr_left fun r hr => by
+      obtain ⟨hrc,hrn⟩ := List.mem_filter.mp hr
+      exact hfix r hrc (by simpa using hrn)
+  refine ⟨(c.filter fun r => !chg r).map fa,a.map fa ++ (c.filter chg).map fa,
+    b.map fb ++ (c.filter chg).map fb,hside a fa rfl X hx,?_,?_,?_⟩
+  · rw [hnc]; exact hside b fb rfl Y hy
+  · intro q hq
+    rw [List.mem_singleton] at hq
+    subst hq
+    refine ⟨fun k hk r _ => ?_,fun k hk => by simp at hk⟩
+    simp only [Option.mem_def,Option.some.injEq] at hk
+    subst hk
+    have hcnt := List.countP_le_length (p := fun s => decide (momentGroupKey [] s.1 = momentGroupKey [] r.1))
+      (l := MomentTermRows.keyed ((a.map fa ++ (c.filter chg).map fa) ++ (b.map fb ++ (c.filter chg).map fb)))
+    change momentGroupCount [] _ r ≤ _
+    unfold momentGroupCount
+    refine hcnt.trans ?_
+    simp only [MomentTermRows.keyed,List.length_map,List.length_append,← List.countP_eq_length_filter]
+    have hA : A.length = a.length + b.length := List.length_append
+    have hHc : H.length = momentReadCount Λ := rfl
+    rw [hA,hHc] at hchg
+    have hm : (a.length + b.length) * (1 + 2*momentReadCount Λ) ≤ (1 + 2*momentReadCount Λ)*T := by
+      rw [Nat.mul_comm]; exact Nat.mul_le_mul_left _ hAT
+    have he : (a.length + b.length) * (1 + 2*momentReadCount Λ) =
+        (a.length + b.length) + 2*((a.length + b.length)*momentReadCount Λ) := by ring
+    omega
+  · intro q hq hqe
+    rw [List.mem_singleton] at hq
+    subst hq
+    simp at hqe
 
 end OpenDP

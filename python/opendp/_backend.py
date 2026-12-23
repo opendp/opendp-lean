@@ -1211,8 +1211,9 @@ def _encode_distance(space, value):
 
 def _moment_invariant_words(invariants):
     """Public facts about a grouping: dicts with `by`, an optional `key_range`
-    (one exclusive upper bound per index lane), and optional `lengths`
-    (a mapping from group key to its exact row count)."""
+    (one exclusive upper bound per index lane), optional `lengths` (a mapping
+    from group key to its exact row count), and an optional `max_length`
+    (no group has more rows)."""
     invariants = list(invariants)
     words = [len(invariants)]
     for invariant in invariants:
@@ -1223,11 +1224,13 @@ def _moment_invariant_words(invariants):
         lengths = invariant.get("lengths")
         if lengths is None:
             words.append(0)
-            continue
-        words += [1, len(lengths)]
-        for key, count in lengths.items():
-            key = key if isinstance(key, tuple) else (key,)
-            words += [*(_word(k, signed=True) for k in key), count]
+        else:
+            words += [1, len(lengths)]
+            for key, count in lengths.items():
+                key = key if isinstance(key, tuple) else (key,)
+                words += [*(_word(k, signed=True) for k in key), count]
+        max_length = invariant.get("max_length")
+        words += [0] if max_length is None else [1, max_length]
     return words
 
 

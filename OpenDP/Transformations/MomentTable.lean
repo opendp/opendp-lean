@@ -281,11 +281,13 @@ instance : Metric MomentBoundsDistance := ⟨List MomentBound⟩
 /-- Public facts about one grouping: a key range on index lanes (lane `i` of
     every group key is below `keyRange[i]`), and the table of group lengths
     (every row's group is listed, and each listed group has exactly that many
-    rows). A fixed row count is the length table `[([], n)]` on `[]`. -/
+    rows), and a maximum group length (no group has more rows). A fixed row
+    count is the length table `[([], n)]` on `[]`. -/
 structure MomentInvariant where
   lanes : List Nat
   keyRange : Option (List Nat) := none
   lengths : Option (List (List Nat × Nat)) := none
+  maxLength : Option Nat := none
   deriving DecidableEq
 
 def momentKeyBelow (key bounds : List Nat) : Prop :=
@@ -306,8 +308,10 @@ def MomentBatch.keyedRows (b : MomentBatch) : List MomentKeyedRow :=
 
 def MomentInvariant.Holds (v : MomentInvariant) (b : MomentBatch) : Prop :=
   (∀ bs ∈ v.keyRange, ∀ i ∈ List.range b.n, momentKeyBelow (momentGroupKey v.lanes (b.keyedAt i).1) bs) ∧
-  ∀ t ∈ v.lengths, (∀ i ∈ List.range b.n, momentGroupKey v.lanes (b.keyedAt i).1 ∈ t.map Prod.fst) ∧
-    ∀ e ∈ t, (List.range b.n).countP (fun i => momentGroupKey v.lanes (b.keyedAt i).1 == e.1) = e.2
+  (∀ t ∈ v.lengths, (∀ i ∈ List.range b.n, momentGroupKey v.lanes (b.keyedAt i).1 ∈ t.map Prod.fst) ∧
+    ∀ e ∈ t, (List.range b.n).countP (fun i => momentGroupKey v.lanes (b.keyedAt i).1 == e.1) = e.2) ∧
+  ∀ L ∈ v.maxLength, ∀ i ∈ List.range b.n,
+    (List.range b.n).countP (fun j => momentGroupKey v.lanes (b.keyedAt j).1 == momentGroupKey v.lanes (b.keyedAt i).1) ≤ L
 
 instance (v : MomentInvariant) (b : MomentBatch) : Decidable (v.Holds b) := by
   unfold MomentInvariant.Holds; infer_instance
@@ -388,7 +392,7 @@ theorem MomentTableDomain.rowCount_eq (d : MomentTableDomain) {b : MomentBatch}
   split at hc
   · next hl ht =>
     cases hc
-    have := ((hv v hv').2 _ ht).2 ([],_) (List.mem_singleton.mpr rfl)
+    have := ((hv v hv').2.1 _ ht).2 ([],_) (List.mem_singleton.mpr rfl)
     simpa [hl, momentGroupKey_nil] using this
   · cases hc
 
