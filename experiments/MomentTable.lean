@@ -186,7 +186,8 @@ def boundSets : List (String × List MomentBound) :=
 /-- Words for `odp_lean_value_moment_bounds`. -/
 def boundWords (bs : List MomentBound) : List Nat :=
   bs.length :: bs.flatMap fun q =>
-    q.lanes.length :: q.lanes ++ (q.groups.elim [0] ([1,·])) ++ (q.perGroup.elim [0] ([1,·]))
+    q.lanes.length :: q.lanes ++ (q.groups.elim [0] ([1,·])) ++ (q.perGroup.elim [0] ([1,·])) ++
+      [if q.exclusive then 1 else 0]
 
 /-- A table space with two key columns (an id and a period). -/
 def boundSpace : Option PackedSpace := do
@@ -203,6 +204,21 @@ def valid (bs : List MomentBound) : Bool :=
   ((readWords (boundWords bs)).map (Value.validDistance .momentBounds)).getD false
 
 def neg (k : Nat) : Nat := 2^64 - k
+
+/-- Closeness with exclusive groupings, decided on the least split: start
+    from the smallest difference and move every unchanged row that shares an
+    exclusive group with a changed row to both sides, until none is left. -/
+def closeExclusive (bs : List MomentBound) (x y : MomentBatch) : Bool :=
+  let c0 := msDiff x.keyedRows (msDiff x.keyedRows y.keyedRows)
+  let shares (D : List MomentKeyedRow) (s : MomentKeyedRow) : Bool :=
+    bs.any fun q => q.exclusive && D.any fun r => momentGroupKey q.lanes r.1 == momentGroupKey q.lanes s.1
+  let (_,D) := (List.range (c0.length+1)).foldl (fun (c,D) _ =>
+    let moved := c.filter (shares D)
+    (c.filter (!shares D ·), D ++ moved ++ moved)) (c0, symDiff x y)
+  holds bs D
+
+def idBound (k : Nat) (exclusive : Bool) : List MomentBound :=
+  [{lanes := [0], groups := some 1, perGroup := some k, exclusive}]
 
 end MomentTableExperiment
 
@@ -265,6 +281,18 @@ open MomentTableExperiment in
     ("read round trip", readBounds (byId ++ rowBound 4) == some (byId ++ rowBound 4)),
     ("read rejects trailing words", (readWords (boundWords byId ++ [0])).isNone),
     ("read rejects bad option tag", (readWords [1,0,2]).isNone),
+    ("read round trip with exclusive", readBounds (idBound 3 true ++ byId) == some (idBound 3 true ++ byId)),
+    ("read rejects a bad exclusive flag", (readWords [1, 1,0, 1,1, 1,3, 2]).isNone),
+    ("exclusive {id} makes {id,period} exclusive", momentExclusive (idBound 3 true) [0,1]),
+    ("exclusive {id} does not make ∅ exclusive", !momentExclusive (idBound 3 true) []),
+    ("exclusive {id} does not make {period} exclusive", !momentExclusive (idBound 3 true) [1]),
+    ("no flag, not exclusive", !momentExclusive (idBound 3 false) [0]),
+    ("covers: exclusive covers the same bound without the flag",
+      decide (momentBoundsCover (idBound 3 true) (idBound 3 false))),
+    ("covers: no flag does not cover exclusive",
+      !decide (momentBoundsCover (idBound 3 false) (idBound 3 true))),
+    ("covers: exclusive {id} covers exclusive {id,period: L∞ 3}",
+      decide (momentBoundsCover (idBound 3 true) [{lanes := [0,1], perGroup := some 3, exclusive := true}])),
     ("read rejects a column that is not a key column",
       (readBounds [{lanes := [2], groups := some 1, perGroup := some 3}]).isNone),
     ("valid: derivable total", valid byId),
@@ -280,6 +308,23 @@ open MomentTableExperiment in
   for (name,ok) in checks do
     IO.println s!"- {name}: {ok}"
     unless ok do failures := failures + 1
+  IO.println ""
+  IO.println "## Exclusive groupings"
+  let grown := base ++ [(2,2,0.55)]
+  let exChecks : List (String × Option Bool) := [
+    ("drop id -7 is within exclusive {id: L0 1, L∞ 3}", do
+      return closeExclusive (idBound 3 true) (← keyedBatch base) (← keyedBatch (base.filter (·.1 != -7)))),
+    ("one more row for id 2 is within {id: L0 1, L∞ 3} without the flag", do
+      return closeExclusive (idBound 3 false) (← keyedBatch base) (← keyedBatch grown)),
+    ("with the flag it is not: id 2's two kept rows are charged too", do
+      return !closeExclusive (idBound 3 true) (← keyedBatch base) (← keyedBatch grown)),
+    ("with the flag it is within L∞ 5 (2 removed + 3 added)", do
+      return closeExclusive (idBound 5 true) (← keyedBatch base) (← keyedBatch grown)),
+    ("with the flag it is not within L∞ 4", do
+      return !closeExclusive (idBound 4 true) (← keyedBatch base) (← keyedBatch grown))]
+  for (name,ok) in exChecks do
+    IO.println s!"- {name}: {ok == some true}"
+    unless ok == some true do failures := failures + 1
   IO.println ""
   IO.println "## Invariants"
   let rows := momentDatasetDomain (⟨#[scalar 1]⟩ : MomentFieldDomain) 6 false
@@ -315,6 +360,8 @@ open MomentTableExperiment in
 
 #print axioms OpenDP.MomentTableDomain.toRows
 #print axioms OpenDP.MomentBoundsClose.symmetric
+#print axioms OpenDP.MomentBoundsClose.weaken
+#print axioms OpenDP.momentExclusive_holds
 #print axioms OpenDP.momentPerGroup_le
 #print axioms OpenDP.momentGroups_le
 #print axioms OpenDP.MomentTableDomain.ofRows_member_iff

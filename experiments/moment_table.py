@@ -69,6 +69,8 @@ for label, bounds, schema, formula, row in workloads:
         lane = 0 if schema is not None else None
         if lane is not None:
             expect(f"{name}: L0·L∞ total", new.map([{"by": (0,), "num_groups": 2, "per_group": 3}]) == old.map(6))
+            expect(f"{name}: exclusive flag is carried",
+                   new.map([{"by": (0,), "num_groups": 2, "per_group": 3, "exclusive": True}]) == old.map(6))
             expect(f"{name}: tighter of two", new.map([{"by": (0,), "num_groups": 2, "per_group": 3},
                                                        {"by": (), "per_group": 4}]) == old.map(4))
         expect(f"{name}: underivable rejected", raises(lambda: new.map([{"by": (), "num_groups": 1}])))

@@ -27,7 +27,13 @@ boundaries. A person, if there is one, is an ordinary key column.
   their rows satisfies every bound. Nothing checks bounds against the data.
 
 A person's total rows is L∞ on the empty grouping. Adding or removing one
-row is `per_group 1` on the empty grouping; replacing one is `per_group 2`. -/
+row is `per_group 1` on the empty grouping; replacing one is `per_group 2`.
+
+A grouping may be declared **exclusive**: each of its groups holds the rows of
+one individual only (a person id, unlike a site). Then no changed row shares
+a group with an unchanged row, so an individual's rows arrive in groups that
+were empty. Normalized statistics grouped this way move by the new rows'
+own products only, without the cross and dilution terms of a shared group. -/
 
 abbrev MomentKeyedRow := List Nat × Array FloatArray
 
@@ -41,6 +47,9 @@ structure MomentBound where
   lanes : List Nat
   groups : Option Nat := none
   perGroup : Option Nat := none
+  /-- Each group holds one individual's rows: changed rows share no group
+      with unchanged rows. -/
+  exclusive : Bool := false
   deriving DecidableEq
 
 /-- Rows of `D` in the group of `r`. -/
@@ -58,9 +67,19 @@ def MomentBound.Holds (q : MomentBound) (D : List MomentKeyedRow) : Prop :=
 def momentBoundsHold (bs : List MomentBound) (D : List MomentKeyedRow) : Prop :=
   ∀ q ∈ bs, q.Holds D
 
-/-- Close when some multiset symmetric difference `a ++ b` satisfies every bound. -/
+/-- No changed row of `D` shares a group of an exclusive grouping with an
+    unchanged row of `c`. -/
+def momentBoundsExclusive (bs : List MomentBound) (c D : List MomentKeyedRow) : Prop :=
+  ∀ q ∈ bs, q.exclusive = true →
+    ∀ r ∈ D, ∀ s ∈ c, momentGroupKey q.lanes r.1 ≠ momentGroupKey q.lanes s.1
+
+/-- Close when some split into unchanged rows `c` and changed rows `a ++ b`
+    satisfies every bound and keeps exclusive groups apart. The split need not
+    be the smallest: an individual who keeps some rows is compared by removing
+    and re-adding all of them, and is charged for all of them. -/
 def MomentBoundsClose (x y : List MomentKeyedRow) (bs : List MomentBound) : Prop :=
-  ∃ c a b : List MomentKeyedRow, x.Perm (c ++ a) ∧ y.Perm (c ++ b) ∧ momentBoundsHold bs (a ++ b)
+  ∃ c a b : List MomentKeyedRow, x.Perm (c ++ a) ∧ y.Perm (c ++ b) ∧ momentBoundsHold bs (a ++ b) ∧
+    momentBoundsExclusive bs c (a ++ b)
 
 /-! ## Derived bounds
 
@@ -83,6 +102,10 @@ def momentPerGroup? (bs : List MomentBound) (lanes : List Nat) : Option Nat :=
 def momentGroups? (bs : List MomentBound) (lanes : List Nat) : Option Nat :=
   ((bs.filterMap fun (q : MomentBound) => if lanes ⊆ q.lanes then q.groups else none) ++
     (momentTotal? bs).toList ++ (if lanes = [] then [1] else [])).min?
+
+/-- Whether groups of `lanes` are exclusive: some exclusive grouping is coarser. -/
+def momentExclusive (bs : List MomentBound) (lanes : List Nat) : Bool :=
+  bs.any fun q => q.exclusive && decide (q.lanes ⊆ lanes)
 
 theorem momentGroupKey_nil (keys : List Nat) : momentGroupKey [] keys = [] := rfl
 
@@ -198,12 +221,21 @@ theorem momentGroups_le {bs : List MomentBound} {D : List MomentKeyedRow} (h : m
     obtain ⟨_,_,rfl⟩ := List.mem_map.mp (List.mem_toFinset.mp hc)
     rfl
 
+theorem momentExclusive_holds {bs : List MomentBound} {c D : List MomentKeyedRow}
+    (h : momentBoundsExclusive bs c D) {lanes : List Nat} (he : momentExclusive bs lanes = true) :
+    ∀ r ∈ D, ∀ s ∈ c, momentGroupKey lanes r.1 ≠ momentGroupKey lanes s.1 := by
+  obtain ⟨q,hq,hqe⟩ := List.any_eq_true.mp he
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hqe
+  intro r hr s hs heq
+  exact h q hq hqe.1 r hr s hs (momentGroupKey_sub hqe.2 heq)
+
 /-! ## Coverage -/
 
 /-- `a` covers `b` when every bound in `b` is implied by bounds derived from `a`. -/
 def momentBoundsCover (a b : List MomentBound) : Prop :=
   ∀ q ∈ b, (∀ k ∈ q.perGroup, ∃ k' ∈ momentPerGroup? a q.lanes, k' ≤ k) ∧
-    (∀ k ∈ q.groups, ∃ k' ∈ momentGroups? a q.lanes, k' ≤ k)
+    (∀ k ∈ q.groups, ∃ k' ∈ momentGroups? a q.lanes, k' ≤ k) ∧
+    (q.exclusive = true → momentExclusive a q.lanes = true)
 
 instance (a b : List MomentBound) : Decidable (momentBoundsCover a b) := by
   unfold momentBoundsCover; infer_instance
@@ -214,18 +246,22 @@ theorem momentBoundsCover_holds {a b : List MomentBound} (hc : momentBoundsCover
   refine ⟨fun k hk r hr => ?_, fun k hk => ?_⟩
   · obtain ⟨k',hk',hle⟩ := (hc q hq).1 k hk
     exact (momentPerGroup_le h hk' r hr).trans hle
-  · obtain ⟨k',hk',hle⟩ := (hc q hq).2 k hk
+  · obtain ⟨k',hk',hle⟩ := (hc q hq).2.1 k hk
     exact (momentGroups_le h hk').trans hle
+
+theorem momentBoundsCover_exclusive {a b : List MomentBound} (hc : momentBoundsCover a b)
+    {c D : List MomentKeyedRow} (h : momentBoundsExclusive a c D) : momentBoundsExclusive b c D :=
+  fun q hq he => momentExclusive_holds h ((hc q hq).2.2 he)
 
 theorem MomentBoundsClose.weaken {x y : List MomentKeyedRow} {a b : List MomentBound}
     (h : MomentBoundsClose x y a) (hc : momentBoundsCover a b) : MomentBoundsClose x y b := by
-  obtain ⟨c,u,v,hx,hy,hd⟩ := h
-  exact ⟨c,u,v,hx,hy,momentBoundsCover_holds hc hd⟩
+  obtain ⟨c,u,v,hx,hy,hd,he⟩ := h
+  exact ⟨c,u,v,hx,hy,momentBoundsCover_holds hc hd,momentBoundsCover_exclusive hc he⟩
 
 /-- Under a derivable total, close tables are row-close within that total. -/
 theorem MomentBoundsClose.symmetric {x y : List MomentKeyedRow} {bs : List MomentBound}
     (h : MomentBoundsClose x y bs) {k : Nat} (hk : momentTotal? bs = some k) : SymmetricClose x y k := by
-  obtain ⟨c,u,v,hx,hy,hd⟩ := h
+  obtain ⟨c,u,v,hx,hy,hd,_⟩ := h
   exact ⟨c,u,v,hx,hy,by simpa using momentTotal_le hd hk⟩
 
 /-- Every pair of tables of at most `n` rows each is row-close within `2n`. -/

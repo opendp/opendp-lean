@@ -52,14 +52,18 @@ def MomentWordReader.invariant : MomentWordReader MomentInvariant := do
     (List.range g).mapM fun _ => return (← words k, ← word)
   return {lanes, keyRange, lengths}
 
-/-- One bound: lane count `k`, the lanes, optional `num_groups` (L0) and
-    optional `per_group` (L∞). -/
+/-- One bound: lane count `k`, the lanes, optional `num_groups` (L0),
+    optional `per_group` (L∞), and the exclusive flag (`0` or `1`). -/
 def MomentWordReader.bound : MomentWordReader MomentBound := do
   let k ← word
   let lanes ← words k
   let groups ← optional word
   let perGroup ← optional word
-  return {lanes, groups, perGroup}
+  let exclusive ← match ← word with
+    | 0 => pure false
+    | 1 => pure true
+    | _ => failure
+  return {lanes, groups, perGroup, exclusive}
 
 /-- Decode one key word exactly as `MomentBatch.decode?` decodes a key column
     of that role, so declared keys and packed keys agree. -/

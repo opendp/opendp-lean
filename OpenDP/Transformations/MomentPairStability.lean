@@ -243,7 +243,7 @@ theorem momentPairProtected_insert (g h : MomentPairGroup) (l r : List Nat)
   case singleton.privacyUnit => exact hs .privacyUnit
   case singleton.singleton => exact hs .singleton
 
-private theorem momentAbsListSum_le {α : Type} (xs : List α) (f bound : α → Rat)
+theorem momentAbsListSum_le {α : Type} (xs : List α) (f bound : α → Rat)
     (h : ∀ x ∈ xs, |f x| ≤ bound x) : |(xs.map f).sum| ≤ (xs.map bound).sum := by
   induction xs with
   | nil => simp
@@ -251,7 +251,7 @@ private theorem momentAbsListSum_le {α : Type} (xs : List α) (f bound : α →
     simpa only [List.map_cons,List.sum_cons] using (abs_add_le (f x) (xs.map f).sum).trans
       (add_le_add (h x (by simp)) (ih (fun y hy => h y (by simp [hy]))))
 
-private theorem momentGroupedGram_cross_le (bs : List (List (Fin 2 → Rat))) (A B : Rat)
+theorem momentGroupedGram_cross_le (bs : List (List (Fin 2 → Rat))) (A B : Rat)
     (hA : 0 ≤ A) (hB : 0 ≤ B)
     (hx : ∀ x ∈ bs.flatten, |x 0| ≤ A ∧ |x 1| ≤ B) :
     |momentGroupedGram bs (finProdFinEquiv (0,1))| ≤ (bs.flatten.length : Rat)*A*B := by
@@ -295,7 +295,7 @@ private theorem momentGroupedGram_cross_le (bs : List (List (Fin 2 → Rat))) (A
 
 /-- Entrywise insertion certificate. Unlike the Gram energy bound, each
     term in the numerator difference is a left–right product. -/
-private theorem momentGroupedGram_insert_cross (bucket : List (Fin 2 → Rat))
+theorem momentGroupedGram_insert_cross (bucket : List (Fin 2 → Rat))
     (rest : List (List (Fin 2 → Rat))) (x : Fin 2 → Rat) (A B : Rat)
     (hA : 0 ≤ A) (hB : 0 ≤ B) (hx : |x 0| ≤ A ∧ |x 1| ≤ B)
     (ho : ∀ y ∈ (bucket::rest).flatten, |y 0| ≤ A ∧ |y 1| ≤ B) :
@@ -363,7 +363,7 @@ private theorem momentGroupedGram_insert_cross (bucket : List (Fin 2 → Rat))
     _ ≤ (2*n+1)*A*B+n*A*B := add_le_add hq hG
     _ ≤ 3*A*B*(n+1) := by nlinarith only [mul_nonneg hA hB]
 
-private theorem momentSharedGram_append_cross (unit rows : List (Nat × (Nat × (Fin 2 → Rat))))
+theorem momentSharedGram_append_cross (unit rows : List (Nat × (Nat × (Fin 2 → Rat))))
     (A B : Rat) (hA : 0 ≤ A) (hB : 0 ≤ B)
     (hu : ∀ x ∈ unit, |x.2.2 0| ≤ A ∧ |x.2.2 1| ≤ B)
     (ho : ∀ x ∈ rows, |x.2.2 0| ≤ A ∧ |x.2.2 1| ≤ B) :

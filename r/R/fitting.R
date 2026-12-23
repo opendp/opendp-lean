@@ -16,6 +16,7 @@
 # Contribution bounds as in OpenDP Polars: a list of (grouping, L0, L-inf)
 # pairs, each a list with `by` (zero-based key lanes) and optional
 # `num_groups` (L0) and `per_group` (L-inf). Total rows is `per_group` on `by=c()`.
+# `exclusive=TRUE` declares that each group holds one individual's rows only.
 .moment_bound_words <- function(bounds) {
     words <- length(bounds)
     for (bound in bounds) {
@@ -23,6 +24,7 @@
         words <- c(words, length(lanes), lanes)
         for (key in c("num_groups", "per_group"))
             words <- c(words, if (is.null(bound[[key]])) 0 else c(1, bound[[key]]))
+        words <- c(words, if (isTRUE(bound$exclusive)) 1 else 0)
     }
     words
 }

@@ -56,5 +56,9 @@ public import OpenDP.Dynamic.Reporting
 public import OpenDP.Dynamic.Interchange
 public import OpenDP.Dynamic.MomentTable
 public import OpenDP.Transformations.MomentTerm
+public import OpenDP.Transformations.MomentTermStability
+public import OpenDP.Transformations.MomentRowBound
+public import OpenDP.Transformations.MomentOneHot
+public import OpenDP.Transformations.MomentStatCompiler
 public import OpenDP.Dynamic.Noise
 public import OpenDP.Dynamic.FitRelease

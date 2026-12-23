@@ -1,0 +1,1087 @@
+module
+
+public import OpenDP.Transformations.MomentTermStability
+public import OpenDP.Transformations.MomentWindowSample
+public import OpenDP.Transformations.MomentPairProgram
+public import OpenDP.Transformations.MomentAngular
+public import OpenDP.Transformations.MomentJoint
+public import OpenDP.Transformations.MomentQuadratic
+
+@[expose] public section
+
+/-!
+# The row bound for row moments
+
+MOMENT_MODEL_DESIGN.md, stage 3 step 3, certificate P1 for row moments.
+
+A physical request whose terms all have an outer singleton is a sum over rows
+of one function of the row, `MomentStatRequest.rowValue`. For the vector of
+such requests, changing `n` rows moves it by at most `n` times the largest
+norm of that function on a member row (`momentRowEnergy`).
+
+`momentRowCertificate?` bounds that norm from the field radii:
+
+* weighted Cauchy–Schwarz on each request: φ² ≤ (Σ|c|)·Σ|c|·m²;
+* regrouping by monomial, read as a list of typed coordinates;
+* per field class, the largest weight times the complete-product bound
+  (`momentProductBasis_energy`), so a vector field pays its L2 radius once
+  rather than once per coordinate.
+-/
+
+namespace OpenDP
+
+open scoped BigOperators
+
+set_option warningAsError true
+
+/-! ## List inequalities -/
+
+theorem momentList_sum_eq_fin {α : Type} (L : List α) (f : α → Rat) :
+    (L.map f).sum = ∑ i : Fin L.length, f L[i] := by
+  rw [← List.sum_ofFn]
+  congr 1
+  exact (List.ofFn_getElem_eq_map L f).symm
+
+theorem momentArray_sum {α : Type} (a : Array α) (f : α → Rat) :
+    ∑ i : Fin a.size, f a[i] = (a.toList.map f).sum := by
+  rw [← List.sum_ofFn]
+  congr 1
+  apply List.ext_getElem <;> simp
+
+theorem momentList_sq_le {α : Type} (L : List α) (u : α → Rat) :
+    (L.map u).sum^2 ≤ L.length * (L.map fun x => u x^2).sum := by
+  rw [momentList_sum_eq_fin,momentList_sum_eq_fin]
+  have h := Finset.sum_sq_le_sum_mul_sum_of_sq_le_mul (Finset.univ : Finset (Fin L.length))
+    (r := fun i => u L[i]) (f := fun _ => 1) (g := fun i => u L[i]^2)
+    (fun _ _ => zero_le_one) (fun _ _ => sq_nonneg _) (fun _ _ => by rw [one_mul])
+  simpa using h
+
+theorem momentList_weighted_sq_le {α : Type} (L : List α) (a m : α → Rat) :
+    (L.map fun x => a x * m x).sum^2 ≤
+      (L.map fun x => |a x|).sum * (L.map fun x => |a x| * m x^2).sum := by
+  have h1 : |(L.map fun x => a x * m x).sum| ≤ (L.map fun x => |a x| * |m x|).sum :=
+    momentAbsListSum_le L _ _ (fun x _ => le_of_eq (abs_mul _ _))
+  have h2 : (L.map fun x => |a x| * |m x|).sum^2 ≤
+      (L.map fun x => |a x|).sum * (L.map fun x => |a x| * m x^2).sum := by
+    rw [momentList_sum_eq_fin,momentList_sum_eq_fin,momentList_sum_eq_fin]
+    apply Finset.sum_sq_le_sum_mul_sum_of_sq_le_mul
+    · intro i _; exact abs_nonneg _
+    · intro i _; exact mul_nonneg (abs_nonneg _) (sq_nonneg _)
+    · intro i _
+      apply le_of_eq
+      rw [mul_pow,sq_abs,sq_abs,pow_two,← mul_assoc,abs_mul_abs_self]
+  calc _ = |(L.map fun x => a x * m x).sum|^2 := (sq_abs _).symm
+    _ ≤ (L.map fun x => |a x| * |m x|).sum^2 := pow_le_pow_left₀ (abs_nonneg _) h1 2
+    _ ≤ _ := h2
+
+/-- Collect a sum by the value of a key. -/
+theorem momentList_regroup {α β : Type} [DecidableEq β] (L : List α) (key : α → β)
+    (f : α → Rat) (g : β → Rat) (D : List β) (hD : D.Nodup) (hk : ∀ x ∈ L, key x ∈ D) :
+    (L.map fun x => f x * g (key x)).sum =
+      (D.map fun k => ((L.filter fun x => key x = k).map f).sum * g k).sum := by
+  induction L with
+  | nil => simp
+  | cons x L ih =>
+    rw [List.map_cons,List.sum_cons,ih (fun y hy => hk y (by simp [hy]))]
+    have he : (D.map fun k => (((x::L).filter fun y => key y = k).map f).sum * g k) =
+        D.map fun k => (if key x = k then f x * g k else 0) +
+          ((L.filter fun y => key y = k).map f).sum * g k := by
+      apply List.map_congr_left
+      intro k _
+      by_cases h : key x = k <;> simp [h,add_mul]
+    rw [he,List.sum_map_add]
+    congr 1
+    rw [← List.sum_toFinset _ hD,Finset.sum_ite_eq]
+    simp [hk x (by simp)]
+
+theorem momentList_sum_neg {α : Type} (L : List α) (f : α → Rat) :
+    (L.map fun x => -f x).sum = -(L.map f).sum := by
+  induction L with
+  | nil => simp
+  | cons x L ih => simp only [List.map_cons,List.sum_cons,ih]; ring
+
+theorem momentFinset_list_comm {α : Type} {k : Nat} (L : List α) (g : α → Fin k → Rat) :
+    ∑ i, (L.map fun p => g p i).sum = (L.map fun p => ∑ i, g p i).sum := by
+  induction L with
+  | nil => simp
+  | cons p L ih => simp only [List.map_cons,List.sum_cons,Finset.sum_add_distrib,ih]
+
+/-- The largest entry, at least 0. -/
+def momentListMax (xs : List Rat) : Rat := xs.foldr max 0
+
+theorem momentListMax_nonneg (xs : List Rat) : 0 ≤ momentListMax xs := by
+  induction xs with
+  | nil => simp [momentListMax]
+  | cons x xs ih => exact ih.trans (le_max_right _ _)
+
+theorem le_momentListMax {xs : List Rat} {x : Rat} (h : x ∈ xs) : x ≤ momentListMax xs := by
+  induction xs with
+  | nil => simp at h
+  | cons y ys ih =>
+    rcases List.mem_cons.mp h with rfl | h
+    · exact le_max_left _ _
+    · exact (ih h).trans (le_max_right _ _)
+
+/-! ## Reading the table's coordinates -/
+
+/-- The table's coordinates in field order. -/
+def momentCoordinates (d : MomentFieldDomain) : Array (MomentFieldIndex d) :=
+  ((List.ofFn (fun i : Fin d.fields.size =>
+    List.ofFn (fun j : Fin (d.fields[i.val]'i.isLt).width => (⟨i,j⟩ : MomentFieldIndex d)))).flatten).toArray
+
+/-- The decoded coordinates of one row. -/
+def momentDecodeRow (d : MomentFieldDomain) (r : MomentKeyedRow) : Nat → Rat :=
+  (momentPairLift (K := Unit) (fun _ _ => 0) (momentCoordinates d) ((),r.2)).value
+
+/-- One coordinate of a row. -/
+def momentCoordinateValue (d : MomentFieldDomain) (xs : Array FloatArray) (i : MomentFieldIndex d) : Rat :=
+  (decodeFloat (momentFieldCoordinate d xs i)).getD 0
+
+/-- A monomial read as typed coordinates. -/
+def momentTypedMonomial (d : MomentFieldDomain) (m : List MomentFactor) : List (MomentFieldIndex d) :=
+  m.filterMap fun f => (momentCoordinates d)[f.field]?
+
+/-- Every factor reads a coordinate at offset 0. -/
+def momentMonomialValid (d : MomentFieldDomain) (m : List MomentFactor) : Bool :=
+  m.all fun f => f.offset == 0 && decide (f.field < (momentCoordinates d).size)
+
+theorem momentRowProduct_typed (d : MomentFieldDomain) (r : MomentKeyedRow) (m : List MomentFactor)
+    (hm : momentMonomialValid d m = true) :
+    momentRowProduct (momentDecodeRow d r) m =
+      ((momentTypedMonomial d m).map (momentCoordinateValue d r.2)).prod := by
+  induction m with
+  | nil => simp [momentRowProduct,momentTypedMonomial]
+  | cons f fs ih =>
+    simp only [momentMonomialValid,List.all_cons,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] at hm
+    obtain ⟨⟨h0,hlt⟩,hrest⟩ := hm
+    have ih' := ih (by simpa [momentMonomialValid] using hrest)
+    simp only [momentRowProduct,List.map_cons,List.prod_cons,h0,ite_true] at ih' ⊢
+    rw [ih']
+    simp [momentTypedMonomial,hlt,momentDecodeRow,momentPairLift,
+      momentCoordinateValue]
+
+/-! ## Row requests -/
+
+/-- The terms the bounds cover: raw rows, unweighted mass counted over raw rows. -/
+def MomentStatTerm.supported (t : MomentStatTerm) : Bool :=
+  t.sample == .rows && t.mass == ⟨.rows,none⟩
+
+theorem MomentStatTerm.supported_iff (t : MomentStatTerm) :
+    t.supported = true ↔ t.sample = .rows ∧ t.mass = ⟨.rows,none⟩ := by
+  simp [MomentStatTerm.supported]
+
+/-- Whether coordinate `j` lies in a nonnegative field. -/
+def momentCoordinateNonneg (d : MomentFieldDomain) (j : Nat) : Bool :=
+  match (momentCoordinates d)[j]? with
+  | some c => (d.fields[c.1.val]'c.1.isLt).nonnegative
+  | none => false
+
+theorem momentDecodeRow_nonneg (d : MomentFieldDomain) (r : MomentKeyedRow) (hr : Domain.member d r.2)
+    {j : Nat} (hj : momentCoordinateNonneg d j = true) : 0 ≤ momentDecodeRow d r j := by
+  unfold momentCoordinateNonneg at hj
+  unfold momentDecodeRow momentPairLift
+  by_cases hlt : j < (momentCoordinates d).size
+  · simp only [dite_eq_left hlt]
+    rw [Array.getElem?_eq_getElem hlt] at hj
+    let c := (momentCoordinates d)[j]
+    obtain ⟨hq,_⟩ := momentRow_decode (d.fields[c.1.val]'c.1.isLt) (momentField r.2 c.1.val) (hr.2 c.1) c.2
+    change 0 ≤ (decodeFloat (momentFieldCoordinate d r.2 c)).getD 0
+    rw [show decodeFloat (momentFieldCoordinate d r.2 c) = some (momentRowRat (momentField r.2 c.1.val) c.2.val)
+      from hq]
+    exact (hr.2 c.1).2.2.2.2 hj c.2
+  · rw [Array.getElem?_eq_none (by omega)] at hj
+    simp at hj
+
+/-- The terms the compiler bounds on raw rows: unweighted mass, or keyed
+    weighted terms whose weight lies in a nonnegative field. -/
+def MomentStatTerm.rowsCoveredOn (t : MomentStatTerm) (d : MomentFieldDomain) : Bool :=
+  t.supported || match t.mass.weight with
+    | some wf => t.weightedBy wf && momentCoordinateNonneg d wf
+    | none => false
+
+/-- A window term whose term on the derived table is a raw-row term. -/
+def MomentStatTerm.windowCovered (t : MomentStatTerm) : Bool :=
+  match t.derived? with
+  | some t' => t'.supported || t'.weightedBy 0
+  | none => false
+
+/-- The terms the compiler bounds on a target domain. -/
+def MomentStatTerm.coveredOn (t : MomentStatTerm) (d : MomentFieldDomain) : Bool :=
+  t.rowsCoveredOn d || t.windowCovered
+
+theorem MomentStatTerm.derived_sample {t t' : MomentStatTerm} (h : t.derived? = some t') :
+    ∃ S τ Λ, t.sample = .windows S τ Λ := by
+  unfold MomentStatTerm.derived? at h
+  split at h
+  · simp at h
+  · next S τ Λ hs => exact ⟨S,τ,Λ,hs⟩
+
+theorem MomentStatTerm.coveredOn_cases {t : MomentStatTerm} {d : MomentFieldDomain} (h : t.coveredOn d = true) :
+    t.supported = true ∨ (∃ wf, t.mass.weight = some wf ∧ t.weightedBy wf = true ∧ momentCoordinateNonneg d wf = true) ∨
+      ∃ t' S τ Λ, t.sample = .windows S τ Λ ∧ t.derived? = some t' ∧ (t'.supported = true ∨ t'.weightedBy 0 = true) := by
+  unfold MomentStatTerm.coveredOn MomentStatTerm.rowsCoveredOn at h
+  rcases Bool.or_eq_true_iff.mp h with h | h
+  · rcases Bool.or_eq_true_iff.mp h with h | h
+    · exact Or.inl h
+    · right; left
+      split at h
+      · next wf hw => exact ⟨wf,hw,(Bool.and_eq_true_iff.mp h).1,(Bool.and_eq_true_iff.mp h).2⟩
+      · simp at h
+  · right; right
+    unfold MomentStatTerm.windowCovered at h
+    split at h
+    · next t' hd =>
+      obtain ⟨S,τ,Λ,hs⟩ := MomentStatTerm.derived_sample hd
+      exact ⟨t',S,τ,Λ,hs,hd,Bool.or_eq_true_iff.mp h⟩
+    · simp at h
+
+theorem MomentStatTerm.weightedBy_keys {t : MomentStatTerm} {wf : Nat} (h : t.weightedBy wf = true) :
+    t.outer ≠ .singleton := by
+  intro ho
+  simp [MomentStatTerm.weightedBy,ho] at h
+
+theorem MomentStatTerm.weightedBy_mass {t : MomentStatTerm} {wf : Nat} (h : t.weightedBy wf = true) :
+    t.mass.weight = some wf := by
+  simp only [MomentStatTerm.weightedBy,Bool.and_eq_true,beq_iff_eq] at h
+  rw [h.1.1.1.2]
+
+theorem MomentStatTerm.weightedBy_sample {t : MomentStatTerm} {wf : Nat} (h : t.weightedBy wf = true) :
+    t.sample = .rows := by
+  simp only [MomentStatTerm.weightedBy,Bool.and_eq_true,beq_iff_eq] at h
+  exact h.1.1.1.1
+
+/-- Every term reads raw rows with an outer singleton: the request is a sum over rows. -/
+def MomentStatRequest.rowOnly (r : MomentStatRequest) : Bool :=
+  r.all fun t => t.outer == .singleton && t.sample == .rows
+
+/-- The request's contribution of one row. -/
+def MomentStatRequest.rowValue (r : MomentStatRequest) (v : Nat → Rat) : Rat :=
+  (r.map fun t => t.coefficient * momentRowProduct v (t.left++t.right)).sum
+
+theorem MomentStatRequest.value_rows (r : MomentStatRequest) (hs : ∀ t ∈ r, t.supported = true)
+    (ho : r.rowOnly = true) (rs : MomentTermRows) :
+    r.value (MomentTermData.ofRows rs) = (rs.map fun row => r.rowValue row.2).sum := by
+  induction r with
+  | nil => simp [MomentStatRequest.value,MomentStatRequest.rowValue]
+  | cons t ts ih =>
+    simp only [MomentStatRequest.rowOnly,List.all_cons,Bool.and_eq_true,beq_iff_eq] at ho
+    have ht := (t.supported_iff).mp (hs t (by simp))
+    have ih' := ih (fun t' h => hs t' (by simp [h])) (by simpa [MomentStatRequest.rowOnly] using ho.2)
+    have hv : t.value (MomentTermData.ofRows rs) =
+        (rs.map fun row => momentRowProduct row.2 (t.left++t.right)).sum := by
+      rcases t with ⟨s,g,h,l,r',m,c⟩
+      simp only at ht ho
+      obtain ⟨rfl,rfl⟩ := ht
+      obtain ⟨⟨rfl,_⟩,_⟩ := ho
+      exact momentTermValue_rows_row h l r' rs
+    simp only [MomentStatRequest.value,MomentStatRequest.rowValue,List.map_cons,List.sum_cons] at ih' ⊢
+    rw [ih',hv,← List.sum_map_mul_left,← List.sum_map_add]
+
+theorem MomentStatRequest.supported_of_rowOnly {r : MomentStatRequest} {d : MomentFieldDomain}
+    (hs : ∀ t ∈ r, t.coveredOn d = true) (ho : r.rowOnly = true) : ∀ t ∈ r, t.supported = true := by
+  intro t ht
+  have ho' : t.outer = .singleton ∧ t.sample = .rows := by
+    simpa using (List.all_eq_true.mp ho) t ht
+  rcases MomentStatTerm.coveredOn_cases (hs t ht) with h | ⟨wf,_,hw,_⟩ | ⟨_,S,τ,Λ,hsw,_,_⟩
+  · exact h
+  · exact absurd ho'.1 (MomentStatTerm.weightedBy_keys hw)
+  · rw [ho'.2] at hsw; cases hsw
+
+/-- Σ over row-only requests of the row's squared contribution. -/
+def momentRowEnergy (physical : Array MomentStatRequest) (v : Nat → Rat) : Rat :=
+  ∑ i : Fin physical.size, if physical[i].rowOnly then (physical[i].rowValue v)^2 else 0
+
+/-- Σ over row-only requests of the squared change when one row replaces another. -/
+def momentRowSpread (physical : Array MomentStatRequest) (v w : Nat → Rat) : Rat :=
+  ∑ i : Fin physical.size, if physical[i].rowOnly then (physical[i].rowValue v - physical[i].rowValue w)^2 else 0
+
+/-- A bound on `momentRowEnergy` over every member row, and on `momentRowSpread`
+    over every pair of member rows. -/
+structure MomentRowCertificate (d : MomentFieldDomain) (physical : Array MomentStatRequest) where
+  bound : Rat
+  nonneg : 0 ≤ bound
+  sound : ∀ r : MomentKeyedRow, Domain.member d r.2 → momentRowEnergy physical (momentDecodeRow d r) ≤ bound
+  spread : Rat
+  spread_nonneg : 0 ≤ spread
+  spread_sound : ∀ r r' : MomentKeyedRow, Domain.member d r.2 → Domain.member d r'.2 →
+    momentRowSpread physical (momentDecodeRow d r) (momentDecodeRow d r') ≤ spread
+
+/-! ## The certificate from field radii -/
+
+/-- A monomial's factors in coordinate order, so equal monomials have one key. -/
+def momentSortFactors (m : List MomentFactor) : List MomentFactor :=
+  m.mergeSort fun a b => decide (a.field ≤ b.field)
+
+theorem momentRowProduct_perm (v : Nat → Rat) {m m' : List MomentFactor} (h : m.Perm m') :
+    momentRowProduct v m = momentRowProduct v m' :=
+  (h.map _).prod_eq
+
+theorem momentMonomialValid_perm (d : MomentFieldDomain) {m m' : List MomentFactor} (h : m.Perm m') :
+    momentMonomialValid d m = momentMonomialValid d m' := by
+  unfold momentMonomialValid
+  exact Bool.eq_iff_iff.mpr (by simp only [List.all_eq_true]; exact ⟨fun H a ha => H a (h.mem_iff.mpr ha),
+    fun H a ha => H a (h.mem_iff.mp ha)⟩)
+
+/-- Each row-only term as its sorted typed monomial with weight (Σ|c|)·|c|. -/
+def momentRowEntries (d : MomentFieldDomain) (rs : List MomentStatRequest) :
+    List (List (MomentFieldIndex d) × Rat) :=
+  rs.flatMap fun r => if r.rowOnly then
+    r.map fun t => (momentTypedMonomial d (momentSortFactors (t.left++t.right)),
+      (r.map fun t => |t.coefficient|).sum*|t.coefficient|)
+  else []
+
+def momentRowWeight {d : MomentFieldDomain} (es : List (List (MomentFieldIndex d) × Rat))
+    (m : List (MomentFieldIndex d)) : Rat :=
+  ((es.filter fun e => e.1 = m).map Prod.snd).sum
+
+def momentMonomialFields {d : MomentFieldDomain} (m : List (MomentFieldIndex d)) : List (Fin d.fields.size) :=
+  m.map fun i => i.1
+
+/-- The distinct orderings of a monomial with its field pattern. The complete
+    product of the pattern holds each of them once. -/
+def momentOrderings {d : MomentFieldDomain} (m : List (MomentFieldIndex d)) : List (List (MomentFieldIndex d)) :=
+  (m.permutations.filter fun o => decide (momentMonomialFields o = momentMonomialFields m)).dedup
+
+def momentOrderCount {d : MomentFieldDomain} (m : List (MomentFieldIndex d)) : Rat :=
+  (momentOrderings m).length
+
+theorem momentOrderCount_pos {d : MomentFieldDomain} (m : List (MomentFieldIndex d)) :
+    0 < momentOrderCount m := by
+  unfold momentOrderCount
+  have : m ∈ momentOrderings m := by
+    simp [momentOrderings,List.mem_permutations]
+  exact_mod_cast List.length_pos_of_mem this
+
+/-- The largest weight per ordering of a field class. -/
+def momentClassWeight {d : MomentFieldDomain} (es : List (List (MomentFieldIndex d) × Rat))
+    (ms : List (List (MomentFieldIndex d))) (K : List (Fin d.fields.size)) : Rat :=
+  momentListMax ((ms.filter fun m => momentMonomialFields m = K).map fun m =>
+    momentRowWeight es m / momentOrderCount m)
+
+theorem momentRowEntries_sum_with (d : MomentFieldDomain) (rs : List MomentStatRequest)
+    (P : List MomentFactor → Rat) (Q : List (MomentFieldIndex d) → Rat)
+    (hPQ : ∀ q ∈ rs, q.rowOnly = true → ∀ t ∈ q,
+      P (t.left++t.right) = Q (momentTypedMonomial d (momentSortFactors (t.left++t.right)))) :
+    (rs.map fun q => if q.rowOnly then
+        (q.map fun t => |t.coefficient|).sum * (q.map fun t => |t.coefficient| * P (t.left++t.right)).sum
+      else 0).sum =
+    ((momentRowEntries d rs).map fun e => e.2 * Q e.1).sum := by
+  induction rs with
+  | nil => simp [momentRowEntries]
+  | cons q qs ih =>
+    rw [List.map_cons,List.sum_cons,ih (fun q' h => hPQ q' (by simp [h]))]
+    simp only [momentRowEntries,List.flatMap_cons,List.map_append,List.sum_append]
+    congr 1
+    by_cases ho : q.rowOnly = true
+    · simp only [ho,ite_true,List.map_map,Function.comp_def]
+      rw [← List.sum_map_mul_left]
+      congr 1
+      apply List.map_congr_left
+      intro t ht
+      rw [hPQ q (by simp) ho t ht]
+      ring
+    · simp [ho]
+
+theorem momentRowProduct_sorted (d : MomentFieldDomain) (r : MomentKeyedRow) (m : List MomentFactor)
+    (hm : momentMonomialValid d (momentSortFactors m) = true) :
+    momentRowProduct (momentDecodeRow d r) m =
+      ((momentTypedMonomial d (momentSortFactors m)).map (momentCoordinateValue d r.2)).prod := by
+  rw [momentRowProduct_perm _ (List.mergeSort_perm m (fun a b => decide (a.field ≤ b.field))).symm]
+  rw [← momentRowProduct_typed d r _ hm]
+  rfl
+
+theorem momentRowEnergy_le (physical : Array MomentStatRequest) (v : Nat → Rat) :
+    momentRowEnergy physical v ≤
+      (physical.toList.map fun q => if q.rowOnly then
+        (q.map fun t => |t.coefficient|).sum *
+          (q.map fun t => |t.coefficient| * (momentRowProduct v (t.left++t.right))^2).sum
+      else 0).sum := by
+  unfold momentRowEnergy
+  rw [momentArray_sum physical (fun q => if q.rowOnly then (q.rowValue v)^2 else 0)]
+  apply List.sum_le_sum
+  intro q _
+  by_cases ho : q.rowOnly = true
+  · simp only [ho,ite_true,MomentStatRequest.rowValue]
+    exact momentList_weighted_sq_le q (fun t => t.coefficient) (fun t => momentRowProduct v (t.left++t.right))
+  · simp [ho]
+
+theorem momentFlatMap_sum {α β : Type} (L : List α) (g : α → List β) (Q : β → Rat) :
+    ((L.flatMap g).map Q).sum = (L.map fun a => ((g a).map Q).sum).sum := by
+  induction L with
+  | nil => simp
+  | cons a L ih => simp [List.flatMap_cons,List.sum_append,ih]
+
+theorem momentList_sum_sub {α : Type} (L : List α) (f g : α → Rat) :
+    (L.map fun a => f a - g a).sum = (L.map f).sum - (L.map g).sum := by
+  induction L with
+  | nil => simp
+  | cons a L ih => simp only [List.map_cons,List.sum_cons,ih]; ring
+
+theorem momentRowSpread_le (physical : Array MomentStatRequest) (v w : Nat → Rat) :
+    momentRowSpread physical v w ≤
+      (physical.toList.map fun q => if q.rowOnly then
+        (q.map fun t => |t.coefficient|).sum *
+          (q.map fun t => |t.coefficient| *
+            (momentRowProduct v (t.left++t.right) - momentRowProduct w (t.left++t.right))^2).sum
+      else 0).sum := by
+  unfold momentRowSpread
+  rw [momentArray_sum physical (fun q => if q.rowOnly then (q.rowValue v - q.rowValue w)^2 else 0)]
+  apply List.sum_le_sum
+  intro q _
+  by_cases ho : q.rowOnly = true
+  · simp only [ho,ite_true]
+    have h : q.rowValue v - q.rowValue w = (q.map fun t => t.coefficient *
+        (momentRowProduct v (t.left++t.right) - momentRowProduct w (t.left++t.right))).sum := by
+      simp only [MomentStatRequest.rowValue,mul_sub]
+      rw [momentList_sum_sub]
+    rw [h]
+    exact momentList_weighted_sq_le q (fun t => t.coefficient)
+      (fun t => momentRowProduct v (t.left++t.right) - momentRowProduct w (t.left++t.right))
+  · simp [ho]
+
+/-- Orderings of a complete product change by at most the product's full
+    replacement change. -/
+theorem momentProductBasis_replacement_terms {d : MomentFieldDomain} (feature : MomentProductBlock d)
+    (ls : List (List (MomentFieldIndex d))) (hn : ls.Nodup)
+    (hf : ∀ is ∈ ls, is.map (fun i => i.1) = feature.fields)
+    (hs : (decodeFloat feature.scale).getD 0 = 1) (xs ys : Array FloatArray) :
+    (ls.map (fun is => ((is.map (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0)).prod -
+      (is.map (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0)).prod)^2)).sum ≤
+      (feature.terms.map (fun t => (t.exact
+        (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) -
+        t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2)).sum := by
+  have hsubset : ls ⊆ momentProductIndices (feature.fields.map (momentFieldChoices d)) := by
+    intro is hi
+    rw [← hf is hi]
+    exact momentProductIndices_mem_fields is
+  obtain ⟨mid,hperm,hsub⟩ := hn.subperm hsubset
+  let f (is : List (MomentFieldIndex d)) :=
+    ((is.map (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0)).prod -
+      (is.map (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0)).prod)^2
+  have hle := (hsub.map f).sum_le_sum (fun q hq => by
+    obtain ⟨is,hi,rfl⟩ := List.mem_map.mp hq
+    exact sq_nonneg _)
+  rw [(hperm.map f).sum_eq] at hle
+  apply hle.trans (le_of_eq _)
+  simp only [MomentProductBlock.terms,List.map_map,Function.comp_def,MomentTerm.exact,
+    momentFold_product,hs,one_mul,f]
+
+/-- The replacement analogue of `momentProductBasis_energy`. -/
+theorem momentProductBasis_replacement {d : MomentFieldDomain} (feature : MomentProductBlock d)
+    (ls : List (List (MomentFieldIndex d))) (hn : ls.Nodup)
+    (hf : ∀ is ∈ ls, is.map (fun i => i.1) = feature.fields)
+    (hs : (decodeFloat feature.scale).getD 0 = 1)
+    (xs ys : Array FloatArray) (hx : Domain.member d xs) (hy : Domain.member d ys) :
+    (ls.map (fun is => ((is.map (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0)).prod -
+      (is.map (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0)).prod)^2)).sum ≤
+      feature.replacementSqBound :=
+  (momentProductBasis_replacement_terms feature ls hn hf hs xs ys).trans
+    (feature.replacement_energy_le xs ys hx hy)
+
+theorem momentList_abs_prod_le_one {α : Type} (K : List α) (v : α → Rat) (hv : ∀ f, |v f| ≤ 1) :
+    |(K.map v).prod| ≤ 1 := by
+  induction K with
+  | nil => simp
+  | cons f K ih =>
+    simp only [List.map_cons,List.prod_cons,abs_mul]
+    exact (mul_le_mul (hv f) ih (abs_nonneg _) zero_le_one).trans (by rw [one_mul])
+
+theorem momentList_abs_prod_le {α : Type} (K : List α) (v : α → Rat) (hv : ∀ f, |v f| ≤ 1)
+    {c : α} (hc : c ∈ K) : |(K.map v).prod| ≤ |v c| := by
+  induction K with
+  | nil => simp at hc
+  | cons f K ih =>
+    simp only [List.map_cons,List.prod_cons,abs_mul]
+    rcases List.mem_cons.mp hc with rfl | hc
+    · exact mul_le_of_le_one_right (abs_nonneg _) (momentList_abs_prod_le_one K v hv)
+    · exact (mul_le_mul (hv f) (ih hc) (abs_nonneg _) zero_le_one).trans (by rw [one_mul])
+
+/-- A complete product's replacement change in the angle of a center field c,
+    as α + 2β·a − 2γ·a² with a = |⟨x_c,y_c⟩|/r_c²: the center's Gram uses the
+    angle exactly, a class with c and no sign certificate moves by at most
+    2·sq·(1+a), and any other class keeps its replacement bound. -/
+def momentStarShape {d : MomentFieldDomain} (c : Fin d.fields.size) (b : MomentProductBlock d) :
+    Rat × Rat × Rat :=
+  if b.fields = [c,c] then (2*b.sqBound,0,b.sqBound)
+  else if !decide b.nonnegativeInner && decide (c ∈ b.fields) then (2*b.sqBound,b.sqBound,0)
+  else (b.replacementSqBound,0,0)
+
+theorem momentStarShape_nonneg {d : MomentFieldDomain} (c : Fin d.fields.size) (b : MomentProductBlock d) :
+    0 ≤ (momentStarShape c b).2.1 ∧ 0 ≤ (momentStarShape c b).2.2 := by
+  have := momentBlockSq_nonneg b
+  unfold momentStarShape
+  split
+  · exact ⟨le_refl _,this⟩
+  · split
+    · exact ⟨this,le_refl _⟩
+    · exact ⟨le_refl _,le_refl _⟩
+
+theorem momentStarShape_le {d : MomentFieldDomain} (c : Fin d.fields.size) (b : MomentProductBlock d)
+    (ls : List (List (MomentFieldIndex d))) (hn : ls.Nodup)
+    (hf : ∀ is ∈ ls, is.map (fun i => i.1) = b.fields)
+    (hs : (decodeFloat b.scale).getD 0 = 1)
+    (xs ys : Array FloatArray) (hx : Domain.member d xs) (hy : Domain.member d ys) :
+    (ls.map (fun is => ((is.map (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0)).prod -
+      (is.map (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0)).prod)^2)).sum ≤
+      (momentStarShape c b).1 + 2*(momentStarShape c b).2.1*|momentNormalizedDot d xs ys c| -
+        2*(momentStarShape c b).2.2*|momentNormalizedDot d xs ys c|^2 := by
+  have ht := momentProductBasis_replacement_terms b ls hn hf hs xs ys
+  have hN := b.replacement_normalized_le xs ys hx hy
+  have hq := momentBlockSq_nonneg b
+  have hv (f : Fin d.fields.size) := (momentNormalizedDot_spec d xs ys hx hy f).1
+  unfold momentStarShape
+  split
+  · next h =>
+    rw [h] at hN
+    simp only [List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one] at hN
+    have : momentNormalizedDot d xs ys c * momentNormalizedDot d xs ys c =
+        |momentNormalizedDot d xs ys c|^2 := by rw [sq_abs]; ring
+    rw [this] at hN
+    simp only
+    linarith
+  · split
+    · next h =>
+      simp only [Bool.and_eq_true,Bool.not_eq_true',decide_eq_false_iff_not,decide_eq_true_eq] at h
+      have hp := momentList_abs_prod_le b.fields (momentNormalizedDot d xs ys) hv h.2
+      have hl := neg_abs_le (b.fields.map (momentNormalizedDot d xs ys)).prod
+      have := mul_le_mul_of_nonneg_left (hl.trans' (neg_le_neg hp)) hq
+      simp only
+      nlinarith
+    · simp only
+      linarith [b.replacement_energy_le xs ys hx hy]
+
+theorem momentList_affine {α : Type} (L : List α) (w p q r : α → Rat) (a : Rat) :
+    (L.map fun K => w K * (p K + 2*q K*a - 2*r K*a^2)).sum =
+      (L.map fun K => w K * p K).sum + 2*(L.map fun K => w K * q K).sum*a -
+        2*(L.map fun K => w K * r K).sum*a^2 := by
+  induction L with
+  | nil => simp
+  | cons K L ih => simp only [List.map_cons,List.sum_cons,ih]; ring
+
+/-- Regroup weighted monomial entries by field class: each class pays its
+    largest weight per ordering times a bound `g` on the sum of `Q` over every
+    ordering in the class. -/
+theorem momentRowClasses_le {d : MomentFieldDomain} (es : List (List (MomentFieldIndex d) × Rat))
+    (ms : List (List (MomentFieldIndex d))) (hms : ms.Nodup) (hes : ∀ e ∈ es, e.1 ∈ ms)
+    (classes : List (List (Fin d.fields.size))) (hcl : classes.Nodup)
+    (hmc : ∀ m ∈ ms, momentMonomialFields m ∈ classes)
+    (Q : List (MomentFieldIndex d) → Rat) (hQ : ∀ m, 0 ≤ Q m)
+    (hQp : ∀ m o, o ∈ momentOrderings m → Q o = Q m)
+    (g : List (Fin d.fields.size) → Rat)
+    (hg : ∀ K ∈ classes, (((ms.filter fun m => momentMonomialFields m = K).flatMap momentOrderings).map Q).sum ≤ g K) :
+    (es.map fun e => e.2 * Q e.1).sum ≤ (classes.map fun K => momentClassWeight es ms K * g K).sum := by
+  -- collect the entries by monomial
+  rw [momentList_regroup es Prod.fst Prod.snd Q ms hms hes]
+  change (ms.map fun m => momentRowWeight es m * Q m).sum ≤ _
+  -- each monomial's weight per ordering is at most its class's largest
+  have h2 : (ms.map fun m => momentRowWeight es m * Q m).sum ≤
+      (ms.map fun m => (momentOrderCount m * Q m) * momentClassWeight es ms (momentMonomialFields m)).sum := by
+    apply List.sum_le_sum
+    intro m hm
+    have hc := momentOrderCount_pos m
+    have hw : momentRowWeight es m / momentOrderCount m ≤ momentClassWeight es ms (momentMonomialFields m) :=
+      le_momentListMax (List.mem_map_of_mem (List.mem_filter.mpr ⟨hm,by simp⟩))
+    calc momentRowWeight es m * Q m
+        = (momentRowWeight es m / momentOrderCount m) * (momentOrderCount m * Q m) := by
+          field_simp
+      _ ≤ momentClassWeight es ms (momentMonomialFields m) * (momentOrderCount m * Q m) :=
+          mul_le_mul_of_nonneg_right hw (mul_nonneg hc.le (hQ m))
+      _ = _ := mul_comm _ _
+  refine h2.trans ?_
+  -- collect the monomials by field class
+  rw [momentList_regroup ms momentMonomialFields (fun m => momentOrderCount m * Q m)
+    (momentClassWeight es ms) classes hcl hmc]
+  apply List.sum_le_sum
+  intro K hK
+  rw [mul_comm]
+  refine mul_le_mul_of_nonneg_left ?_ (momentListMax_nonneg _)
+  -- every ordering of the class once
+  have he : ((ms.filter fun m => momentMonomialFields m = K).map fun m => momentOrderCount m * Q m).sum =
+      (((ms.filter fun m => momentMonomialFields m = K).flatMap momentOrderings).map Q).sum := by
+    rw [momentFlatMap_sum]
+    congr 1
+    apply List.map_congr_left
+    intro m _
+    rw [List.map_congr_left (fun o ho => hQp m o ho),List.map_const',List.sum_replicate,nsmul_eq_mul]
+    rfl
+  rw [he]
+  exact hg K hK
+
+/-! ## Joint replacement for unit coordinates (P5, fixed size)
+
+The old `certifyJointReplacement` bound: on q ≥ 3 coordinates with |x_i| ≤ 1,
+the distinct pairs of (1,x) plus k times the squares move by at most
+(q+1)² − parity(q) under a replacement, for 1 ≤ k ≤ `jointSquareLimit q`.
+It applies to any row-only requests whose monomials have degree ≤ 2 over such
+coordinates: non-squares pay their largest weight c, squares at most k·c. -/
+
+/-- A monomial of degree 1 or 2 as a pair of (1,x). -/
+def momentJointPair {I : Type} : List I → Option I × Option I
+  | [i] => (none,some i)
+  | [i,j] => (some i,some j)
+  | _ => (none,none)
+
+/-- The pair in the order `jointPairs` lists it. -/
+def momentJointOf {I : Type} [DecidableEq I] (L : List (Option I)) (m : List I) : Option I × Option I :=
+  if momentJointPair m ∈ jointPairs L then momentJointPair m else ((momentJointPair m).2,(momentJointPair m).1)
+
+def momentJointBack {I : Type} (p : Option I × Option I) : List I := p.1.toList ++ p.2.toList
+
+theorem momentJointPairs_mem_or {I : Type} {a b : I} (hab : a ≠ b) :
+    ∀ {L : List I}, a ∈ L → b ∈ L → (a,b) ∈ jointPairs L ∨ (b,a) ∈ jointPairs L
+  | [], ha, _ => by simp at ha
+  | c :: L, ha, hb => by
+    simp only [jointPairs,List.mem_append,List.mem_map,Prod.mk.injEq]
+    rcases List.mem_cons.mp ha with rfl | ha'
+    · rcases List.mem_cons.mp hb with rfl | hb'
+      · exact absurd rfl hab
+      · exact Or.inl (Or.inl ⟨b,hb',rfl,rfl⟩)
+    · rcases List.mem_cons.mp hb with rfl | hb'
+      · exact Or.inr (Or.inl ⟨a,ha',rfl,rfl⟩)
+      · rcases momentJointPairs_mem_or hab ha' hb' with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr (Or.inr h)
+
+/-- Degree 1, or degree 2 with distinct coordinates. -/
+def momentJointOff {I : Type} [DecidableEq I] (m : List I) : Bool :=
+  match m with
+  | [_] => true
+  | [i,j] => decide (i ≠ j)
+  | _ => false
+
+def momentJointSquare {I : Type} [DecidableEq I] (m : List I) : Bool :=
+  match m with
+  | [i,j] => decide (i = j)
+  | _ => false
+
+theorem momentJointOf_mem {I : Type} [DecidableEq I] (is : List I) (m : List I)
+    (hm : momentJointOff m = true) (hs : ∀ i ∈ m, i ∈ is) :
+    momentJointOf (none :: is.map some) m ∈ jointPairs (none :: is.map some) := by
+  unfold momentJointOf
+  split
+  · assumption
+  · next h =>
+    match m, hm with
+    | [i], _ =>
+      exact absurd (List.mem_append_left _ (List.mem_map.mpr ⟨some i,
+        List.mem_map.mpr ⟨i,hs i (by simp),rfl⟩,rfl⟩)) h
+    | [i,j], hm =>
+      have hij : some i ≠ some j := by simpa [momentJointOff] using hm
+      have hi : some i ∈ none :: is.map some := List.mem_cons_of_mem _ (List.mem_map.mpr ⟨i,hs i (by simp),rfl⟩)
+      have hj : some j ∈ none :: is.map some := List.mem_cons_of_mem _ (List.mem_map.mpr ⟨j,hs j (by simp),rfl⟩)
+      rcases momentJointPairs_mem_or hij hi hj with h' | h'
+      · exact absurd h' h
+      · exact h'
+
+theorem momentJointOf_back {I : Type} [DecidableEq I] (L : List (Option I)) (m : List I)
+    (hm : momentJointOff m = true) : (momentJointBack (momentJointOf L m)).Perm m := by
+  match m, hm with
+  | [i], _ =>
+    unfold momentJointOf
+    split <;> simp [momentJointBack,momentJointPair]
+  | [i,j], _ =>
+    unfold momentJointOf
+    split
+    · simp [momentJointBack,momentJointPair]
+    · simp only [momentJointBack,momentJointPair,Option.toList_some,List.singleton_append]
+      exact List.Perm.swap _ _ _
+
+theorem momentJointOf_value {I : Type} [DecidableEq I] (L : List (Option I)) (m : List I)
+    (hm : momentJointOff m = true) (x y : I → Rat) :
+    (fun (p : Option I × Option I) => match p with
+      | (i,j) => ((i.elim 1 x) * (j.elim 1 x) - (i.elim 1 y) * (j.elim 1 y))^2) (momentJointOf L m) =
+      ((m.map x).prod - (m.map y).prod)^2 := by
+  match m, hm with
+  | [i], _ =>
+    unfold momentJointOf
+    split <;> simp [momentJointPair]
+  | [i,j], _ =>
+    unfold momentJointOf
+    split
+    · simp [momentJointPair]
+    · simp [momentJointPair]
+      ring
+
+theorem momentList_split3 {α : Type} (L : List α) (p1 p2 : α → Bool) (Q : α → Rat) (k : Rat) :
+    (L.map fun m => if p1 m then Q m else if p2 m then k * Q m else 0).sum =
+      ((L.filter p1).map Q).sum + k * ((L.filter p2).map Q).sum - k * ((L.filter fun m => p1 m && p2 m).map Q).sum := by
+  induction L with
+  | nil => simp
+  | cons a L ih =>
+    simp only [List.map_cons,List.sum_cons,ih,List.filter_cons]
+    by_cases h1 : p1 a = true <;> by_cases h2 : p2 a = true <;> simp [h1,h2] <;> ring
+
+/-- The joint replacement bound on the row-only requests, when it applies. -/
+def momentJointSpread? (d : MomentFieldDomain) (physical : Array MomentStatRequest) :
+    Option {v : Rat // ∀ r r' : MomentKeyedRow, Domain.member d r.2 → Domain.member d r'.2 →
+      momentRowSpread physical (momentDecodeRow d r) (momentDecodeRow d r') ≤ v} :=
+  let es := momentRowEntries d physical.toList
+  let ms := (es.map Prod.fst).dedup
+  let off := ms.filter momentJointOff
+  let sqs := ms.filter momentJointSquare
+  let is := (ms.flatMap id).dedup
+  let c := momentListMax (off.map (momentRowWeight es))
+  let k := max 1 (momentListMax (sqs.map (momentRowWeight es)) / c)
+  let q := is.length
+  if hv : ∀ q ∈ physical.toList, q.rowOnly = true → ∀ t ∈ q,
+      momentMonomialValid d (momentSortFactors (t.left++t.right)) = true then
+  if hdeg : ∀ m ∈ ms, m.length ≤ 2 then
+  if hperm : ∀ m ∈ off, ∀ m' ∈ off, m.Perm m' → m = m' then
+  if hmag : ∀ i ∈ is, momentFieldMagnitude d i ≤ 1 then
+  if hq : 3 ≤ q then
+  if hc : 0 < c then
+  if hk : k ≤ jointSquareLimit q then
+    some ⟨c * (((q : Rat)+1)^2 - jointParity q),fun r r' hr hr' => by
+      let x := momentCoordinateValue d r.2
+      let y := momentCoordinateValue d r'.2
+      let Q (m : List (MomentFieldIndex d)) : Rat := ((m.map x).prod - (m.map y).prod)^2
+      have hQ (m : List (MomentFieldIndex d)) : 0 ≤ Q m := sq_nonneg _
+      refine (momentRowSpread_le physical _ _).trans ?_
+      rw [momentRowEntries_sum_with d physical.toList (fun m => (momentRowProduct (momentDecodeRow d r) m -
+          momentRowProduct (momentDecodeRow d r') m)^2) Q (fun q hq ho t ht => by
+        simp only [Q,x,y]
+        rw [momentRowProduct_sorted d r _ (hv q hq ho t ht),momentRowProduct_sorted d r' _ (hv q hq ho t ht)])]
+      rw [momentList_regroup es Prod.fst Prod.snd Q ms (List.nodup_dedup _)
+        (fun e he => List.mem_dedup.mpr (List.mem_map_of_mem he))]
+      change (ms.map fun m => momentRowWeight es m * Q m).sum ≤ _
+      have hk1 : 1 ≤ k := le_max_left _ _
+      -- each monomial against its class: off-diagonal c, squares k·c, constants 0
+      let A (m : List (MomentFieldIndex d)) : Rat :=
+        if momentJointOff m then Q m else if momentJointSquare m then k * Q m else 0
+      have hA : ∀ m ∈ ms, momentRowWeight es m * Q m ≤ c * A m := by
+        intro m hm
+        have hw0 : 0 ≤ momentRowWeight es m := List.sum_nonneg fun w hw => by
+          obtain ⟨e,he,rfl⟩ := List.mem_map.mp hw
+          have he' := (List.mem_filter.mp he).1
+          obtain ⟨q',_,hq'⟩ := List.mem_flatMap.mp he'
+          split at hq'
+          · obtain ⟨t,_,rfl⟩ := List.mem_map.mp hq'
+            exact mul_nonneg (List.sum_nonneg fun z hz => by
+              obtain ⟨_,_,rfl⟩ := List.mem_map.mp hz; exact abs_nonneg _) (abs_nonneg _)
+          · simp at hq'
+        simp only [A]
+        by_cases ho : momentJointOff m = true
+        · simp only [ho,ite_true]
+          have := le_momentListMax (List.mem_map_of_mem (f := momentRowWeight es) (List.mem_filter.mpr ⟨hm,ho⟩))
+          exact mul_le_mul_of_nonneg_right this (hQ m)
+        · simp only [ho]
+          by_cases hs : momentJointSquare m = true
+          · simp only [hs,ite_true,Bool.false_eq_true,ite_false]
+            have h1 := le_momentListMax (List.mem_map_of_mem (f := momentRowWeight es) (List.mem_filter.mpr ⟨hm,hs⟩))
+            have h2 : momentListMax (sqs.map (momentRowWeight es)) ≤ k * c := by
+              have := le_max_right 1 (momentListMax (sqs.map (momentRowWeight es)) / c)
+              rw [div_le_iff₀ hc] at this
+              exact this
+            have := mul_le_mul_of_nonneg_right (h1.trans h2) (hQ m)
+            linarith
+          · simp only [hs,Bool.false_eq_true,ite_false,mul_zero]
+            -- a constant: degree 0
+            have hl := hdeg m hm
+            match m, ho, hs, hl with
+            | [], _, _, _ => simp [Q]
+            | [_], ho, _, _ => simp [momentJointOff] at ho
+            | [i,j], ho, hs, _ =>
+              by_cases hij : i = j
+              · simp [momentJointSquare,hij] at hs
+              · simp [momentJointOff,hij] at ho
+      refine (List.sum_le_sum hA).trans ?_
+      rw [List.sum_map_mul_left,momentList_split3]
+      have hdisj : (ms.filter fun m => momentJointOff m && momentJointSquare m) = [] := by
+        apply List.filter_eq_nil_iff.mpr
+        intro m _
+        match m with
+        | [] => simp [momentJointOff]
+        | [_] => simp [momentJointSquare]
+        | [i,j] => by_cases hij : i = j <;> simp [momentJointOff,momentJointSquare,hij]
+        | _ :: _ :: _ :: _ => simp [momentJointOff]
+      rw [hdisj]
+      simp only [List.map_nil,List.sum_nil,mul_zero,sub_zero]
+      -- off-diagonal monomials embed in the pairs of (1,x)
+      have hmem (m) (hm : m ∈ ms) : ∀ i ∈ m, i ∈ is := fun i hi =>
+        List.mem_dedup.mpr (List.mem_flatMap.mpr ⟨m,hm,hi⟩)
+      let Qp := fun (p : Option (MomentFieldIndex d) × Option (MomentFieldIndex d)) => match p with
+        | (i,j) => ((i.elim 1 x) * (j.elim 1 x) - (i.elim 1 y) * (j.elim 1 y))^2
+      let L := none :: is.map some
+      have hoff : (off.map Q).sum ≤ ((jointPairs L).map Qp).sum := by
+        have he : (off.map Q).sum = ((off.map (momentJointOf L)).map Qp).sum := by
+          rw [List.map_map]
+          congr 1
+          apply List.map_congr_left
+          intro m hm
+          exact (momentJointOf_value L m (List.mem_filter.mp hm).2 x y).symm
+        rw [he]
+        have hnd : (off.map (momentJointOf L)).Nodup := by
+          refine List.Nodup.map_on ?_ ((List.nodup_dedup _).filter _)
+          intro m hm m' hm' h
+          have h1 := momentJointOf_back L m (List.mem_filter.mp hm).2
+          have h2 := momentJointOf_back L m' (List.mem_filter.mp hm').2
+          rw [h] at h1
+          exact hperm m hm m' hm' (h1.symm.trans h2)
+        have hsub : off.map (momentJointOf L) ⊆ jointPairs L := by
+          intro p hp
+          obtain ⟨m,hm,rfl⟩ := List.mem_map.mp hp
+          exact momentJointOf_mem is m (List.mem_filter.mp hm).2 (hmem m (List.mem_filter.mp hm).1)
+        obtain ⟨mid,hp,hs⟩ := hnd.subperm hsub
+        have hle := (hs.map Qp).sum_le_sum (fun q hq => by
+          obtain ⟨p,_,rfl⟩ := List.mem_map.mp hq
+          exact sq_nonneg _)
+        rwa [(hp.map Qp).sum_eq] at hle
+      -- squares embed in the squares of the coordinates
+      have hsq : (sqs.map Q).sum ≤ (is.map fun i => (x i^2 - y i^2)^2).sum := by
+        have hsub : sqs ⊆ is.map (fun i => [i,i]) := by
+          intro m hm
+          have hs := (List.mem_filter.mp hm).2
+          match m, hs with
+          | [i,j], hs =>
+            have hij : i = j := by simpa [momentJointSquare] using hs
+            subst hij
+            exact List.mem_map.mpr ⟨i,hmem _ (List.mem_filter.mp hm).1 i (by simp),rfl⟩
+        obtain ⟨mid,hp,hs⟩ := ((List.nodup_dedup _).filter _).subperm hsub
+        have h := (hs.map Q).sum_le_sum (fun q hq => by
+          obtain ⟨p,_,rfl⟩ := List.mem_map.mp hq
+          exact hQ _)
+        rw [(hp.map Q).sum_eq] at h
+        refine h.trans (le_of_eq ?_)
+        rw [List.map_map]
+        congr 1
+        apply List.map_congr_left
+        intro i _
+        simp [Q]
+        ring
+      have hx (i) (hi : i ∈ is) : |x i| ≤ 1 :=
+        ((momentRow_decode _ _ (hr.2 i.1) i.2).2).trans (hmag i hi)
+      have hy (i) (hi : i ∈ is) : |y i| ≤ 1 :=
+        ((momentRow_decode _ _ (hr'.2 i.1) i.2).2).trans (hmag i hi)
+      have hj := jointReplacement is x y k hq hk1 hk hx hy
+      unfold jointSum at hj
+      have hk0 : (0 : Rat) ≤ k := le_trans zero_le_one hk1
+      have := add_le_add hoff (mul_le_mul_of_nonneg_left hsq hk0)
+      nlinarith⟩
+  else none else none else none else none else none else none else none
+
+/-! ## Two-field box (the old `makeTwoFieldMomentBlock?`)
+
+When every field class lies in {[], [i], [j], [i,i], [j,j], [i,j], [j,i]}, the
+replacement change is at most 2·Σ w_K·(1 − Π normalized dots), a quadratic in
+the two angles u, v, and its exact minimum over [−1,1]² is `momentBoxMinimum`. -/
+
+/-- The indicator of one class shape. -/
+def momentBoxIs {n : Nat} (K : List (Fin n)) (shape : List (List (Fin n))) : Rat :=
+  if K ∈ shape then 1 else 0
+
+theorem momentList_box5 {α : Type} (L : List α) (f1 f2 f3 f4 f5 : α → Rat) (e1 e2 e3 e4 e5 : Rat) :
+    (L.map fun K => 2*(f1 K*e1 + f2 K*e2 + f3 K*e3 + f4 K*e4 + f5 K*e5)).sum =
+      2*((L.map f1).sum*e1 + (L.map f2).sum*e2 + (L.map f3).sum*e3 + (L.map f4).sum*e4 + (L.map f5).sum*e5) := by
+  induction L with
+  | nil => simp
+  | cons K L ih => simp only [List.map_cons,List.sum_cons,ih]; ring
+
+/-- **The row certificate.** Checks that every row-only term reads coordinates
+    at offset 0 and that the orderings of each field class are distinct, and
+    returns Σ over field classes of the class's largest weight per ordering
+    times its complete-product bound, for one row and for a replacement. -/
+def momentRowCertificate? (d : MomentFieldDomain) (physical : Array MomentStatRequest) :
+    Option (MomentRowCertificate d physical) :=
+  let es := momentRowEntries d physical.toList
+  let ms := (es.map Prod.fst).dedup
+  let classes := (ms.map momentMonomialFields).dedup
+  let block (K : List (Fin d.fields.size)) : MomentProductBlock d := ⟨1,K⟩
+  let S := (classes.map fun K => momentClassWeight es ms K * (block K).sqBound).sum
+  let plain := (classes.map fun K => momentClassWeight es ms K * (block K).replacementSqBound).sum
+  let part (c : Fin d.fields.size) (sel : Rat × Rat × Rat → Rat) :=
+    (classes.map fun K => momentClassWeight es ms K * sel (momentStarShape c (block K))).sum
+  let star (c : Fin d.fields.size) :=
+    part c (·.1) - 2*(part c (·.2.2) + part c (·.2.1)) + momentStarDiameterSq (part c (·.2.2)) (part c (·.2.1))
+  let best := (List.finRange d.fields.size).foldr (fun c acc => min (star c) acc) plain
+  let w (K : List (Fin d.fields.size)) := momentClassWeight es ms K * (block K).sqBound
+  let boxPart (shape : List (List (Fin d.fields.size))) := (classes.map fun K => w K * momentBoxIs K shape).sum
+  let boxValue (i j : Fin d.fields.size) : Option Rat :=
+    if i ≠ j ∧ ∀ K ∈ classes, K ∈ [[],[i],[j],[i,i],[j,j],[i,j],[j,i]] then
+      let a := boxPart [[i,i]]
+      let b := boxPart [[j,j]]
+      let c := boxPart [[i,j],[j,i]]
+      let s := boxPart [[i]]
+      let t := boxPart [[j]]
+      some (2*(a+b+c+s+t-momentBoxMinimum a b c s t))
+    else none
+  let pairs := (List.finRange d.fields.size).flatMap fun i => (List.finRange d.fields.size).map fun j => (i,j)
+  let boxed := pairs.foldr (fun p acc => ((boxValue p.1 p.2).elim acc fun v => min v acc)) best
+  let joint := momentJointSpread? d physical
+  let D := max 0 (joint.elim boxed fun v => min v.val boxed)
+  if hv : ∀ q ∈ physical.toList, q.rowOnly = true → ∀ t ∈ q,
+      momentMonomialValid d (momentSortFactors (t.left++t.right)) = true then
+  if hn : ∀ K ∈ classes, ((ms.filter fun m => momentMonomialFields m = K).flatMap momentOrderings).Nodup then
+  if hs : (decodeFloat (1 : Float)).getD 0 = 1 then
+    have hsq (K : List (Fin d.fields.size)) : 0 ≤ (block K).sqBound := by
+      unfold MomentProductBlock.sqBound
+      refine mul_nonneg (sq_nonneg _) ?_
+      apply List.prod_nonneg
+      intro q hq
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp hq
+      exact sq_nonneg _
+    have hrep (K : List (Fin d.fields.size)) : 0 ≤ (block K).replacementSqBound := by
+      unfold MomentProductBlock.replacementSqBound
+      have := hsq K
+      split
+      · exact le_refl _
+      · split <;> positivity
+    have hS : 0 ≤ S := List.sum_nonneg (fun q hq => by
+      obtain ⟨K,_,rfl⟩ := List.mem_map.mp hq
+      exact mul_nonneg (momentListMax_nonneg _) (hsq K))
+    have hord {m o : List (MomentFieldIndex d)} (h : o ∈ momentOrderings m) : o.Perm m := by
+      simp only [momentOrderings,List.mem_dedup,List.mem_filter,List.mem_permutations] at h
+      exact h.1
+    have hfK : ∀ K ∈ classes, ∀ o ∈ (ms.filter fun m => momentMonomialFields m = K).flatMap momentOrderings,
+        o.map (fun i => i.1) = (block K).fields := by
+      intro K _ o ho
+      obtain ⟨m,hm,ho⟩ := List.mem_flatMap.mp ho
+      simp only [momentOrderings,List.mem_dedup,List.mem_filter,decide_eq_true_eq] at ho
+      have hmK := of_decide_eq_true (List.mem_filter.mp hm).2
+      exact ho.2.trans hmK
+    have hes : ∀ e ∈ es, e.1 ∈ ms := fun e he => List.mem_dedup.mpr (List.mem_map_of_mem he)
+    have hmc : ∀ m ∈ ms, momentMonomialFields m ∈ classes :=
+      fun m hm => List.mem_dedup.mpr (List.mem_map_of_mem hm)
+    -- the spread from any per-class bound in the pair's geometry
+    have hsp : ∀ r r' : MomentKeyedRow, Domain.member d r.2 → Domain.member d r'.2 →
+        ∀ g : List (Fin d.fields.size) → Rat,
+        (∀ K ∈ classes, (((ms.filter fun m => momentMonomialFields m = K).flatMap momentOrderings).map
+          (fun m => ((m.map (momentCoordinateValue d r.2)).prod -
+            (m.map (momentCoordinateValue d r'.2)).prod)^2)).sum ≤ g K) →
+        momentRowSpread physical (momentDecodeRow d r) (momentDecodeRow d r') ≤
+          (classes.map fun K => momentClassWeight es ms K * g K).sum := by
+      intro r r' _ _ g hg
+      let Q (m : List (MomentFieldIndex d)) : Rat :=
+        ((m.map (momentCoordinateValue d r.2)).prod - (m.map (momentCoordinateValue d r'.2)).prod)^2
+      refine (momentRowSpread_le physical _ _).trans ?_
+      rw [momentRowEntries_sum_with d physical.toList (fun m => (momentRowProduct (momentDecodeRow d r) m -
+          momentRowProduct (momentDecodeRow d r') m)^2) Q (fun q hq ho t ht => by
+        simp only [Q]
+        rw [momentRowProduct_sorted d r _ (hv q hq ho t ht),momentRowProduct_sorted d r' _ (hv q hq ho t ht)])]
+      exact momentRowClasses_le es ms (List.nodup_dedup _) hes classes (List.nodup_dedup _) hmc Q
+        (fun _ => sq_nonneg _) (fun m o h => by simp only [Q,((hord h).map _).prod_eq]) g hg
+    have hplain : ∀ r r' : MomentKeyedRow, Domain.member d r.2 → Domain.member d r'.2 →
+        momentRowSpread physical (momentDecodeRow d r) (momentDecodeRow d r') ≤ plain :=
+      fun r r' hr hr' => hsp r r' hr hr' _
+        (fun K hK => momentProductBasis_replacement (block K) _ (hn K hK) (hfK K hK) hs r.2 r'.2 hr hr')
+    have hstar : ∀ c, ∀ r r' : MomentKeyedRow, Domain.member d r.2 → Domain.member d r'.2 →
+        momentRowSpread physical (momentDecodeRow d r) (momentDecodeRow d r') ≤ star c := by
+      intro c r r' hr hr'
+      let a := |momentNormalizedDot d r.2 r'.2 c|
+      have h := hsp r r' hr hr' (fun K => (momentStarShape c (block K)).1 +
+          2*(momentStarShape c (block K)).2.1*a - 2*(momentStarShape c (block K)).2.2*a^2)
+        (fun K hK => momentStarShape_le c (block K) _ (hn K hK) (hfK K hK) hs r.2 r'.2 hr hr')
+      rw [momentList_affine] at h
+      have hw (K : List (Fin d.fields.size)) : 0 ≤ momentClassWeight es ms K := momentListMax_nonneg _
+      have hG : 0 ≤ part c (·.2.2) := List.sum_nonneg fun q hq => by
+        obtain ⟨K,_,rfl⟩ := List.mem_map.mp hq
+        exact mul_nonneg (hw K) (momentStarShape_nonneg c (block K)).2
+      have hB : 0 ≤ part c (·.2.1) := List.sum_nonneg fun q hq => by
+        obtain ⟨K,_,rfl⟩ := List.mem_map.mp hq
+        exact mul_nonneg (hw K) (momentStarShape_nonneg c (block K)).1
+      have hm := momentStarDiameterSq_le _ _ a hG hB (abs_nonneg _)
+        (momentNormalizedDot_spec d r.2 r'.2 hr hr' c).1
+      change _ ≤ part c (·.1) + 2*part c (·.2.1)*a - 2*part c (·.2.2)*a^2 at h
+      change _ ≤ part c (·.1) - 2*(part c (·.2.2) + part c (·.2.1)) +
+        momentStarDiameterSq (part c (·.2.2)) (part c (·.2.1))
+      linarith
+    have hfold : ∀ (cs : List (Fin d.fields.size)) (v : Rat),
+        (∀ c ∈ cs, v ≤ star c) → v ≤ plain → v ≤ cs.foldr (fun c acc => min (star c) acc) plain := by
+      intro cs v h hp
+      induction cs with
+      | nil => exact hp
+      | cons c cs ih =>
+        exact le_min (h c (by simp)) (ih fun c' hc' => h c' (by simp [hc']))
+    have hbox : ∀ i j v, boxValue i j = some v → ∀ r r' : MomentKeyedRow, Domain.member d r.2 →
+        Domain.member d r'.2 → momentRowSpread physical (momentDecodeRow d r) (momentDecodeRow d r') ≤ v := by
+      intro i j v hv r r' hr hr'
+      simp only [boxValue] at hv
+      split at hv
+      · next hc =>
+        obtain ⟨hij,hcl⟩ := hc
+        cases hv
+        let nd := momentNormalizedDot d r.2 r'.2
+        let u := nd i
+        let v := nd j
+        have h := hsp r r' hr hr' (fun K => 2*(block K).sqBound*(1-(K.map nd).prod)) (fun K hK => by
+          have ht := momentProductBasis_replacement_terms (block K) _ (hn K hK) (hfK K hK) hs r.2 r'.2
+          have hN := (block K).replacement_normalized_le r.2 r'.2 hr hr'
+          change _ ≤ 2*(block K).sqBound - 2*(block K).sqBound*(K.map nd).prod at hN
+          exact ht.trans (hN.trans (le_of_eq (by ring))))
+        have hpt : ∀ K ∈ classes, momentClassWeight es ms K * (2*(block K).sqBound*(1-(K.map nd).prod)) =
+            2*(w K * momentBoxIs K [[i,i]] * (1-u^2) + w K * momentBoxIs K [[j,j]] * (1-v^2) +
+              w K * momentBoxIs K [[i,j],[j,i]] * (1-u*v) + w K * momentBoxIs K [[i]] * (1-u) +
+              w K * momentBoxIs K [[j]] * (1-v)) := by
+          intro K hK
+          have hji : j ≠ i := fun h => hij h.symm
+          rcases List.mem_cons.mp (hcl K hK) with rfl | h
+          · simp [momentBoxIs,w]
+          rcases List.mem_cons.mp h with rfl | h
+          · simp [momentBoxIs,w,hij,u]; ring
+          rcases List.mem_cons.mp h with rfl | h
+          · simp [momentBoxIs,w,hji,v]; ring
+          rcases List.mem_cons.mp h with rfl | h
+          · simp [momentBoxIs,w,hij,u]; ring
+          rcases List.mem_cons.mp h with rfl | h
+          · simp [momentBoxIs,w,hji,v]; ring
+          rcases List.mem_cons.mp h with rfl | h
+          · simp [momentBoxIs,w,hij,hji,u,v]; ring
+          rcases List.mem_cons.mp h with rfl | h
+          · simp [momentBoxIs,w,hij,hji,u,v]; ring
+          · simp at h
+        rw [List.map_congr_left hpt,momentList_box5] at h
+        have hw (K : List (Fin d.fields.size)) (shape : List (List (Fin d.fields.size))) :
+            0 ≤ w K * momentBoxIs K shape := by
+          refine mul_nonneg (mul_nonneg (momentListMax_nonneg _) (hsq K)) ?_
+          unfold momentBoxIs; split <;> norm_num
+        have ha : 0 ≤ boxPart [[i,i]] := List.sum_nonneg fun q hq => by
+          obtain ⟨K,_,rfl⟩ := List.mem_map.mp hq; exact hw K _
+        have hc : 0 ≤ boxPart [[i,j],[j,i]] := List.sum_nonneg fun q hq => by
+          obtain ⟨K,_,rfl⟩ := List.mem_map.mp hq; exact hw K _
+        have hm := momentBoxMinimum_le (boxPart [[i,i]]) (boxPart [[j,j]]) (boxPart [[i,j],[j,i]])
+          (boxPart [[i]]) (boxPart [[j]]) u v ha hc
+          (momentNormalizedDot_spec d r.2 r'.2 hr hr' i).1 (momentNormalizedDot_spec d r.2 r'.2 hr hr' j).1
+        unfold momentBoxQuadratic at hm
+        change _ ≤ 2*(boxPart [[i,i]]*(1-u^2) + boxPart [[j,j]]*(1-v^2) + boxPart [[i,j],[j,i]]*(1-u*v) +
+          boxPart [[i]]*(1-u) + boxPart [[j]]*(1-v)) at h
+        linarith
+      · cases hv
+    have hboxed : ∀ (ps : List (Fin d.fields.size × Fin d.fields.size)) (z : Rat) (r r' : MomentKeyedRow),
+        Domain.member d r.2 → Domain.member d r'.2 →
+        momentRowSpread physical (momentDecodeRow d r) (momentDecodeRow d r') ≤ z →
+        momentRowSpread physical (momentDecodeRow d r) (momentDecodeRow d r') ≤
+          ps.foldr (fun p acc => ((boxValue p.1 p.2).elim acc fun v => min v acc)) z := by
+      intro ps z r r' hr hr' hz
+      induction ps with
+      | nil => exact hz
+      | cons p ps ih =>
+        simp only [List.foldr_cons]
+        cases hb : boxValue p.1 p.2 with
+        | none => exact ih
+        | some v => exact le_min (hbox p.1 p.2 v hb r r' hr hr') ih
+    have hspread : ∀ r r' : MomentKeyedRow, Domain.member d r.2 → Domain.member d r'.2 →
+        momentRowSpread physical (momentDecodeRow d r) (momentDecodeRow d r') ≤ D :=
+      fun r r' hr hr' => by
+        have hb := hboxed pairs _ r r' hr hr'
+          (hfold (List.finRange d.fields.size) _ (fun c _ => hstar c r r' hr hr') (hplain r r' hr hr'))
+        refine le_max_of_le_right ?_
+        cases joint with
+        | none => exact hb
+        | some v => exact le_min (v.property r r' hr hr') hb
+    have hD : 0 ≤ D := le_max_left _ _
+    some ⟨S,hS,fun r hr => by
+      let Q (m : List (MomentFieldIndex d)) : Rat := ((m.map (momentCoordinateValue d r.2)).prod)^2
+      refine (momentRowEnergy_le physical _).trans ?_
+      rw [momentRowEntries_sum_with d physical.toList (fun m => (momentRowProduct (momentDecodeRow d r) m)^2) Q
+        (fun q hq ho t ht => by
+          simp only [Q]
+          rw [momentRowProduct_sorted d r _ (hv q hq ho t ht)])]
+      exact momentRowClasses_le es ms (List.nodup_dedup _) hes classes (List.nodup_dedup _) hmc Q
+        (fun _ => sq_nonneg _) (fun m o h => by simp only [Q,((hord h).map _).prod_eq])
+        (fun K => (block K).sqBound)
+        (fun K hK => momentProductBasis_energy (block K) _ (hn K hK) (hfK K hK) hs r.2 hr),
+      D,hD,hspread⟩
+  else none
+  else none
+  else none
+
+end OpenDP

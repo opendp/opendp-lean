@@ -9,7 +9,7 @@ namespace OpenDP
 
 set_option warningAsError true
 
-private def jointPairs : List I → List (I × I)
+@[expose] def jointPairs : List I → List (I × I)
   | [] => []
   | i :: is => is.map (i, ·) ++ jointPairs is
 
@@ -30,7 +30,7 @@ private theorem jointPairs_some (is : List I) :
   | cons i is ih =>
     simp only [List.map_cons,jointPairs,List.map_append,List.map_map,ih,Function.comp_def]
 
-private def jointSum (is : List I) (f : I → Rat) : Rat := (is.map f).sum
+@[expose] def jointSum (is : List I) (f : I → Rat) : Rat := (is.map f).sum
 
 private theorem jointSum_congr (is : List I) {f g : I → Rat}
     (h : ∀ i ∈ is, f i = g i) : jointSum is f = jointSum is g :=
@@ -190,7 +190,7 @@ def jointParity (q : Nat) : Rat := if q % 2 = 0 then 1 else 0
 
 def jointSquareLimit (q : Nat) : Rat := ((q : Rat)+3)/2-jointParity q/q
 
-private theorem jointReplacement (is : List I) (x y : I → Rat) (k : Rat)
+theorem jointReplacement (is : List I) (x y : I → Rat) (k : Rat)
     (hq : 3 ≤ is.length) (hk : 1 ≤ k) (hlim : k ≤ jointSquareLimit is.length)
     (hx : ∀ i ∈ is, |x i| ≤ 1) (hy : ∀ i ∈ is, |y i| ≤ 1) :
     jointSum (jointPairs (none :: is.map some)) (fun (i,j) =>

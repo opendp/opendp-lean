@@ -50,6 +50,8 @@ rows <- data.frame(g = c("A", "B", "C", "Z", "A", "B"), x = c(0, .25, .5, .75, 1
 expect("factor: column 1 is not a key column", fails(map(new, list(list(by = 1L, num_groups = 1, per_group = 1)))))
 expect("factor bitwise", identical(invoke(new, rows), invoke(old, rows)))
 expect("L0*Linf total", identical(rho(new, list(list(by = 0L, num_groups = 2, per_group = 3))), rho(old, 6)))
+expect("exclusive flag is carried",
+       identical(rho(new, list(list(by = 0L, num_groups = 2, per_group = 3, exclusive = TRUE))), rho(old, 6)))
 expect("tighter of two", identical(rho(new, list(list(by = 0L, num_groups = 2, per_group = 3),
                                                   list(by = integer(), per_group = 4))), rho(old, 4)))
 gated <- .lm_with_domain(chain(.moment_table_rows(.moment_table_space(space, factors = 0L,

@@ -1183,7 +1183,9 @@ def _moment_batch_space(space, roles=(), *, factors=()):
 def _moment_bound_words(bounds):
     """Contribution bounds as in OpenDP Polars: a set of (grouping, L0, L∞)
     pairs, each a dict with `by` (key lanes), and optional `num_groups` (L0)
-    and `per_group` (L∞). The total row change is `per_group` on `by=()`."""
+    and `per_group` (L∞). The total row change is `per_group` on `by=()`.
+    `exclusive=True` declares that each group holds one individual's rows
+    only, as a person id does and a site does not."""
     bounds = list(bounds)
     words = [len(bounds)]
     for bound in bounds:
@@ -1192,6 +1194,7 @@ def _moment_bound_words(bounds):
         for key in ("num_groups", "per_group"):
             value = bound.get(key)
             words += [0] if value is None else [1, value]
+        words += [1 if bound.get("exclusive") else 0]
     return words
 
 

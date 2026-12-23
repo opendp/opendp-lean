@@ -12,11 +12,15 @@ batch path on membership, bitwise evaluation and privacy maps:
 | Check | Result |
 | --- | --- |
 | Lean (`experiments/MomentTable.lean`) | 0 failures |
-| Python (`experiments/moment_table.py`) | 51 checks, 0 failures |
-| R (`experiments/moment_table.R`) | 24 checks, 0 failures |
+| Python (`experiments/moment_table.py`) | 53 checks, 0 failures |
+| R (`experiments/moment_table.R`) | 25 checks, 0 failures |
 
 Derived bounds are proved, and checked on keyed fixtures against the explicit
-multiset symmetric difference. Nothing is committed.
+multiset symmetric difference.
+
+**Added after review: exclusive groupings.** A bound may declare that each
+group of its grouping holds one individual's rows only. See "Exclusive
+groupings" below. This change is not committed.
 
 **First attempt, rejected in review.** It built a `MomentPersonDomain` with
 offsets, per-person L0/L1/L∞ margins and checks of those margins against the
@@ -31,8 +35,8 @@ data. It was removed for three reasons:
 
 - **Domain** (`MomentTableDomain`). It holds a schema (`MomentInputSchema`, unchanged), the field bounds, a row cap and a list of public invariants. The carrier is `MomentBatch` with `offsets = none`. There are no ids and no person structure.
 - **Invariant** (`MomentInvariant`). Each invariant is on one grouping, a list of key lanes that may be empty. It may carry a key range on index lanes, a table of exact group lengths, or both. A fixed row count is the length table `[([], n)]` on `[]`.
-- **Distance** (`MomentBoundsDistance`, distance type `List MomentBound`). A bound is `{lanes, groups := L0, perGroup := L∞}`, and either field may be absent. There is no L1.
-- **Closeness.** `MomentBoundsClose x y bs` holds when `x ~ c ++ a`, `y ~ c ++ b` as multisets of keyed rows, and every bound holds on `D = a ++ b`. `per_group` counts insertions plus deletions in a group, so a replacement is 2 on `∅`.
+- **Distance** (`MomentBoundsDistance`, distance type `List MomentBound`). A bound is `{lanes, groups := L0, perGroup := L∞, exclusive}`. L0 and L∞ may be absent, and `exclusive` defaults to false. There is no L1.
+- **Closeness.** `MomentBoundsClose x y bs` holds when `x ~ c ++ a`, `y ~ c ++ b` as multisets of keyed rows, every bound holds on `D = a ++ b`, and no row of `D` shares a group of an exclusive grouping with a row of `c`. `per_group` counts insertions plus deletions in a group, so a replacement is 2 on `∅`.
 - **No checks.** The data is never checked against the bounds. `d_in` is the analyst's claim, as in Polars.
 
 **Derivation** (all proved):
@@ -42,12 +46,32 @@ data. It was removed for three reasons:
 | Total row change | `per_group` on `∅`, or L0·L∞ on any grouping | `MomentBound.total_le`, `momentTotal_le` |
 | `per_group` on `G′` | `per_group` on any coarser `G ⊆ G′`, or the total | `momentPerGroup_le` |
 | L0 on `G` | L0 on any finer `G′ ⊇ G`, or the total; L0 on `∅` is 1 | `momentGroups_le` |
-| Distance order (`covers`) | Every bound of the larger set is implied by the smaller one | `momentBoundsCover_holds`, `MomentBoundsClose.weaken` |
+| Exclusive on `G′` | An exclusive bound on any coarser `G ⊆ G′` | `momentExclusive_holds` |
+| Distance order (`covers`) | Every bound of the larger set, and every exclusive flag, is implied by the smaller one | `momentBoundsCover_holds`, `momentBoundsCover_exclusive`, `MomentBoundsClose.weaken` |
 
 Maps must be total, so a bound set with no derivable total is refused by
 `Value.validDistance`. The typed bridge falls back to `2·maxRows`, which is
 sound because any two members are row-close within it
 (`symmetricClose_of_length`).
+
+## Exclusive groupings
+
+L0 and L∞ describe an individual's own rows. They do not say whether other
+individuals have rows in the same groups, and the insertion factor depends on
+exactly that:
+
+- **Shared group** (a site). The new rows join existing rows. A normalized
+  term moves by up to 3·k·A·B: two cross terms between new and existing rows,
+  and the existing rows' term changing as the divisor grows.
+- **Exclusive group** (a person id). The group was empty, so only the new
+  rows' own product remains: k·A·B.
+
+The old person carrier had exclusivity built in as `privacyUnit`. In the
+table, `id` is an ordinary key column, so the bound declares it:
+`{by: (id,), num_groups: 1, per_group: k, exclusive: true}`.
+
+- The bridge to the row stack ignores the flag; only stage 3 certificates read it, through `momentExclusive`.
+- With the flag, a person who keeps some rows and changes others is compared by removing and re-adding all their rows, and `per_group` must cover all of them. The checks confirm this: one more row for a two-row id is within L∞ 5 and not within L∞ 4.
 
 ## What was built
 
@@ -83,7 +107,7 @@ Key words in length tables are decoded per role, exactly as `MomentBatch.decode?
 
 Word layouts:
 
-- A bound: `k`, then the `k` lanes, then an optional L0, then an optional L∞.
+- A bound: `k`, then the `k` lanes, then an optional L0, then an optional L∞, then the exclusive flag (`0` or `1`).
 - An optional value: `0`, or `1` followed by the value.
 
 **Registry and ABI.** Additions only:
@@ -98,9 +122,9 @@ Word layouts:
 
 - **Python (`_backend.py`):**
   - `_moment_table_space(space, roles, factors=, invariants=)` and `_moment_table_rows(space)`.
-  - A `MOMENT_BOUNDS` branch in `_encode`, so `map` and `check` accept `[{"by": (...), "num_groups": g, "per_group": k}]`.
+  - A `MOMENT_BOUNDS` branch in `_encode`, so `map` and `check` accept `[{"by": (...), "num_groups": g, "per_group": k, "exclusive": True}]`.
   - `_encode_moment_batch` falls back to the table schema.
-- **R (`fitting.R`, `framework.R`):** the same, written as `list(list(by=..., num_groups=..., per_group=...))`.
+- **R (`fitting.R`, `framework.R`):** the same, written as `list(list(by=..., num_groups=..., per_group=..., exclusive=TRUE))`.
 - Both hosts pack a table with the existing unsegmented batch encoder, so there is no new packing path.
 
 ## Checks
@@ -139,13 +163,21 @@ For each run:
   - dropping an id is within `{id: L0 1, L∞ 3}`;
   - a changed row breaks `{id,period: L∞ 1}`.
 
-**Derivation, reading and covers.** 23 checks, including a bound on a non-key column rejected:
+**Exclusive groupings.** 5 checks, decided on the least split that keeps exclusive groups apart:
+
+- dropping an id is within exclusive `{id: L0 1, L∞ 3}`;
+- one more row for a two-row id is within `{id: L0 1, L∞ 3}` without the flag, and not with it;
+- with the flag it is within L∞ 5 (2 removed, 3 added) and not within L∞ 4.
+
+**Derivation, reading and covers.** 32 checks, including a bound on a non-key column rejected:
 
 - the total from L0·L∞, and the tighter of two derivations;
 - a finer `per_group` and a coarser L0;
 - a read round trip, with trailing words and bad option tags refused;
 - underivable sets invalid: L0 only, L∞ on a non-empty grouping only, and the empty set;
-- `covers` in both directions.
+- `covers` in both directions;
+- exclusivity passes to finer groupings only, and an exclusive set covers the same set without the flag but not the reverse;
+- a round trip with the flag, with a bad flag word refused.
 
 **Invariants.** 11 checks:
 
@@ -200,5 +232,5 @@ Everything listed passes on this tree:
 ## Notes for stage 2 onward
 
 - **No routing through `toRows`.** The new compiler must read the table and `d_in` directly. The bridge exists only so the old stack can serve as an oracle.
-- **Pair-compiler insertion factor.** Today's factor of 1 or 3 becomes `num_groups` on the term's key, taken from `d_in`. Certificates that use general L0/L∞ bounds are stage 3 work.
+- **Pair-compiler insertion factor.** Factor 1 applies when the term's outer or inner group is exclusive (`momentExclusive bs lanes`) or a singleton; otherwise 3. `num_groups` 1 does not give factor 1. The certificate must cover a group that is removed and re-added in one step: the change is at most (rows removed + rows added)·A·B, which `per_group` bounds. Certificates that use general L0/L∞ bounds are stage 3 work.
 - **`MomentPairGroup.privacyUnit`.** It is dropped in favour of `key k` on the id column.
