@@ -202,6 +202,21 @@ theorem zFilterPrivacy (E : Env) :
 
 #print axioms zFilterPrivacy
 
+/-- An approximate-RDP filter at order 2, (ε, δ) = (5/2, 1/10). -/
+def rFilter : PureCore.Measurement IntegerDomain IntegerMetric Filtered :=
+  makePrivacyFilter odometer (1 : Nat) (.renyiDP (Numerics.roundUp 2) (5/2) (1/10))
+
+theorem rFilterPrivacy (E : Env) :
+    RosterLeafPrivacy (rFilter.toMeasurementProgram.world E) (input 0) (input 1)
+      (PrivacyBudget.renyiDP (Numerics.roundUp 2) (5/2) (1/10)).toGuarantee :=
+  rFilter.private' E (input 0) (input 1) (1 : Nat) _ adjacent (by
+    have hvalid : (PrivacyBudget.renyiDP (Numerics.roundUp 2) (5/2) (1/10)).valid = true := by
+      decide +kernel
+    simp [rFilter, makePrivacyFilter, filteredProgram, integerCovers]
+    simpa using hvalid)
+
+#print axioms rFilterPrivacy
+
 /-- A filter is a measurement, so an adaptive compositor admits it as a
     child; its map is its budget. -/
 def filterHost : PureCore.Measurement IntegerDomain IntegerMetric (Queryable (PureCore.Measurement IntegerDomain IntegerMetric Filtered) Filtered) :=

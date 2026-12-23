@@ -306,6 +306,75 @@ def wideSession : IO Unit := do
   check ((← pureLoss top 1) == some 0) "a refused release was counted"
   check (reason (← top.invoke noise) == some .exhausted) "the filter answered after it stopped"
 
+/-- An approximate-RDP filter at order 2 with ε = 5/2. -/
+def rFilter : PureCore.Measurement IntegerDomain IntegerMetric
+    (OdometerQueryable Leaf Int (Metric.Distance IntegerMetric)) :=
+  makePrivacyFilter odometer (1 : Nat) (.renyiDP (Numerics.roundUp 2) (5/2) 0)
+
+/-- The Rényi part of a reported loss at order 2: ε and δ. -/
+private def renyiLossAt2 (h : OdometerHandle Leaf Int Nat) : IO (Option (Option Rat × Rat)) := do
+  match ← h.privacyLoss 1 with
+  | .ok (some g) => return g.forward.renyi.map fun b =>
+      ((b.curve #[Numerics.roundUp 2]).bind fun ys =>
+        FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? ys[0], b.delta)
+  | .ok none => return none
+  | .error e => throw (IO.userError s!"loss query refused: {repr e}")
+
+/-- The Rényi filter admits Laplace releases while their cost at order 2
+    fits, then is exhausted. Pure DP ε = 1 costs min(1, 1²·2/2) = 1 at
+    order 2. -/
+def renyiSession : IO (Option (Option Rat × Rat)) := do
+  let (fill, _) ← entropy 4096
+  let top ← invokeWith (.ofFill fill) Host.none rFilter (input 3)
+  check (answered (← top.invoke noise)) "first release refused"
+  check (answered (← top.invoke noise)) "second release refused"
+  let loss ← renyiLossAt2 top
+  check (reason (← top.invoke noise) == some .exhausted) "a release past the budget was admitted"
+  check ((← renyiLossAt2 top) == loss) "a refused release was counted"
+  return loss
+
+/-- A Rényi filter at order 4 with ε = 1/2. -/
+def rFilter4 : PureCore.Measurement IntegerDomain IntegerMetric
+    (OdometerQueryable Leaf Int (Metric.Distance IntegerMetric)) :=
+  makePrivacyFilter odometer (1 : Nat) (.renyiDP (Numerics.roundUp 4) (1/2) 0)
+
+private theorem order2 : FloatLib.Floats.Formats.BinaryInterchange.Model.toRat?
+    (Numerics.roundUp 2) = some 2 := by decide +kernel
+
+/-- A compositor that charges each child its Rényi cost at order 2, with
+    ε = 1. A filter built at order 4 certifies ε at every order up to 4, so
+    it is charged 1/2 here: two fit and a third does not. -/
+def renyiHost : PureCore.Measurement IntegerDomain IntegerMetric
+    (Queryable (PureCore.Measurement IntegerDomain IntegerMetric
+      (OdometerQueryable Leaf Int (Metric.Distance IntegerMetric)))
+      (OdometerQueryable Leaf Int (Metric.Distance IntegerMetric))) :=
+  makeAdaptiveComposition integerDomain integerMetric trivial
+    ((zcdpFilter (1, 0) (by norm_num)).toRenyiAccountant (Numerics.roundUp 2) 2 order2 (by norm_num))
+    (1 : Nat)
+
+def renyiHostSession : IO Unit := do
+  let (fill, _) ← entropy 4096
+  let top ← invokeWith (.ofFill fill) Host.none renyiHost (input 3)
+  let .ok f ← top.eval rFilter4 | throw (IO.userError "a filter at order 4 was refused")
+  -- Laplace with ε = 1/4 is ρ = 1/32 zCDP, which costs 1/8 at order 4.
+  check (answered (← f.invoke (laplace 4 1 (by decide) (by decide)))) "the child filter refused a release"
+  check (answered (← top.eval rFilter4)) "a second filter at order 4 was refused"
+  check (reason (← top.eval rFilter4) == some .refused) "a third filter at order 4 was admitted"
+
+/-- A Rényi filter at order 4 with ε = 3/2. -/
+def rFilter4Wide : PureCore.Measurement IntegerDomain IntegerMetric
+    (OdometerQueryable Leaf Int (Metric.Distance IntegerMetric)) :=
+  makePrivacyFilter odometer (1 : Nat) (.renyiDP (Numerics.roundUp 4) (3/2) 0)
+
+/-- Pure DP caps the Rényi cost: Laplace with ε = 1 costs min(1, 1²·4/2) = 1
+    at order 4, so one release fits in ε = 3/2, where the zCDP route alone
+    (cost 2) would refuse it, and a second does not. -/
+def renyiPureSession : IO Unit := do
+  let (fill, _) ← entropy 4096
+  let top ← invokeWith (.ofFill fill) Host.none rFilter4Wide (input 3)
+  check (answered (← top.invoke noise)) "a release costing ε at order 4 was refused"
+  check (reason (← top.invoke noise) == some .exhausted) "a second release past the budget was admitted"
+
 /-- A bare odometer is released without a budget and reports its loss. -/
 def odometerSession : IO Unit := do
   let (fill, _) ← entropy 4096
@@ -334,6 +403,9 @@ def system : IO Unit := do
   filterSession
   wideSession
   odometerSession
+  IO.println s!"RENYI_LOSS {repr (← renyiSession)}"
+  renyiHostSession
+  renyiPureSession
   let pairs ← (List.range 20).mapM session
   check (pairs.any (· != pairs.head!)) "every session agreed"
   IO.println s!"PURE_RUNTIME_OK {x} {a} {b} {h} {m} {t} {pairs.take 5}"

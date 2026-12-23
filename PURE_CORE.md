@@ -152,11 +152,14 @@ Rust, and filters.
 `PureCore/FullyAdaptive.lean`.
 
 - `PrivacyBudget` is Rust's `PrivacyBudget`: `approxDP ε δ`, `zCDP ρ δ` or
-  `renyiDP α ε δ`. `valid` requires non-negative fields, δ < 1 and α > 1
-  (Rust allows δ = 1; the proofs need the strict bound). `allows b g` reads
-  only the field of `b`'s kind in both directions of `g`; it never converts
-  between measures, and a Rényi budget allows nothing yet. `toGuarantee` is
-  the budget as a guarantee.
+  `renyiDP α ε δ`, with α a float as in Rust. `valid` requires
+  non-negative fields, δ < 1 and a finite α > 1 (Rust allows δ = 1; the
+  proofs need the strict bound). `allows b g` reads only the field of `b`'s
+  kind in both directions of `g`, for Rényi its curve at α; it never
+  converts between measures. `toGuarantee` is the budget as a guarantee; a
+  Rényi budget certifies ε at every order up to α, as in Rust, which holds
+  because Rényi divergence does not decrease with the order
+  (`renyiMoment_order_le`, `PureCore/Renyi.lean`, by Hölder).
 - `OdometerQueryable Q A QU` is Rust's `OdometerQueryable`: a `Queryable`
   with a pure `loss : State → QU → Option PrivacyGuarantee` and a pure
   `exhausted : State → Bool` (default `false`). Its `Observable` instance
@@ -189,7 +192,12 @@ Rust, and filters.
   state is the compositor's ledger of admitted maps, never the children.
   Every child on the space is admitted. Its loss at `d` is defined only if
   every admitted map certifies `d`; it carries the pure-DP sum (rounded up)
-  and the approximate-zCDP loss (ρ summed, δ composed as `1 - Π (1 - δᵢ)`).
+  the approximate-zCDP loss (ρ summed, δ composed as `1 - Π (1 - δᵢ)`), and
+  a Rényi curve: at each order, the children's ε summed and rounded up,
+  with δ composed as for zCDP. A child's Rényi cost is read from its Rényi
+  field, or from its zCDP field, after pure DP ε is promoted to zCDP
+  ρ = ε²/2. A pure-DP bound ε also caps the cost at ε at every order, so a
+  pure child costs `min(ε, ε²α/2)`.
   Its proof compares the filtered release with `fitComposition`, the
   concurrent compositor whose admission is the filter's test on the ledger,
   run under `withSummaryTurns` (`PureCore/HistoryTurns.lean`), a generic
@@ -197,9 +205,9 @@ Rust, and filters.
   the stop, from a summary of the public history. Running a refused child
   and withholding its answer has the same law as not running it, so the
   two views are equal (`fullyAdaptive_view`). `fitComposition` is private
-  by `dpFilter` (as `toApproxAccountant`) for pure DP and by `zcdpFilter`
-  for zCDP; under a Rényi budget it admits nothing and both views are
-  equal.
+  by `dpFilter` (as `toApproxAccountant`) for pure DP, by `zcdpFilter` for
+  zCDP, and by the same scalar filter read at α (`toRenyiAccountant`) for
+  Rényi DP.
 - Both `makeAdaptiveComposition` and `fitComposition` are
   `composition_concurrent`: the compositor for any admission rule whose
   ledger maps onto an accountant state, with each admission a charge. Its
@@ -305,7 +313,7 @@ plain value or a `Handle`, never a `Queryable` or a `Random`.
 
 **Not done:**
 
-- Nested odometers, and a Rényi accountant for Rényi budgets.
+- Nested odometers. Conversions between measures in `allows`.
 - Most transformations of the existing library (only `scale` is bridged),
   float noise and Rényi tables.
 - The foreign interface. The earlier C/Python pilot was removed.

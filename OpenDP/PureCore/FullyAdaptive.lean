@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.PureCore.Odometer
+public import OpenDP.PureCore.Renyi
 
 @[expose] public section
 
@@ -22,9 +23,8 @@ protocol in three steps.
 
 1. The reference is the concurrent composition of the children that fit
    the budget, admitted by the ledger. It is private by the accountant of
-   the budget's kind: `dpFilter` or `zcdpFilter`. A Rényi budget admits
-   nothing, and the reference is private because its views do not depend
-   on the data.
+   the budget's kind: `dpFilter`, `zcdpFilter`, or for a Rényi budget at
+   order α the scalar filter read at α (`toRenyiAccountant`).
 2. Loss queries and every invocation after the filter halts are answered
    from a summary of the public history (`withSummaryTurns`). That keeps
    the contract for any protocol.
@@ -125,12 +125,47 @@ def zcdpStep (d : QU) (acc : Option (Rat × Rat)) (f : QU → Option PrivacyGuar
 def zcdpLoss (l : Ledger QU) (d : QU) : Option (Rat × Rat) :=
   l.foldl (zcdpStep d) (some (0, 0))
 
-/-- The loss of a ledger at `d`, as one guarantee with its pure-DP and
-    zCDP fields. `none` if some child's map does not certify `d`. -/
+/-- Add one child's Rényi cost at the order `o` and distance `d`: ε adds,
+    and δ composes as for zCDP. -/
+def renyiStep (o : Numerics.Binary64) (d : QU) (acc : Option (Rat × Rat))
+    (f : QU → Option PrivacyGuarantee) : Option (Rat × Rat) :=
+  acc.bind fun t => ((f d).bind (PrivacyGuarantee.renyiCost o)).bind fun c =>
+    if 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 < 1 then some (t.1 + c.1, productSlack t.2 c.2) else none
+
+/-- Rényi loss of a ledger at the order `o` and distance `d`. -/
+def renyiLoss (o : Numerics.Binary64) (l : Ledger QU) (d : QU) : Option (Rat × Rat) :=
+  l.foldl (renyiStep o d) (some (0, 0))
+
+/-- A guarantee's Rényi slack: the larger of its two directions' slacks.
+    It does not depend on the order. -/
+def renyiSlackOf (g : PrivacyGuarantee) : Option Rat := do
+  let f ← (renyiOperand g false).compositionRenyi
+  let r ← (renyiOperand g true).compositionRenyi
+  return max f.delta r.delta
+
+/-- Compose one child's Rényi slack. -/
+def renyiSlackStep (d : QU) (acc : Option Rat) (f : QU → Option PrivacyGuarantee) : Option Rat :=
+  acc.bind fun t => ((f d).bind renyiSlackOf).bind fun δ =>
+    if 0 ≤ δ ∧ δ < 1 then some (productSlack t δ) else none
+
+/-- The Rényi slack of a ledger at `d`. -/
+def renyiSlack (l : Ledger QU) (d : QU) : Option Rat :=
+  l.foldl (renyiSlackStep d) (some 0)
+
+/-- The Rényi curve of a ledger at `d`: at each order, the children's
+    costs summed and rounded up, and no bound where some child has none. -/
+def renyiLossCurve (l : Ledger QU) (d : QU) : Curve := fun xs =>
+  some (Vector.ofFn fun i => match renyiLoss xs[i] l d with
+    | some L => Numerics.roundUp L.1
+    | none => Model.posInf FloatFormat.binary64)
+
+/-- The loss of a ledger at `d`, as one guarantee with its pure-DP, zCDP
+    and Rényi fields. `none` if some child's map does not certify `d`. -/
 def compositionLoss (l : Ledger QU) (d : QU) : Option PrivacyGuarantee :=
   if l.all fun f => (f d).isSome then
     some (.symmetric { approxDP := (pureDPLoss l d).map fun e => ⟨Numerics.roundUp e, 0⟩,
-                       zcdp := (zcdpLoss l d).map fun c => ⟨c.1, c.2⟩ })
+                       zcdp := (zcdpLoss l d).map fun c => ⟨c.1, c.2⟩,
+                       renyi := (renyiSlack l d).map fun δ => ⟨renyiLossCurve l d, δ, none⟩ })
   else none
 
 theorem pureDPLoss_append (l : Ledger QU) (f : QU → Option PrivacyGuarantee) (d : QU) :
@@ -140,6 +175,82 @@ theorem pureDPLoss_append (l : Ledger QU) (f : QU → Option PrivacyGuarantee) (
 theorem zcdpLoss_append (l : Ledger QU) (f : QU → Option PrivacyGuarantee) (d : QU) :
     zcdpLoss (l ++ [f]) d = zcdpStep d (zcdpLoss l d) f := by
   simp [zcdpLoss, List.foldl_append]
+
+theorem renyiLoss_append (o : Numerics.Binary64) (l : Ledger QU) (f : QU → Option PrivacyGuarantee)
+    (d : QU) : renyiLoss o (l ++ [f]) d = renyiStep o d (renyiLoss o l d) f := by
+  simp [renyiLoss, List.foldl_append]
+
+theorem renyiSlack_append (l : Ledger QU) (f : QU → Option PrivacyGuarantee) (d : QU) :
+    renyiSlack (l ++ [f]) d = renyiSlackStep d (renyiSlack l d) f := by
+  simp [renyiSlack, List.foldl_append]
+
+theorem renyiStep_eq_some {o : Numerics.Binary64} {d : QU} {acc : Option (Rat × Rat)}
+    {f : QU → Option PrivacyGuarantee} {L : Rat × Rat} (h : renyiStep o d acc f = some L) :
+    ∃ t c, acc = some t ∧ (f d).bind (PrivacyGuarantee.renyiCost o) = some c ∧
+      (0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 < 1) ∧ L = (t.1 + c.1, productSlack t.2 c.2) := by
+  unfold renyiStep at h
+  cases ha : acc with
+  | none => simp [ha] at h
+  | some t =>
+    cases hc : (f d).bind (PrivacyGuarantee.renyiCost o) with
+    | none => simp [ha, hc] at h
+    | some c =>
+      simp only [ha, hc, Option.bind_some] at h
+      split at h
+      next hg => exact ⟨t, c, rfl, rfl, hg, (Option.some.inj h).symm⟩
+      next => contradiction
+
+theorem renyiCost_slack {o : Numerics.Binary64} {g : PrivacyGuarantee} {c : Rat × Rat}
+    (h : g.renyiCost o = some c) : renyiSlackOf g = some c.2 := by
+  unfold PrivacyGuarantee.renyiCost DirectionalGuarantee.renyiCostAt at h
+  unfold renyiSlackOf
+  cases hf : (renyiOperand g false).compositionRenyi with
+  | none => simp [hf] at h
+  | some f =>
+  cases hr : (renyiOperand g true).compositionRenyi with
+  | none => simp [hf, hr] at h
+  | some r =>
+  cases hfy : f.curve #[o] with
+  | none => simp [hf, hfy] at h
+  | some fy =>
+  cases hry : r.curve #[o] with
+  | none => simp [hf, hr, hfy, hry] at h
+  | some ry =>
+  cases hfe : Model.toRat? fy[0] with
+  | none => simp [hf, hr, hfy, hry, hfe] at h
+  | some fe =>
+  cases hre : Model.toRat? ry[0] with
+  | none => simp [hf, hr, hfy, hry, hfe, hre] at h
+  | some re =>
+  simp [hf, hr, hfy, hry, hfe, hre] at h
+  simp [← h]
+
+/-- The slack of a ledger's Rényi loss is its Rényi slack, at every order. -/
+theorem renyiLoss_slack (o : Numerics.Binary64) (l : Ledger QU) (d : QU) {L : Rat × Rat}
+    (h : renyiLoss o l d = some L) : renyiSlack l d = some L.2 := by
+  induction l using List.reverseRecOn generalizing L with
+  | nil => cases Option.some.inj h; rfl
+  | append_singleton l f ih =>
+    rw [renyiLoss_append] at h
+    obtain ⟨t, c, ht, hc, hg, rfl⟩ := renyiStep_eq_some h
+    rw [renyiSlack_append, ih ht]
+    cases hf : f d with
+    | none => simp [hf] at hc
+    | some g =>
+    rw [hf, Option.bind_some] at hc
+    simp only [renyiSlackStep, Option.bind_some, hf, renyiCost_slack hc, hg.2, and_self,
+      ite_true]
+
+theorem renyiLoss_range (o : Numerics.Binary64) (l : Ledger QU) (d : QU) {L : Rat × Rat}
+    (h : renyiLoss o l d = some L) : 0 ≤ L.1 ∧ 0 ≤ L.2 ∧ L.2 < 1 := by
+  induction l using List.reverseRecOn generalizing L with
+  | nil => cases Option.some.inj h; exact ⟨le_rfl, le_rfl, zero_lt_one⟩
+  | append_singleton l f ih =>
+    rw [renyiLoss_append] at h
+    obtain ⟨t, c, ht, _, ⟨hc1, hc2, hc3⟩, rfl⟩ := renyiStep_eq_some h
+    obtain ⟨ht1, ht2, ht3⟩ := ih ht
+    refine ⟨add_nonneg ht1 hc1, ?_, ?_⟩ <;> unfold productSlack <;>
+      nlinarith [mul_pos (sub_pos.mpr ht3) (sub_pos.mpr hc3)]
 
 theorem pureDPStep_eq_some {d : QU} {acc : Option Rat} {f : QU → Option PrivacyGuarantee} {L : Rat}
     (h : pureDPStep d acc f = some L) :
@@ -238,9 +349,36 @@ theorem allowsLoss_zCDP {r δ : Rat} {l : Ledger QU} {d : QU}
       exact h.1
   · contradiction
 
-theorem allowsLoss_renyiDP (a e δ : Rat) (g : Option PrivacyGuarantee) :
-    (PrivacyBudget.renyiDP a e δ).allowsLoss g = false := by
-  cases g <;> rfl
+/-- A Rényi budget allows a ledger's loss only if its Rényi loss at the
+    budget's order is within `(ε, δ)`. -/
+theorem allowsLoss_renyiDP {o : Numerics.Binary64} {e δ : Rat} {l : Ledger QU} {d : QU}
+    (h : (PrivacyBudget.renyiDP o e δ).allowsLoss (compositionLoss l d) = true) :
+    ∃ L, renyiLoss o l d = some L ∧ L.1 ≤ e ∧ L.2 ≤ δ := by
+  unfold compositionLoss at h
+  split at h
+  · cases hs : renyiSlack l d with
+    | none =>
+      simp [PrivacyBudget.allowsLoss, PrivacyBudget.allows, PrivacyGuarantee.symmetric, hs,
+        PrivacyBudget.fitsRenyi] at h
+    | some s =>
+      simp only [PrivacyBudget.allowsLoss, PrivacyBudget.allows, PrivacyGuarantee.symmetric, hs,
+        Option.map_some, PrivacyBudget.fitsRenyi, Bool.and_eq_true, decide_eq_true_eq,
+        renyiLossCurve] at h
+      obtain ⟨⟨h1, hδ⟩, _⟩ := h
+      cases hl : renyiLoss o l d with
+      | none =>
+        simp only [Vector.getElem_ofFn, Fin.getElem_fin, List.getElem_toArray,
+          List.getElem_singleton, hl] at h1
+        have hinf : Model.toRat? (Model.posInf FloatFormat.binary64) = none := by decide
+        simp [hinf] at h1
+      | some L =>
+        refine ⟨L, rfl, ?_, (Option.some.inj ((renyiLoss_slack o l d hl).symm.trans hs)) ▸ hδ⟩
+        simp only [Vector.getElem_ofFn, Fin.getElem_fin, List.getElem_toArray,
+          List.getElem_singleton, hl] at h1
+        split at h1
+        next t ht => exact (roundUp_le ht).trans (of_decide_eq_true h1)
+        next => contradiction
+  · contradiction
 
 end Loss
 
@@ -382,28 +520,71 @@ theorem fitComposition_private (x y : ValidInput domain)
       field_simp
       ring
     next => contradiction
-  | renyiDP a e δ =>
-    obtain ⟨_, he, hδ, hδ1⟩ : 1 < a ∧ 0 ≤ e ∧ 0 ≤ δ ∧ δ < 1 := of_decide_eq_true hvalid
-    let P := fitComposition (TO := TO) E domain metric d_in (.renyiDP a e δ)
-    have refuse (z : ValidInput domain) (s : P.State) (q) (hs : s.2 = []) :
-        P.step z s q = Law.dirac (s, none) := by
-      rcases q with m | ⟨k, q⟩
-      · simp only [P, fitComposition, concurrentProtocol, concurrentStep, compositionCharge,
-          fitAdmit, allowsLoss_renyiDP, Bool.false_eq_true, ite_false, ite_self]
-      · simp only [P, fitComposition, concurrentProtocol, concurrentStep, hs,
-          List.getElem?_nil]
-    refine RosterLeafPrivacy.renyi_of_views_eq _ x y a e δ he hδ hδ1 fun analyst n =>
-      Protocol.view_refinement_on P P id (fun s => s.2 = []) x y (Law.push_id _) ?_ ?_ ?_ analyst n
-    · intro s hs
-      rw [Law.dirac_ne_zero hs]
-    · intro s q hs
-      change _ = P.step y s q
-      rw [refuse x s q hs, refuse y s q hs, Law.dirac_push]
-      rfl
-    · intro s q t b hs hne
-      rw [refuse x s q hs] at hne
-      cases Law.dirac_ne_zero hne
-      exact hs
+  | renyiDP o e δ =>
+    cases ho : Model.toRat? o with
+    | none => simp [PrivacyBudget.valid, ho] at hvalid
+    | some α =>
+    obtain ⟨h1, he, hδ, hδ1⟩ : 1 < α ∧ 0 ≤ e ∧ 0 ≤ δ ∧ δ < 1 := by
+      simpa [PrivacyBudget.valid, ho] using hvalid
+    let z := zcdpFilter (e, δ) ⟨he, hδ, hδ1⟩
+    let a : Accountant.{max 1 u, 0, v, w} := z.toRenyiAccountant o α ho h1
+    let remaining (L : Rat × Rat) (h : L.1 ≤ e ∧ L.2 ≤ δ ∧ 0 ≤ L.2) : z.State :=
+      ⟨(e - L.1, (δ - L.2) / (1 - L.2)), sub_nonneg.mpr h.1,
+        div_nonneg (sub_nonneg.mpr h.2.1) (by linarith),
+        (div_le_one (by linarith)).mpr (by linarith)⟩
+    let project : Ledger (Metric.Distance K) → z.State := fun l =>
+      match renyiLoss o l d_in with
+      | some L => if h : L.1 ≤ e ∧ L.2 ≤ δ ∧ 0 ≤ L.2 then remaining L h else z.initial
+      | none => z.initial
+    have hproject (l : Ledger (Metric.Distance K)) (L : Rat × Rat) (hL : renyiLoss o l d_in = some L)
+        (h : L.1 ≤ e ∧ L.2 ≤ δ ∧ 0 ≤ L.2) : project l = remaining L h := by
+      unfold project
+      rw [hL]
+      exact dite_eq_left_of_eq_true (eq_true h)
+    have hguarantee : a.guarantee = (PrivacyBudget.renyiDP o e δ).toGuarantee := rfl
+    rw [← hguarantee]
+    refine composition_concurrent E domain metric a d_in (fitAdmit d_in (.renyiDP o e δ)) []
+      project (by
+        rw [hproject [] (0, 0) rfl ⟨he, hδ, le_rfl⟩]
+        apply Subtype.ext
+        change ((e - 0, (δ - 0) / (1 - 0)) : Rat × Rat) = (e, δ)
+        simp) ?_ x y near
+    intro l m next h
+    unfold fitAdmit at h
+    split at h
+    next hal =>
+      cases Option.some.inj h
+      obtain ⟨L', hL', h1, h2⟩ := allowsLoss_renyiDP hal
+      have hnext := hL'
+      rw [renyiLoss_append] at hL'
+      obtain ⟨L, c, hL, hc, ⟨c1, c2, c3⟩, rfl⟩ := renyiStep_eq_some hL'
+      obtain ⟨L1, L2, L3⟩ := renyiLoss_range _ _ _ hL
+      simp only at h1 h2
+      have hps : L.2 ≤ productSlack L.2 c.2 := by unfold productSlack; nlinarith
+      have hden : 0 < 1 - L.2 := by linarith
+      have hfit : 0 ≤ c.1 ∧ c.1 ≤ e - L.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ (δ - L.2) / (1 - L.2) ∧
+          (δ - L.2) / (1 - L.2) < 1 := by
+        refine ⟨c1, by linarith, c2, (le_div_iff₀ hden).mpr ?_, (div_lt_one hden).mpr (by linarith)⟩
+        unfold productSlack at h2
+        nlinarith
+      change (((m.map d_in).bind (PrivacyGuarantee.renyiCost o)).bind
+        fun c => z.charge (project l) c) = some (project (l ++ [m.map]))
+      rw [hc, hproject l L hL ⟨by linarith, by linarith, L2⟩,
+        hproject _ _ hnext ⟨h1, h2, L2.trans hps⟩]
+      simp only [Option.bind_some, z, zcdpFilter, remaining, scalarBudgetCharge, hfit, and_self,
+        ite_true, Option.pbind_some]
+      congr 1
+      apply Subtype.ext
+      have hc' : (1 : Rat) - c.2 ≠ 0 := by linarith
+      have hps' : (1 : Rat) - productSlack L.2 c.2 ≠ 0 := by
+        unfold productSlack
+        nlinarith [mul_pos hden (sub_pos.mpr c3)]
+      refine Prod.ext (by simp only; ring) ?_
+      simp only
+      unfold productSlack at hps' ⊢
+      field_simp
+      ring
+    next => contradiction
 
 /-- The filter's state, replayed from the public history: the ledger and
     whether it has halted. Each invocation updates it as the filter does,
