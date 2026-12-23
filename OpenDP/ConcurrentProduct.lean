@@ -2076,7 +2076,7 @@ private theorem restrictedRoster_view [DecidableEq I] (child : I → Protocol X 
     · cases hc : fixedRosterCharge r i with
       | none => simp [restrictedRosterCharge,hi]
       | some t => exact (hi (hr i (fixedRosterCharge_cons hc ▸ List.mem_cons_self))).elim
-  have pushState {B : Type} (law : Law B) (f : B → ConcurrentState child (List I) × ConcurrentAnswer A)
+  have pushState {B : Type _} (law : Law B) (f : B → ConcurrentState child (List I) × ConcurrentAnswer A)
       (a : ConcurrentState child (List I) × ConcurrentAnswer A) (r : List I) (eq : ∀ t, (f t).1.1 = r)
       (nz : law.push f a ≠ 0) : a.1.1 = r := by
     by_contra h

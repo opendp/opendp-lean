@@ -109,7 +109,7 @@ def publicTurnCalls : History (Q ⊕ R) (A ⊕ B) → History Q A
   | (.inl q,.inl a)::h => (q,a)::publicTurnCalls h
   | _::h => publicTurnCalls h
 
-private theorem nonzero_term {S : Type} (f : S → ℝ≥0∞) (h : (∑' s,f s) ≠ 0) : ∃ s, f s ≠ 0 := by
+private theorem nonzero_term {S : Type*} (f : S → ℝ≥0∞) (h : (∑' s,f s) ≠ 0) : ∃ s, f s ≠ 0 := by
   classical
   by_contra no
   exact h (tsum_eq_zero_iff.mpr fun s => by_contra fun nz => no ⟨s,nz⟩)

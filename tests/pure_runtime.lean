@@ -1,0 +1,249 @@
+import OpenDP.PureRuntime
+
+open OpenDP OpenDP.PureCore OpenDP.PureCore.Runtime OpenDP.PureCore.Runtime.Testing
+
+/-! The runtime hands out handles only. Every handle of a release routes
+through one root cell that executes `Observable.step`. -/
+
+private abbrev input := integerInput
+
+abbrev Leaf := PureCore.Measurement IntegerDomain IntegerMetric Int
+abbrev Composed := Queryable Leaf Int
+
+def noise : Leaf := laplace 1 1 (by decide) (by decide)
+
+def hostNoise : Leaf := hostLaplace "laplace" 1 1 (by decide) (by decide)
+
+def inner : PureCore.Measurement IntegerDomain IntegerMetric Composed :=
+  makeAdaptiveComposition integerDomain integerMetric trivial
+    (dpFixed [1, 1] (by simp)).toAccountant (1 : Nat)
+
+def outer : PureCore.Measurement IntegerDomain IntegerMetric
+    (Queryable (PureCore.Measurement IntegerDomain IntegerMetric Composed) Composed) :=
+  makeAdaptiveComposition integerDomain integerMetric trivial
+    (dpFixed [2, 2] (by simp)).toAccountant (1 : Nat)
+
+private def stream (i : Nat) : UInt8 := UInt8.ofNat (i * 167 + 13)
+
+/-- A byte source over `stream` that hands out `chunk` bytes per call while
+    `budget` lasts, then nothing. -/
+private def source (chunk : Nat) (pos budget : IO.Ref Nat) : IO ByteArray := do
+  let n := min chunk (← budget.get)
+  let p ← pos.get
+  pos.set (p + n)
+  budget.modify (· - n)
+  return ⟨(Array.range n).map fun i => stream (p + i)⟩
+
+private def entropy (chunk : Nat) (budget : Nat := 1000000) (start : Nat := 0) :
+    IO (IO ByteArray × IO.Ref Nat) := do
+  let pos ← IO.mkRef start
+  let left ← IO.mkRef budget
+  return (source chunk pos left, left)
+
+private def check (ok : Bool) (msg : String) : IO Unit :=
+  unless ok do throw (IO.userError msg)
+
+/-- One draw is the same whatever the refill size, and equals the draw of
+    the tape semantics on the same bytes: the tape is extended, never
+    restarted. Checked at many stream offsets, which must not all agree. -/
+def chunkInvariance : IO (List Int) := do
+  let mut seen : List Int := []
+  for start in List.range 40 do
+    let tape := Compact.cursor ((List.range 4096).map fun i =>
+      ⟨(stream (start + i)).toNat, (stream (start + i)).toNat_lt⟩)
+    let some (expected, _) := (noise.invoke (input 3)).run tape | throw (IO.userError "tape too short")
+    for chunk in [1, 2, 7, 4096] do
+      let (fill, _) ← entropy chunk (start := start)
+      let got : Int ← invokeWith (.ofFill fill) Host.none noise (input 3)
+      check (got == expected) s!"offset {start}, chunk {chunk}: {got} ≠ {expected}"
+    -- The production driver, `runBuffered` on a file handle, as `invoke` uses it.
+    let (h, path) ← IO.FS.createTempFile
+    h.write ⟨(Array.range 4096).map fun i => stream (start + i)⟩
+    h.flush
+    let got : Int ← invokeWith (.ofHandle (← IO.FS.Handle.mk path .read)) Host.none noise (input 3)
+    IO.FS.removeFile path
+    check (got == expected) s!"offset {start}, buffered: {got} ≠ {expected}"
+    unless seen.contains expected do seen := seen ++ [expected]
+  check (seen.length > 1) "every draw agreed"
+  return seen
+
+/-- The outer compositor admits two inner compositors and refuses a third.
+    The first inner admits two Laplace releases and refuses a third. -/
+def nested : IO (Int × Int) := do
+  let (fill, _) ← entropy 4096
+  let top ← invokeWith (.ofFill fill) Host.none outer (input 3)
+  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused first")
+  let some a ← child.eval noise | throw (IO.userError "inner refused first")
+  let some b ← child.eval noise | throw (IO.userError "inner refused second")
+  check (← child.eval noise).isNone "inner admitted a third release"
+  let some second ← top.eval _root_.inner | throw (IO.userError "outer refused second")
+  check (← second.eval noise).isSome "second inner refused"
+  check (← top.eval _root_.inner).isNone "outer admitted a third compositor"
+  return (a, b)
+
+/-- Entropy fails in a release from the inner compositor, after its charge.
+    The failing call throws. Afterwards every handle of the release refuses,
+    including the outer one, even with entropy restored: the earlier state
+    (one slot left in the inner, one in the outer) is not restored. -/
+def poison : IO Unit := do
+  let (fill, budget) ← entropy 1
+  let top ← invokeWith (.ofFill fill) Host.none outer (input 3)
+  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused")
+  check (← child.eval noise).isSome "first release refused"
+  budget.set 0
+  let failed ← try (do let _ ← child.eval noise; pure false) catch _ => pure true
+  check failed "a release without entropy succeeded"
+  budget.set 1000000
+  check (← child.eval noise).isNone "poisoned inner answered"
+  check (← top.eval _root_.inner).isNone "poisoned outer answered"
+
+/-- An analyst passed to the library: open an inner compositor, release
+    and read two Laplace values, then ask for a third. Handle indices are
+    those the release assigns: the inner compositor is handle 0 of the root,
+    and its releases are its handles 0 and 1. -/
+def script : List (ConcurrentQuery (PureCore.Measurement IntegerDomain IntegerMetric Composed)
+    (ConcurrentQuery Leaf Unit)) :=
+  [.inl _root_.inner, .inr (0, .inl noise), .inr (0, .inr (0, ())),
+   .inr (0, .inl noise), .inr (0, .inr (1, ())), .inr (0, .inl noise)]
+
+def analyst : Analyst (Observable.Query (Queryable (PureCore.Measurement IntegerDomain IntegerMetric Composed) Composed))
+    (Observable.Answer (Queryable (PureCore.Measurement IntegerDomain IntegerMetric Composed) Composed)) :=
+  fun h => script[h.length]?
+
+abbrev Answers := List (ConcurrentAnswer (ConcurrentAnswer Int))
+
+/-- The same session, once as one draw through `interact` and once through
+    handles, on the same byte source. With one byte per refill neither run
+    leaves bytes unused, so both consume the same stream. -/
+def session (start : Nat) : IO (Int × Int) := do
+  let (fill, _) ← entropy 1 (start := start)
+  let answers : Answers ← interactWith (.ofFill fill) Host.none outer (input 3) analyst 10
+    fun h => (h.reverse.map Prod.snd : Answers)
+  let [some (.inl 0), some (.inr (some (.inl 0))), some (.inr (some (.inr a))),
+       some (.inr (some (.inl 1))), some (.inr (some (.inr b))), some (.inr none)] := answers
+    | throw (IO.userError s!"unexpected transcript {repr answers}")
+  let (fill, _) ← entropy 1 (start := start)
+  let top ← invokeWith (.ofFill fill) Host.none outer (input 3)
+  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused")
+  let some a' ← child.eval noise | throw (IO.userError "inner refused first")
+  let some b' ← child.eval noise | throw (IO.userError "inner refused second")
+  check (← child.eval noise).isNone "inner admitted a third release"
+  let a' : Int := a'
+  let b' : Int := b'
+  check (a == a' && b == b') s!"interact gave {a} {b}, handles gave {a'} {b'}"
+  -- The exported entry point, on the system source.
+  let n : Nat ← Runtime.interact outer (input 3) analyst 10 fun h => h.length
+  check (n == 6) s!"system session had {n} exchanges"
+  return (a, b)
+
+/-- A host "laplace" that draws discrete Laplace noise from the system
+    source and logs every call it receives. -/
+private def loggingHost (log : IO.Ref (List (String × Int))) : Host := fun name x => do
+  log.modify (· ++ [(name, x)])
+  let lap := makeDiscreteLaplace integerDomain integerMetric 1 1 (by decide) (by decide)
+  (Entropy.ofHandle (← Entropy.openSource)).draw (lap.eval x)
+
+/-- A host release inside a compositor next to a built-in one. The host
+    receives the private input once per admitted host query and never for a
+    refused one. -/
+def hostCalls : IO Int := do
+  let log ← IO.mkRef []
+  let (fill, _) ← entropy 4096
+  let top ← invokeWith (.ofFill fill) (loggingHost log) outer (input 3)
+  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused")
+  let some a ← child.eval hostNoise | throw (IO.userError "host release refused")
+  check (← child.eval noise).isSome "built-in release refused"
+  check (← child.eval hostNoise).isNone "a third release was admitted"
+  let calls ← log.get
+  check (calls == [("laplace", 3)]) s!"host calls {calls}"
+  return a
+
+/-- A host failure after the charge poisons every handle of the release. -/
+def hostFailure : IO Unit := do
+  let (fill, _) ← entropy 4096
+  let failing : Host := fun _ _ => throw (IO.userError "host failed")
+  let top ← invokeWith (.ofFill fill) failing outer (input 3)
+  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused")
+  let failed ← try (do let _ ← child.eval hostNoise; pure false) catch _ => pure true
+  check failed "a failing host call succeeded"
+  check (← child.eval noise).isNone "poisoned inner answered"
+  check (← top.eval _root_.inner).isNone "poisoned outer answered"
+
+abbrev Mixed := Int ⊕ Composed
+
+def mixed : PureCore.Measurement IntegerDomain IntegerMetric
+    (Queryable (PureCore.Measurement IntegerDomain IntegerMetric Mixed) Mixed) :=
+  makeAdaptiveComposition integerDomain integerMetric trivial
+    (dpFixed [1, 1, 2] (by simp)).toAccountant (1 : Nat)
+
+/-- One compositor admits a built-in release, a host release and an inner
+    compositor, then refuses a fourth child. -/
+def mixedSession : IO (Int × Int × Int) := do
+  let log ← IO.mkRef []
+  let (fill, _) ← entropy 4096
+  let top ← invokeWith (.ofFill fill) (loggingHost log) mixed (input 3)
+  let some r ← top.eval noise.inl | throw (IO.userError "built-in refused")
+  let a : Int ← r.left
+  let some r ← top.eval hostNoise.inl | throw (IO.userError "host refused")
+  let b : Int ← r.left
+  let some r ← top.eval (_root_.inner.inr (A := Int)) | throw (IO.userError "inner refused")
+  let child ← r.right
+  let some c ← child.eval noise | throw (IO.userError "inner child refused")
+  let c : Int := c
+  check (← top.eval noise.inl).isNone "a fourth child was admitted"
+  check ((← log.get).length == 1) "host called other than once"
+  return (a, b, c)
+
+/-- A host transformation into the integers 0 to 10, chained into Laplace
+    noise on that range. -/
+def bounded : IntegerDomain := { bounds := { lower := some 0, upper := some 10 } }
+
+def hostClamp : PureCore.Transformation IntegerDomain IntegerMetric IntegerDomain IntegerMetric :=
+  .foreignChecked "clamp" integerDomain integerMetric trivial bounded integerMetric trivial (·.val) id
+    bounded.memberDecidable some 0 (@of_decide_eq_true _ (bounded.memberDecidable 0) rfl)
+
+def hostChain : Leaf :=
+  (Measurement.ofSampler (makeDiscreteLaplace bounded integerMetric 1 1 (by decide) (by decide))).chain
+    hostClamp rfl rfl
+
+/-- A host "clamp". An escaping one replies outside the declared range. -/
+private def clampHost (log : IO.Ref (List (String × Int))) (escape : Bool) : Host := fun name x => do
+  log.modify (· ++ [(name, x)])
+  return if escape then 20 else max 0 (min 10 x)
+
+/-- The chained release calls the host once. A reply outside the output
+    domain fails the release and poisons the compositor that admitted it. -/
+def transformationSession : IO Int := do
+  let log ← IO.mkRef []
+  let (fill, _) ← entropy 4096
+  let a : Int ← invokeWith (.ofFill fill) (clampHost log false) hostChain (input 3)
+  check ((← log.get) == [("clamp", 3)]) s!"host calls {← log.get}"
+  let escaping : IO Int := invokeWith (.ofFill fill) (clampHost log true) hostChain (input 3)
+  let failed ← try (do let _ ← escaping; pure false) catch _ => pure true
+  check failed "an escaping reply was released"
+  let top ← invokeWith (.ofFill fill) (clampHost log true) outer (input 3)
+  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused")
+  let failed ← try (do let _ ← child.eval hostChain; pure false) catch _ => pure true
+  check failed "an escaping reply was released in a compositor"
+  check (← child.eval noise).isNone "poisoned inner answered"
+  check (← top.eval _root_.inner).isNone "poisoned outer answered"
+  return a
+
+/-- The exported entry point draws from the system source. -/
+def system : IO Unit := do
+  let top ← invoke outer (input 3)
+  let some child ← top.eval _root_.inner | throw (IO.userError "outer refused")
+  check (← child.eval noise).isSome "inner refused"
+
+#eval do
+  let x ← chunkInvariance
+  system
+  let (a, b) ← nested
+  poison
+  let h ← hostCalls
+  let m ← mixedSession
+  hostFailure
+  let t ← transformationSession
+  let pairs ← (List.range 20).mapM session
+  check (pairs.any (· != pairs.head!)) "every session agreed"
+  IO.println s!"PURE_RUNTIME_OK {x} {a} {b} {h} {m} {t} {pairs.take 5}"

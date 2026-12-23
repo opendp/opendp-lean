@@ -52,7 +52,7 @@ public import OpenDP.Dynamic.Reporting
 public import OpenDP.Dynamic.Interchange
 public import OpenDP.Dynamic.Noise
 public import OpenDP.PureCore
-public import OpenDP.PureCore.ABI
+public import OpenDP.PureRuntime
 
 @[expose] public section
 

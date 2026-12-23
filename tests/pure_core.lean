@@ -1,150 +1,201 @@
-import OpenDP.PureCore.LaplaceFilter
+import OpenDP.PureCore
 
-open OpenDP OpenDP.PureCore OpenDP.PureCore.Runtime
+open OpenDP OpenDP.PureCore
+
+/-! Compositors take measurements as queries and return each output to the
+analyst. A compositor is a measurement, so it can be the query of another
+compositor; the returned child queryable keeps its own state. -/
 
 private abbrev input := integerInput
-private def accountant : Accountant := (dpFilter 2 (by decide)).toAccountant
-private def fixed : Accountant := (dpFixed [2,2] (by simp)).toAccountant
-private def scaleOne : { s : Nat // 0 < s } := ⟨1, by decide⟩
 
-/-- The native startup and routing transcript for these parameters has a
-    closed mathematical core: the fixed parent reserves a filter's full
-    cap, and the child can select Laplace requests at any history. -/
-theorem nestedLaplacePrivacy (analyst : Analyst
-    (ConcurrentQuery Unit (ConcurrentQuery LaplaceIndex Unit))
-    (ConcurrentAnswer (ConcurrentAnswer (Except LaplaceFailure Int)))) (n : Nat) :
-    let m := (nestedSpec 1 fixed accountant).val
-    let p := m.machine.protocol
+abbrev Leaf := PureCore.Measurement IntegerDomain IntegerMetric Int
+/-- The queryable a compositor of leaves returns. -/
+abbrev Composed := Queryable Leaf Int
+
+def noise : Leaf := laplace 1 1 (by decide) (by decide)
+
+/-- The same map, released by the host component "laplace". It has the
+    type of `noise`, so a compositor admits either. -/
+def hostNoise : Leaf := hostLaplace "laplace" 1 1 (by decide) (by decide)
+
+/-- Two pure-DP slots of ε = 1 each, at input distance 1. -/
+def inner : PureCore.Measurement IntegerDomain IntegerMetric Composed :=
+  makeAdaptiveComposition integerDomain integerMetric trivial
+    (dpFixed [1, 1] (by simp)).toAccountant (1 : Nat)
+
+/-- An outer compositor whose queries are compositors. -/
+def outer : PureCore.Measurement IntegerDomain IntegerMetric (Queryable (PureCore.Measurement IntegerDomain IntegerMetric Composed) Composed) :=
+  makeAdaptiveComposition integerDomain integerMetric trivial
+    (dpFixed [2, 2] (by simp)).toAccountant (1 : Nat)
+
+private theorem adjacent : MetricSpace.close integerDomain integerMetric (input 0).val (input 1).val (1 : Nat) := by
+  change integralRadiusClose (1 : Nat) (integerAbsoluteClose (A := Int) 0 1)
+  rw [integralRadiusClose_nat]
+  change (0 : Int) ≤ 1+1 ∧ (1 : Int) ≤ 0+1
+  decide
+
+/-- Every adaptive interaction with the outer compositor, with the inner
+    compositors it returns and with their releases, is 4-DP. The releases
+    may be host-called (`hostNoise` below): the bound holds in every
+    environment whose host components meet their claims. -/
+theorem nestedPrivacy (E : Env) :
+    RosterLeafPrivacy (outer.toMeasurementProgram.world E) (input 0) (input 1)
+      (.pureDP (Numerics.roundUp 4)) := by
+  refine outer.private' E (input 0) (input 1) (1 : Nat) _ adjacent ?_
+  simp [outer, makeAdaptiveComposition, adaptiveCompositionProgram, dpFixed, DPAccountant.toAccountant,
+    integerCovers]
+  norm_num
+
+#print axioms nestedPrivacy
+
+/-- A host release on its own: its privacy is its component's claim, which
+    every environment meets. -/
+theorem hostPrivacy (E : Env) :
+    RosterLeafPrivacy (hostNoise.toMeasurementProgram.world E) (input 0) (input 1)
+      ((makeDiscreteLaplace integerDomain integerMetric 1 1 (by decide) (by decide)).map (1 : Nat)).clamp :=
+  hostNoise.private' E (input 0) (input 1) (1 : Nat) _ adjacent rfl
+
+#print axioms hostPrivacy
+
+/-- Environments exist, so the theorems above are not vacuous. -/
+example : Nonempty Env := Env.nonempty
+
+theorem outer_map : outer.map (1 : Nat) = some (.pureDP (Numerics.roundUp 4)) := by
+  simp [outer, makeAdaptiveComposition, adaptiveCompositionProgram, dpFixed, DPAccountant.toAccountant,
+    integerCovers]
+  norm_num
+
+/-- The transcript of any analyst run by the library is 4-DP. -/
+theorem nestedInteraction (E : Env)
+    (analyst : Analyst _ _) (n : Nat) :
     (PrivacyGuarantee.pureDP (Numerics.roundUp 4)).Holds
-      (p.view (input 0) analyst n) (p.view (input 1) analyst n) := by
-  apply ((nestedSpec 1 fixed accountant).val.private' (input 0) (input 1) (1 : Nat) _ ?_ ?_).views analyst n
-  · change integralRadiusClose (1 : Nat) (integerAbsoluteClose (A := Int) 0 1)
-    rw [integralRadiusClose_nat]
-    change (0 : Int) ≤ 1+1 ∧ (1 : Int) ≤ 0+1
-    decide
-  · simp [nestedSpec, composeInteger, compose, fixed, dpFixed, DPAccountant.toAccountant,
-      integerCovers]
-    norm_num
+      ((outer.interact (input 0) analyst n).law E) ((outer.interact (input 1) analyst n).law E) :=
+  outer.interact_private E (input 0) (input 1) adjacent outer_map analyst n
 
-theorem nestedLaplaceReportsPrivacy :
-    let p := (nestedSpec 1 fixed accountant).val.machine.protocol
-    (p.withPublicTurns (nestedReportAfter 1 fixed accountant)).TranscriptPrivate
-      (input 0) (input 1) (.pureDP (Numerics.roundUp 4)) := by
-  exact Protocol.withPublicTurns_private _ _ _ _ _ nestedLaplacePrivacy
+#print axioms nestedInteraction
 
-#print axioms nestedLaplaceReportsPrivacy
+/-- Children with different outputs: a compositor whose outputs are either
+    an integer or an inner compositor, like OpenDP's `AnyMeasurement`. -/
+abbrev Mixed := Int ⊕ Composed
 
-/-- Positive slack: a fixed-slot approximate-zCDP parent admits child
-    approximate-zCDP filters, each with positive δ, that in turn admit
-    Laplace releases (promoted from pure DP to zCDP). The closure theorem
-    must build mechanism-level mixture witnesses for every admitted child. -/
-private def zParent : Accountant := (zcdpFixed [(1,1/10),(1,1/10)] (by norm_num)).toAccountant
-private def zChild : Accountant := (zcdpFilter (1,1/10) (by norm_num)).toAccountant
+def mixed : PureCore.Measurement IntegerDomain IntegerMetric
+    (Queryable (PureCore.Measurement IntegerDomain IntegerMetric Mixed) Mixed) :=
+  makeAdaptiveComposition integerDomain integerMetric trivial
+    (dpFixed [1, 1, 2] (by simp)).toAccountant (1 : Nat)
 
-theorem nestedZCDPPrivacy :
-    let p := (nestedSpec 1 zParent zChild).val.machine.protocol
-    InteractivePrivacy p (input 0) (input 1)
-      (.symmetric { zcdp := some ⟨2, productSlack (1/10) (productSlack (1/10) 0)⟩ }) := by
-  apply (nestedSpec 1 zParent zChild).val.private' (input 0) (input 1) (1 : Nat) _ ?_ ?_
-  · change integralRadiusClose (1 : Nat) (integerAbsoluteClose (A := Int) 0 1)
-    rw [integralRadiusClose_nat]
-    change (0 : Int) ≤ 1+1 ∧ (1 : Int) ≤ 0+1
-    decide
-  · simp [nestedSpec, composeInteger, compose, zParent, zcdpFixed, ZCDPAccountant.toAccountant,
-      integerCovers, scalarMixtureTotal]
-    norm_num
+/-- Its queries: a built-in release, a host release and an inner compositor. -/
+def mixedQueries : List (PureCore.Measurement IntegerDomain IntegerMetric Mixed) :=
+  [noise.inl, hostNoise.inl, _root_.inner.inr]
 
-theorem nestedZCDPReportsPrivacy :
-    let p := (nestedSpec 1 zParent zChild).val.machine.protocol
-    (p.withPublicTurns (nestedReportAfter 1 zParent zChild)).TranscriptPrivate (input 0) (input 1)
-      (.symmetric { zcdp := some ⟨2, productSlack (1/10) (productSlack (1/10) 0)⟩ }) :=
-  Protocol.withPublicTurns_private _ _ _ _ _ nestedZCDPPrivacy.views
+theorem mixedPrivacy (E : Env) :
+    RosterLeafPrivacy (mixed.toMeasurementProgram.world E) (input 0) (input 1)
+      (.pureDP (Numerics.roundUp 4)) := by
+  refine mixed.private' E (input 0) (input 1) (1 : Nat) _ adjacent ?_
+  simp [mixed, makeAdaptiveComposition, adaptiveCompositionProgram, dpFixed, DPAccountant.toAccountant,
+    integerCovers]
+  norm_num
 
-#print axioms nestedZCDPReportsPrivacy
+#print axioms mixedPrivacy
 
-/-- Positive slack under adaptive selection: the parent's open catalogue
-    lets the analyst pick, after any history, the (ρ, δ) cap of the next
-    child filter, with δ > 0. -/
-private abbrev ZBudget := { b : Rat × Rat // 0 ≤ b.1 ∧ 0 < b.2 ∧ b.2 < 1 }
+/-- The same nesting with an approximate-zCDP measure, and δ > 0 at both levels. -/
+def zInner : PureCore.Measurement IntegerDomain IntegerMetric (Queryable Leaf Int) :=
+  makeAdaptiveComposition integerDomain integerMetric trivial
+    (zcdpFixed [(1/2, 1/10)] (by norm_num)).toAccountant (1 : Nat)
 
-private def zChildOf (b : ZBudget) : Accountant :=
-  (zcdpFilter b.val ⟨b.property.1, b.property.2.1.le, b.property.2.2⟩).toAccountant
+def zOuter : PureCore.Measurement IntegerDomain IntegerMetric
+    (Queryable (PureCore.Measurement IntegerDomain IntegerMetric (Queryable Leaf Int)) (Queryable Leaf Int)) :=
+  makeAdaptiveComposition integerDomain integerMetric trivial
+    (zcdpFixed [(1, 1/5), (1, 1/5)] (by norm_num)).toAccountant (1 : Nat)
 
-private def adaptiveSpec :=
-  composeInteger 1 zParent (fun b : ZBudget => filterSpec 1 (zChildOf b))
+/-- Two slots of (ρ, δ) = (1, 1/5) compose to (2, 1 - (4/5)²). -/
+theorem nestedZCDPPrivacy (E : Env) :
+    RosterLeafPrivacy (zOuter.toMeasurementProgram.world E) (input 0) (input 1)
+      (.symmetric { zcdp := some ⟨2, 9/25⟩ }) := by
+  refine zOuter.private' E (input 0) (input 1) (1 : Nat) _ adjacent ?_
+  simp [zOuter, makeAdaptiveComposition, adaptiveCompositionProgram, zcdpFixed,
+    ZCDPAccountant.toAccountant, integerCovers, scalarMixtureTotal, productSlack]
+  norm_num
 
-theorem adaptiveZCDPPrivacy :
-    let p := adaptiveSpec.val.machine.protocol
-    InteractivePrivacy p (input 0) (input 1)
-      (.symmetric { zcdp := some ⟨2, productSlack (1/10) (productSlack (1/10) 0)⟩ }) := by
-  apply adaptiveSpec.val.private' (input 0) (input 1) (1 : Nat) _ ?_ ?_
-  · change integralRadiusClose (1 : Nat) (integerAbsoluteClose (A := Int) 0 1)
-    rw [integralRadiusClose_nat]
-    change (0 : Int) ≤ 1+1 ∧ (1 : Int) ≤ 0+1
-    decide
-  · simp [adaptiveSpec, composeInteger, compose, zParent, zcdpFixed, ZCDPAccountant.toAccountant,
-      integerCovers, scalarMixtureTotal]
-    norm_num
+#print axioms nestedZCDPPrivacy
 
-#print axioms adaptiveZCDPPrivacy
+/-! Transformations, chained into measurements as `make_chain_mt` does. -/
 
-private def check (p : Bool) (message : String) : IO Unit :=
-  unless p do throw (IO.userError message)
+/-- Laplace noise on twice the input. -/
+def doubled : Leaf := noise.chain (scale 2) rfl rfl
 
-private def noEntropy (_ : ByteArray) : IO ByteArray := pure ByteArray.empty
+/-- The stability map doubles the distance before the privacy map sees it. -/
+theorem doubledPrivacy (E : Env) :
+    RosterLeafPrivacy (doubled.toMeasurementProgram.world E) (input 0) (input 1)
+      ((makeDiscreteLaplace integerDomain integerMetric 1 1 (by decide) (by decide)).map (2 : Nat)) :=
+  doubled.private' E (input 0) (input 1) (1 : Nat) _ adjacent rfl
 
-private def drawOnStep : Machine Unit Unit Int where
-  State := Unit
-  init _ := Compact.Sampler.pure ()
-  step _ _ _ := Compact.Sampler.map (fun a => ((),a)) (laplaceAt 1 1 (by decide) (by decide) 0)
-  init_normalized _ := Compact.Sampler.pure_normalized _
-  step_normalized _ _ _ := Compact.Sampler.map_normalized _ _ (laplaceAt_normalized _ _ _ _ _)
+#print axioms doubledPrivacy
 
-#eval show IO Unit from do
-  let root ← openNested systemFill (input 7) 1 fixed accountant
-  let sameHandle := root
-  let .released first ← root.submit () | throw (IO.userError "first child denied")
-  let .released second ← sameHandle.submit () | throw (IO.userError "second child denied")
-  let .denied ← root.submit () | throw (IO.userError "alias did not share the parent budget")
-  check ((show Option Rat from (← root.report 1)) == some 4) "parent did not reserve both caps"
-  let .released failure ← first.submit (scaleOne,.declaredFailure) | throw (IO.userError "failure denied")
-  let .released (.error .declared) ← failure.submit () | throw (IO.userError "wrong declared outcome")
-  let .released ok ← first.submit (scaleOne,.release) | throw (IO.userError "success after failure denied")
-  let .released (.ok _) ← ok.submit () | throw (IO.userError "release failed")
-  let .denied ← first.submit (scaleOne,.release) | throw (IO.userError "failure was not charged")
-  check ((show Option Rat from (← first.report 1)) == some 2) "incorrect child ledger"
-  check ((show Option Rat from (← first.report 0)) == some 0) "report failed to re-evaluate at a different radius"
-  check ((show Option Rat from (← second.report 1)) == some 0) "child cells were not independent"
-  check ((show Option Rat from (← root.report 1)) == some 4) "child expenditure changed the parent charge"
-  let active ← IO.mkRef (none : Option (FilterHandle Rat))
-  let observed ← IO.mkRef false
-  let busySeen ← IO.mkRef false
-  let filter ← openFilter (fun _ => do
-    -- The release can snapshot its public ledger while the private
-    -- sampler is running. An accounting lock across sampling would deadlock.
-    let saved ← active.get
-    if let some handle := saved then
-      observed.set ((show Option Rat from (← handle.report 1)) == some 1)
-      -- A submission while the reserved release runs is busy, not denied.
-      if let .busy ← handle.submit (scaleOne,.release) then busySeen.set true
-    return ByteArray.empty) (input 7) 1 (dpFilter 1 (by decide)).toAccountant
-  active.set (some filter)
-  let .infrastructureFailure ← filter.submit (scaleOne,.release) | throw (IO.userError "expected entropy failure")
-  active.set none
-  check (← observed.get) "reservation was not committed before private computation"
-  check (← busySeen.get) "a submission to a busy filter was not reported busy"
-  check ((show Option Rat from (← filter.report 1)) == some 1) "entropy failure rolled back the charge"
-  let .denied ← filter.submit (scaleOne,.release) | throw (IO.userError "entropy failure restored the budget")
-  let machine ← ownMachine noEntropy drawOnStep ()
-  let .infrastructureFailure ← machine.submit () | throw (IO.userError "expected step failure")
-  let .poisoned ← machine.submit () | throw (IO.userError "failed machine was not poisoned")
-  -- Approximate zCDP at runtime: a Laplace release at scale 1 costs ρ = 1/2.
-  let z ← openNested systemFill (input 3) 1 zParent zChild
-  let .released zc ← z.submit () | throw (IO.userError "zCDP child denied")
-  check ((show Option (Rat × Rat) from (← z.report 1)) == some (1, 1/10)) "zCDP parent did not reserve the child's cap"
-  let .released _ ← zc.submit (scaleOne,.release) | throw (IO.userError "zCDP release denied")
-  let .released _ ← zc.submit (scaleOne,.release) | throw (IO.userError "second zCDP release denied")
-  let .denied ← zc.submit (scaleOne,.release) | throw (IO.userError "zCDP filter overspent")
-  check ((show Option (Rat × Rat) from (← zc.report 1)) == some (1, 0)) "incorrect zCDP child ledger"
-  check ((← zc.report 2).isNone) "report outside the advertised map was served"
-  pure ()
+/-- The integers from 0 to 10. -/
+def bounded : IntegerDomain := { bounds := { lower := some 0, upper := some 10 } }
+
+/-- A host transformation into `bounded` with stability map the identity.
+    The builder checks the sample reply against `bounded`. -/
+def hostClampWith (sample : Int) :
+    Option (PureCore.Transformation IntegerDomain IntegerMetric IntegerDomain IntegerMetric) :=
+  PureCore.Transformation.foreign "clamp" integerDomain integerMetric trivial bounded integerMetric
+    trivial (·.val) id bounded.memberDecidable some sample
+
+example : (hostClampWith 0).isSome := by decide
+/-- A sample outside the output domain is refused. -/
+example : (hostClampWith 20).isNone := by decide
+
+/-- The same transformation, with the membership of the sample proved. -/
+def hostClamp : PureCore.Transformation IntegerDomain IntegerMetric IntegerDomain IntegerMetric :=
+  .foreignChecked "clamp" integerDomain integerMetric trivial bounded integerMetric trivial (·.val) id
+    bounded.memberDecidable some 0 (@of_decide_eq_true _ (bounded.memberDecidable 0) rfl)
+
+/-- Laplace noise on `bounded`. -/
+def boundedNoise : Leaf := .ofSampler (makeDiscreteLaplace bounded integerMetric 1 1 (by decide) (by decide))
+
+/-- Chaining checks the spaces: `noise` is on all integers, not on `bounded`. -/
+example : (makeChainMT boundedNoise hostClamp).isSome := by decide
+example : (makeChainMT noise hostClamp).isNone := by decide
+
+def hostChain : Leaf := boundedNoise.chain hostClamp rfl rfl
+
+/-- A host transformation followed by a built-in release: the bound holds
+    in every environment whose host components meet their claims. -/
+theorem hostChainPrivacy (E : Env) :
+    RosterLeafPrivacy (hostChain.toMeasurementProgram.world E) (input 0) (input 1)
+      ((makeDiscreteLaplace bounded integerMetric 1 1 (by decide) (by decide)).map (1 : Nat)) :=
+  hostChain.private' E (input 0) (input 1) (1 : Nat) _ adjacent rfl
+
+#print axioms hostChainPrivacy
+
+/-! Execution: run on a fixed pseudo-random tape. -/
+
+private def bytes : List Sampling.Byte :=
+  (List.range 4096).map fun i => ⟨(i * 167 + 13) % 256, Nat.mod_lt _ (by decide)⟩
+
+private def tape : Compact.Cursor := Compact.cursor bytes
+
+/-- Open the outer compositor, ask it for an inner compositor, ask that for
+    two Laplace releases, then a third, which the inner budget refuses.
+    Each queryable is a value: answering returns the next one. -/
+def demo : Option (Int × Int × Bool) :=
+  match (outer.invoke (input 3)).run tape with
+  | none => none
+  | some (q, c) =>
+  match (Queryable.eval q _root_.inner).run c with
+  | some ((_, some child), c) =>
+    match (Queryable.eval child noise).run c with
+    | some ((child, some a), c) =>
+      match (Queryable.eval child noise).run c with
+      | some ((child, some b), c) =>
+        match (Queryable.eval child noise).run c with
+        | some ((_, refused), _) => some (a, b, refused.isNone)
+        | none => none
+      | _ => none
+    | _ => none
+  | _ => none
+
+#eval do
+  match demo with
+  | some (a, b, true) => IO.println s!"PURE_CORE_OK {a} {b}"
+  | other => throw <| IO.userError s!"unexpected: {repr other}"

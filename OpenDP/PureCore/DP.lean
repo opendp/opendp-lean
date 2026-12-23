@@ -66,7 +66,7 @@ theorem pureDP_privacy (p : Protocol X Q A) (x y : X) (e : Rat) (he : 0 ≤ e)
     (bound : ∀ analyst n, PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ)))
       (p.view x analyst n) (p.view y analyst n) ∧
       PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ))) (p.view y analyst n) (p.view x analyst n)) :
-    InteractivePrivacy p x y (.pureDP (Numerics.roundUp e)) := by
+    RosterLeafPrivacy p x y (.pureDP (Numerics.roundUp e)) := by
   let field : DirectionalGuarantee := { approxDP := some ⟨Numerics.roundUp e,0⟩ }
   have fields (rev : Bool) : (renyiOperand (.symmetric field) rev).approxDP = field.approxDP ∧
       (renyiOperand (.symmetric field) rev).renyi = none ∧
@@ -100,16 +100,13 @@ theorem pureDP_privacy (p : Protocol X Q A) (x y : X) (e : Rat) (he : 0 ≤ e)
 
 /-- Pure-DP instance of the accountant interface. The closure proof is
     the exact pure ratio bound over the concurrent registry. -/
-def DPAccountant.toAccountant (a : DPAccountant) : Accountant where
+def DPAccountant.toAccountant.{ui, ur, uq, us} (a : DPAccountant) : Accountant.{ui, ur, uq, us} where
   Cost := Rat
   State := a.State
-  Report := Rat
   initial := a.initial
   cost := PrivacyGuarantee.finitePureCost
   charge := a.charge
-  total := List.sum
   guarantee := .pureDP (Numerics.roundUp (a.remaining a.initial))
-  nonempty := Or.inl (Or.inl rfl)
   sound := by
     intro I R X A Q child x y g admit start project hstart hadmit leaf
     let factor := fun r : Rat => ENNReal.ofReal (Real.exp (r : ℝ))

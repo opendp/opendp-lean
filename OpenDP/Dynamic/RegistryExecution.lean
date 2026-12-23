@@ -332,7 +332,9 @@ theorem RegistryExecution.view_eq {p : Protocol X Q A} {project : N → p.State}
 /-- The same good protocol is preserved for all analysts and horizons.
     An uncapped root or a mode lacking a verified strong witness does
     not acquire one from this transport theorem. -/
-theorem RegistryExecution.strongMixture {p : Protocol X Q A} {project : N → p.State}
+theorem RegistryExecution.strongMixture.{uq} {X A : Type} {Q : Type uq} {N : Type uq}
+    {delta : Rat} {core : Law (History Q A) → Law (History Q A) → Prop}
+    {p : Protocol.{uq, uq} X Q A} {project : N → p.State}
     (run : RegistryExecution p project) (unreachableReply : A) (x y : X)
     (h : p.StrongMixture x y delta core) : (run.protocol unreachableReply).StrongMixture x y delta core := by
   obtain ⟨hn,hp,good,law⟩ := h

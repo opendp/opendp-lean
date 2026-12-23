@@ -1,49 +1,244 @@
 # Pure core design
 
-Status: Phase A pilot implemented for integer Laplace and pure-DP
-accounting; broader migration remains proposed. Baseline is `c899ee5` on
-`inductive-core`. Lean signatures below are design sketches.
+Status: the core in [`OpenDP/PureCore.lean`](OpenDP/PureCore.lean) follows
+the OpenDP Rust library's interactive design. The existing Python library
+and `Dynamic` paths still run everything else.
 
-The pilot is in [`OpenDP/PureCore.lean`](OpenDP/PureCore.lean). Its sampler
-machines derive their protocols from execution. One constructor, `compose`
-(`OpenDP/PureCore/Accountant.lean`), builds every concurrent composite from
-an `Accountant`, whose `sound` field is the closure theorem stated once for
-any child family and any ledger carrying its state. Four accountants
-instantiate it: pure-DP filter and fixed slots (`DP.lean`), and
-approximate-zCDP filter and fixed slots (`ZCDP.lean`). The zCDP instances
-carry positive slack: their proof builds mechanism-level mixture witnesses
-from each admitted child's own contract (`RosterLeafPrivacy.strongZCDP` in
-`OpenDP/RosterLeaves.lean`), with good protocols chosen once per catalogue
-index by `concurrent_strongRenyi`. So the open catalogue does keep mixture
-witnesses uniform over analysts and horizons, with no premise.
+**Objects.**
 
-`tests/pure_core.lean` checks closed theorems, with adaptive public report
-turns, for a fixed pure-DP parent of pure-DP filters and for a fixed
-approximate-zCDP parent (δ > 0) of approximate-zCDP filters (δ > 0), both
-over an open Laplace catalogue. `adaptiveZCDPPrivacy` is the case the
-catalogue question was about: the parent's open catalogue lets the analyst
-choose each child's (ρ, δ) cap with δ > 0 after any history. The experimental Python entry point is
-`opendp.pure_core.open_filter` via [`ffi/pure_core.h`](ffi/pure_core.h). It
-opens pure-DP or approximate-zCDP filters, single or nested; the budget is
-parsed into the same accountants the theorems use.
+- `Measurement D K TO` (`PureCore/Measurement.lean`) is stateless: input
+  descriptors, `function : ValidInput → Random TO` and
+  `map : Distance → Option PrivacyGuarantee`, plus a proof. `TO` may be a
+  queryable.
+- `Queryable Q A` (`PureCore/Queryable.lean`) is the only object with hidden
+  state: a state and an executable `step : State → Q → Random (State × Option A)`.
+  `Queryable.eval` returns the next queryable and the answer.
+- `Random A` (`PureCore/Random.lean`) is a finite tree of draws from small
+  samplers and calls to host components, ending in a value. A queryable
+  output therefore does not raise the samplers' universe: `Measurement`,
+  `Queryable` and nested compositors all live in `Type 1`.
 
-Not done: the Python context and `Dynamic` paths are not retired; the pilot
-still uses `Measurement … Id Sampler`; odometers, Rényi tables and the
-general `Data`/`Request` ABI are not migrated. `Accountant.reportAt_replay`
-shows that every reachable registry state's ledger is the one replayed from
-the public transcript, so a served report is public postprocessing; that the
-native cell holds that registry state is the trusted disjoint-cells
-assumption. Busy, poisoned and infrastructure
-failures are runtime replies outside the observation model. Entropy,
-disjoint cells, atomicity and host transport remain trusted.
+**Which types are the framework.** There are two `Measurement` types and
+two `Transformation` types, and this is the arrangement on purpose:
 
-This document is the built-in core. Two companions build on it and are not
+- `OpenDP.PureCore.Measurement` and `OpenDP.PureCore.Transformation` are
+  the framework. Users compose these: chaining, compositors, host
+  components, the runtime and the binding all take only these types.
+- `OpenDP.Measurement` and `OpenDP.Transformation` hold the checked
+  built-in constructors (Laplace, Gaussian, sums, …) and their proofs. They
+  are a library of components, not a second framework.
+- `Measurement.ofSampler` and `Transformation.ofPure` are the one-way
+  bridges from the library into the framework. New combinators go on the
+  `PureCore` types only; library constructors are not rewritten against
+  `PureCore`, and `PureCore` code does not build on the old combinators.
+
+**Host components.** A `Component` is code the library cannot inspect. It
+has a name, a declared `claim` about its reply law, and a proof that some
+law satisfies the claim.
+
+- An `Env` gives each component a reply law that meets its claim. Every
+  law, `world` and `private'` takes an `Env`, so each privacy theorem holds
+  in every environment. `Env.nonempty` shows they are not vacuous.
+- The assumption sits outside Lean: native execution realizes some
+  environment. Each host call's reply is drawn from its component's law,
+  independently of everything else.
+- `Measurement.foreign` (`PureCore/Foreign.lean`) builds a measurement
+  released by a host component. Its claim is that the declared map bounds
+  the replies on close inputs. `hostLaplace` declares the discrete Laplace
+  map.
+- **Clamping.** The caller writes no proof. Each guarantee the declared map
+  returns is clamped field by field into its valid range
+  (`PureCore/Clamp.lean`): an ε, ρ, curve point or Gaussian μ below zero
+  becomes zero, a log-δ above zero becomes zero, a δ goes into [0, 1]. A
+  clamped guarantee holds between a law and itself
+  (`PrivacyGuarantee.clamp_holds_self`), so a host that ignores its input
+  meets every clamped claim, and `foreignComponent` proves realizability
+  from that. Clamping only weakens a claim, and no real mechanism's map
+  changes under it.
+- Host and built-in releases have the same type, so a compositor admits
+  either. The compositor theorems cover both without change.
+- `revealProtocol_rosterLeafPrivacy` is the one-shot leaf lemma stated on
+  laws. Both the host and the sampler leaves can use it.
+- **Rule for host functions.** A host function's reply depends only on its
+  argument. It keeps no state across calls, including a cached copy of the
+  input. It draws fresh randomness on every call, shared with no other
+  component. Each call is modelled as an independent draw from a fixed law,
+  so two components that share randomness or state are outside the
+  theorems. This is the trust OpenDP's Rust library places in user
+  functions.
+- **Names.** The runtime dispatches on `Component.name`, but the model keys
+  laws on the whole component. Two components with one name and different
+  claims are therefore two laws in the model but one function on the host.
+  This is sound under the rule above, because one function must then meet
+  both claims. The runtime cannot detect it: claims are erased
+  propositions, so a registration check could compare names only, not
+  claims. `Env` stays keyed by component; distinct names are the host's
+  responsibility.
+- Trial limits:
+  - arguments and replies are `Int`;
+  - maps are Lean functions.
+
+**Mixed outputs.** `PureCore/Sum.lean` lets one compositor take children
+with different output types, as OpenDP's `AnyMeasurement` does.
+
+- The output type is a sum. `Measurement.inl` and `Measurement.inr` lift a
+  child into one side. A lifted release answers queries meant for the other
+  side with a fixed default and changes nothing.
+- Its observation is the child's observation with constant-answer turns,
+  relabelled. `RosterLeafPrivacy.of_simulation` transports the contract
+  along any protocol transformation whose views are deterministic
+  renderings of the original's views under a translated analyst.
+  `inlTurns` and `relabel` are its two instances.
+- Sums keep nested compositors in `Type 1`. An erased output type would
+  raise the universe at each level of nesting.
+- At runtime a sum release is an `Either`. The analyst chose the child, so
+  it reads the release with `left` or `right`.
+- `tests/pure_core.lean` proves privacy of one compositor whose children are
+  a built-in release, a host release and an inner compositor.
+  `tests/pure_runtime.lean` runs that session.
+
+**Transformations.** `Transformation D K D' K'`
+(`PureCore/Transformation.lean`) is OpenDP's transformation: input and
+output descriptors, `function : ValidInput → Random (ValidInput outputDomain)`
+and `map : Distance K → Option (Distance K')`. Its proof `stable` says that
+in every environment the function returns the value of some function with
+probability one, and that function is stable under `map`. The function is
+a `Random` only so that a host can compute it.
+
+- `Measurement.chain m t` is `make_chain_mt`; `Transformation.chain t2 t1`
+  is `make_chain_tt`. Both take proofs that the spaces match;
+  `makeChainMT` and `makeChainTT` check them at runtime and return `none`
+  on a mismatch. A chained measurement's privacy is `m`'s privacy at the
+  transformed inputs, transported by a state refinement.
+- `Transformation.ofPure` takes a checked transformation of the existing
+  library. `scale c` (`PureCore/Builtins.lean`) is a built-in example.
+- `Transformation.foreign` builds a transformation computed by a host
+  component. Its claim: the reply is a function of the argument, decodes
+  into the output domain, and is stable under the declared map. The caller
+  writes no proof:
+  - it gives one sample reply; the builder checks decidably that it decodes
+    into the output domain and returns `none` otherwise
+    (`foreignChecked` takes the membership proof instead);
+  - the stability map is clamped by `DistanceClamp`, under which every
+    member is close to itself. For `AbsoluteDistance Nat` the clamp is the
+    identity. A metric with signed or non-integral distances needs its own
+    instance; zero is not always a valid floor.
+
+  A host that always returns the sample then meets the claim.
+- **Rule for host transformations.** The host function is deterministic:
+  the same argument always gets the same reply, with no randomness and no
+  state.
+- **Reply check.** `Component.accepts` is a runtime defence outside the
+  model. The driver rejects a reply its component does not accept, and
+  that poisons the release. A host transformation accepts exactly the
+  replies that decode into its output domain. The model maps any other
+  reply to the sample, a branch no honest environment takes.
+- `tests/pure_core.lean` proves privacy of Laplace after `scale 2` and after
+  a host transformation, and checks that chaining refuses mismatched
+  spaces. `tests/pure_runtime.lean` runs the host chain alone and inside a
+  compositor, and checks that an out-of-domain reply poisons it.
+
+**Composition.** `makeAdaptiveComposition domain metric _ accountant d_in`
+(`PureCore/Composition.lean`) is `make_adaptive_composition`. Its output is a
+`Queryable (Measurement D K TO) TO`. Its state is the accountant state
+alone: it checks each query's descriptors, charges `query.map d_in`, invokes
+the query on the data and returns the output. It keeps no child state and
+no output. A compositor is a measurement, so it is a valid query to another
+compositor. Accountants (`PureCore/DP.lean`, `PureCore/ZCDP.lean`) give
+pure-DP and approximate-zCDP (δ > 0) fixed slots, consumed in order as in
+Rust, and filters.
+
+**Privacy.** A measurement's proof is stated over everything an analyst can
+observe of its release (`MeasurementProgram.world`, from the `Observable`
+class):
+
+- a plain value is read in full;
+- a queryable answers its queries, and each output it returns becomes a new
+  handle that the analyst can query.
+
+The registry of handles exists only in this semantics.
+`composition_refinement` proves that the observation of a compositor's
+queryable is the concurrent composition of its children's observations, and
+the accountant's closure theorem then gives the compositor's guarantee.
+Approximate zCDP is concurrent here (through mixture witnesses), so unlike
+Rust there is no sequentiality wrapper.
+
+`tests/pure_core.lean` proves privacy of a pure-DP compositor of compositors
+and of an approximate-zCDP one (δ > 0 at both levels). It also executes the
+nested case: an outer compositor returns an inner compositor, which answers
+two Laplace queries and refuses a third.
+
+**Interaction.** `Measurement.interact m x analyst n`
+(`PureCore/Interact.lean`) takes the analyst as a value, an `Analyst` from
+the protocol definitions, and returns one `Random` of the whole transcript.
+It mirrors `Protocol.run` clause for clause, with `Random.bind` in place of
+`Law.bind`.
+
+- `interact_law` states that its law is `m.world.view x analyst n`.
+- `interact_private` gives the measurement's guarantee for the transcript.
+- The analyst never holds a queryable, a `Random` or a state, so neither
+  reuse nor replay is expressible.
+- `Runtime.interact` draws it once from the system entropy source, with no
+  cell and no `Box`. Because a history with large queries cannot leave `IO`,
+  a `result` function reduces it first.
+
+Known limits:
+
+- An analyst that does its own `IO` between queries, such as a person typing,
+  is not covered. Covering it needs a small query code with a pure decoder,
+  or the handle runtime below.
+- The horizon `n` is fixed up front, as in `Protocol.view`.
+- Whoever runs the result on a tape of their choice is the curator, not the
+  analyst. Honest entropy remains the one assumption.
+
+**Runtime.** `OpenDP/PureRuntime.lean` is the boundary that the privacy
+theorem assumes, like private fields in Rust. `Runtime.invoke m x` returns a
+plain value or a `Handle`, never a `Queryable` or a `Random`.
+
+- Host calls go to a `Host` (component name → `Int → IO Int`) passed to
+  `invoke`. A host exception poisons the release like an entropy failure.
+- One cell per release holds the root observation state. Each query runs
+  `Observable.step` on that state, which is the transition `world` is built
+  from. A child handle is its parent's port with `.inr (k, ·)` applied, not
+  a separate cell.
+- `invoke` owns the entropy source. When a sampler suspends, it is resumed
+  on the unused bytes plus fresh ones (`Sampler.runBuffered`, sound by
+  `BufferedRun.sound`), never restarted on a longer tape.
+  `Runtime.Testing.invokeWith` takes a caller-chosen source, so like
+  `Random.run` it can replay a release. It exists for tests.
+- A step that fails leaves the cell poisoned. Every handle of that release
+  then refuses, and the earlier state is not restored. A query that arrives
+  while another is in progress throws `release busy` and leaves the cell
+  unchanged.
+- The root state and the ports can live in `Type 1`, but `IO.Ref` and `IO`
+  results must be in `Type`. `Runtime.Box` is the one trusted primitive that
+  bridges the two. It is an opaque size erasure implemented with
+  `unsafeCast`, and no equation about it is stated. Per-queryable cells
+  would need it too, because a compositor's query type is itself `Type 1`.
+- Code that imports `PureCore` can still call `Measurement.invoke`,
+  `Random.run` or `Queryable.eval` directly. The boundary is what the runtime
+  hands out; nothing enforces it against such code.
+- `scripts/check-pure-core.py` keeps refs, `unsafe` and `implemented_by` out
+  of `PureCore/`. `tests/pure_runtime.lean` checks:
+  - a draw equals the tape semantics, both through the production buffered
+    driver and through a test driver at refill sizes 1, 2, 7 and 4096;
+  - nested handles route through one cell and are refused once the budget is
+    spent;
+  - an entropy failure after a charge poisons every handle of the release.
+
+**Not done:**
+
+- `Odometer`, `make_fully_adaptive_composition` and `make_privacy_filter`.
+- Most transformations of the existing library (only `scale` is bridged),
+  float noise and Rényi tables.
+- The foreign interface. The earlier C/Python pilot was removed.
+
+This document is the built-in core. A companion builds on it and is not
 needed to read it:
 
 - [PURE_CORE_FOREIGN.md](PURE_CORE_FOREIGN.md): user-defined components.
-- [PURE_CORE_ABI.md](PURE_CORE_ABI.md): the foreign function interface.
 
-**The core depends on neither.** The foreign layer is an extension that can
+**The core does not depend on it.** The foreign layer is an extension that can
 fail or be redesigned without touching anything here.
 
 ## Goal
@@ -85,212 +280,12 @@ The mathematical layer is sound and stays: privacy definitions, samplers,
 mechanisms, transformations, accountants, and the adaptive and concurrent
 composition results.
 
-## Architecture
-
-| Component | Representation |
-|---|---|
-| Transformation | Pure stable function |
-| Ordinary measurement | Normalized `Sampler` |
-| Accounting compositor (filter, fixed budget, odometer) | Pure admission and reporting policy over costs |
-| Stateful private mechanism | Executable sampler-based state machine |
-| Mathematical interaction | `Protocol`, derived from the above |
-| Runtime shell | Entropy, state ownership, atomic mutation, transport |
-
-Uniform correctness does not require uniform internal representation.
-
-### The public object and its contract
-
-One public abstraction covers ordinary and interactive measurements. An
-ordinary measurement is the case with a startup observation and no further
-queries (the existing `Measurement.reveal` embedding).
-
-```lean
-structure Machine (X Q A : Type) where
-  State : Type
-  init : X → Sampler State
-  step : X → State → Q → Sampler (State × A)
-  init_normalized : …
-  step_normalized : …
-
-structure InteractiveMeasurement (D K Q A) … where
-  inputDomain : D
-  inputMetric : K
-  inputCompatible : MetricSpace.compatible inputDomain inputMetric
-  machine : Machine (ValidInput inputDomain) Q A
-  map : Metric.Distance K → Option PrivacyGuarantee
-  advertised : ∀ d g, map d = some g → g.Nonempty
-  private' : ∀ x y d g, MetricSpace.close inputDomain inputMetric x.val y.val d →
-    map d = some g → InteractivePrivacy machine.protocol x y g
-```
-
-- **The private input is not part of the state.** `step` takes `X`, as
-  `Protocol.ofSampler` already does. The state stays small and children
-  share the parent's data.
-- **The contract is its own composition invariant.** `InteractivePrivacy`
-  is a placeholder name, defined today as `RosterLeafPrivacy`
-  (`OpenDP/ConcurrentProduct.lean`): the view bound plus the `StrongMixture`
-  witnesses for each positive-slack approximate-DP, Rényi and zCDP field.
-  `concurrent_composition_privacy` both consumes and returns it. Clients use
-  only its closure lemmas and never unfold it, so the deferred guarantee
-  redesign does not reopen the public contract.
-- **A startup observation is the answer to a distinguished first query.**
-  `Protocol.view` and the composition theorems stated on it are unchanged.
-  The `Protocol.startupView` results relate the two forms.
-- **No all-`none` maps.** `advertised` requires at least one present fact,
-  so constructors can fail. A constructor with a calibration distance also
-  proves its map is defined there. This guards only against the empty map: a
-  fact with δ = 1 or infinite ε is still vacuous by definition.
-- **An odometer** carries the same machine with no map; its contract is the
-  pointwise and compensated-moment statements in
-  `OpenDP/Odometer/Definitions.lean`. It has no declared guarantee to
-  reserve, so it is a root and cannot be a child. A nested context is a
-  filter with a finite cap.
-
-### Proof as a field
-
-`Measurement`, `Transformation` and `InteractiveMeasurement` carry their
-proof unconditionally. A built-in object is sound because it exists. Remove
-`MeasurementEffect`, `TransformationEffect.Premise`, `obligation` and the
-packed `certified` flags once Phase A confirms nothing needs them. Packing
-for the FFI preserves the checked object existentially instead of keeping a
-parallel certification hierarchy (`PackedObservation`).
-
-Errors that can depend on private data are values in the output type
-(`Sampler (Except E A)`), so the privacy statement covers them.
-
-### Accounting compositors are pure policies over costs
-
-A filter or fixed-budget compositor holds no private randomness. Its policy
-is stated over the cost, not the request:
-
-```lean
-admit  : State → PrivacyGuarantee → Option State   -- existing `charge`
-report : State → Distance → Report
-```
-
-The request is a typed, proof-carrying object one universe above the state:
-
-```lean
-inductive Request (D K) : Type 1
-  | release (m : Measurement D K A) (encode : A → Data)
-  | spawn   (m : InteractiveMeasurement D K Q A)
-```
-
-The existing reservation primitives in `OpenDP/Queryable.lean`
-(`reserveBudgetSlot`, `commitBudgetSlot`, `finishBudgetSlot`,
-`runReservedQuery`) sequence admit, run and finalize, and remain the single
-shared driver. `measurementFilter` (`OpenDP/AdaptiveMeasurements.lean`) and
-`budgetDriverSampler_run` (`OpenDP/QueryableRefinement.lean`) are the
-existing proof model. The ledger keeps each submitted map, a pure Lean
-function, so a report at another permitted distance re-evaluates it.
-
-**One theorem over an accountant interface.** The target is closure of the
-contract stated once for filters and fixed budgets against an accountant
-structure (state, `charge`, the emitted map and its soundness lemma),
-building on the generic `budgetProtocol`. Odometers need their own
-statement, so expect two theorems. If the single statement cannot be
-reached, the matrix over accountants is inherent, and Phase A finds out.
-
-### Stateful private mechanisms are sampler machines
-
-`Protocol.ofSampler` and `viewSamplerProtocol_law` (`OpenDP/Protocols.lean`)
-derive the protocol and transcript law. `concurrentSamplerStep` and
-`concurrentSamplerView_law` (`OpenDP/QueryableRefinement.lean`) give the
-executable dispatcher with its law. The work is to promote this proof model
-into the implementation.
-
-### Data and handles
-
-The core has a first-order data universe, `Data`, with no closures and no
-handles. A handle appears in a transcript only as an index. Laws sum over
-`Data`, and state is comparable and replayable in tests. No value in the
-core contains a function that runs foreign code.
-
-### Live handles and ownership
-
-A pure step cannot allocate a cell. In the proof model a start returns a
-`Nat` index into a registry (`ConcurrentState`, `OpenDP/Concurrent.lean`).
-The executable does not keep that registry: each handle references its own
-cell, because a parent reserves a child's entire declared guarantee at
-admission and never reads the child's later expenditure.
-
-This rests on one named trusted assumption, stated once and not proved:
-
-> **Disjoint cells realize the product machine.** A set of independently
-> owned cells, each mutated only by serialized submissions to its handle,
-> behaves as the logical registry of the derived protocol, with the handle
-> standing for the registry index.
-
-- No theorem is stated about `Std.Mutex`.
-- Aliases are covered logically: an alias is the same registry index.
-  Native token identity is not verified.
-- A handle reports its own ledger. A parent's report charges each child its
-  reserved cap. **Scope cut:** reports addressed through a parent by logical
-  path (`DescendantReports.lean`) are replaced by reporting on the child's
-  handle.
-- The pure state is never exposed: a copyable state allows branching from an
-  earlier budget. Direct Lean use of `Machine.step` on a public state is
-  outside the theorem.
-
-### Universes
-
-`Protocol.State : Type`, but the derived protocol of a filter that admits
-interactive children holds heterogeneous child states indexed by a `Type 1`
-request.
-
-**Preferred: an open catalogue.** `ConcurrentState` already indexes child
-states by a small type (`child : I → Protocol X Q A`). State the composition
-theorem for an arbitrary small catalogue `catalogue : I → Request D K`. The
-registry stores indices and child states; adding a mechanism changes no
-central type. The obligation is that this covers dynamically selected
-requests (for example by indexing the catalogue by public transcripts) with
-mixture witnesses uniform over analysts and horizons. This has not been
-checked against the `StrongMixture` definition.
-
-**Fallback: a closed universe** of machine-state codes. It keeps the
-registry in `Type` but makes every new mechanism a change to a central type.
-
-### Failure
-
-- **Accounting nodes.** Admission is one atomic pure transition, committed
-  before the private computation runs. The charge is kept whatever follows.
-- **Sampler machines.** A step in progress holds the state. If it ends by
-  entropy failure or interrupt, the handle is **poisoned**: every later
-  submission is rejected and the charge is kept.
-- **Declared failures** are proved: they are values in the normalized
-  observation law, charged correctly, and converted to the intended
-  Lean-level outcome (`Release.raiseOutcome` is the existing conversion).
-  Transport through C and Python is trusted. Infrastructure failures are
-  excluded explicitly.
-
-### Privacy guarantees
-
-`PrivacyGuarantee` stays a bag of facts in its current representation. Its
-meaning is the conjunction of its facts on a pair of laws.
-
-## Composition
-
-**Concurrent composition is the default** for everything interactive.
-`concurrent_composition_privacy` returns the contract at the emitted map, so
-a composite is again an eligible leaf, and
-`concurrent_composition_occurrences_privacy` handles repeated operands. An
-adaptive-sequence argument for nested accounting is kept only if measured
-cheaper.
-
-- Composition **drops the profile and Gaussian fields**: their obligations
-  are closed by contradiction, so the emitted guarantee omits them. A
-  composite whose children advertise only those fields has nothing to
-  advertise, and its constructor fails.
-- The theorem covers a fixed roster of two or more distinct positions.
-  Dynamically growing rosters rely on registry results, some in `Dynamic/`.
-- Each composition theorem states whether it requires independent kernels.
-
 ## Claims and their assumptions
 
 | Claim | Remaining assumptions |
 |---|---|
-| Built-in machine privacy | None beyond Lean's foundations |
-| Native execution realizes the machine | Entropy, disjoint cells, atomicity, primitive realization |
+| Built-in measurement privacy | None beyond Lean's foundations |
+| Native execution realizes the queryable transitions | Entropy, disjoint cells, atomicity, primitive realization |
 | Python observations have the declared guarantee | Native realization, FFI and host fidelity |
 
 `#print axioms` checks the first row only.

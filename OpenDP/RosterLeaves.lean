@@ -51,7 +51,7 @@ theorem Protocol.StrongMixture.ofViews (p : Protocol X Q A) (x y : X)
 /-- A leaf's scalar approximate-zCDP cost has a mechanism-level witness in
     each direction. Zero-slack fields use the protocol itself; positive
     slack uses the leaf's own mixture witness. -/
-theorem RosterLeafPrivacy.strongZCDP {X A : Type} {Q : Type} {p : Protocol X Q A} {x y : X} {g : PrivacyGuarantee}
+theorem RosterLeafPrivacy.strongZCDP {X A : Type} {Q : Type u} {p : Protocol X Q A} {x y : X} {g : PrivacyGuarantee}
     (leaf : RosterLeafPrivacy p x y g) (c : Rat × Rat)
     (hc : g.approxZCDPScalarCost = some c) (lt : c.2 < 1) (rev : Bool) :
     p.StrongMixture (if rev then y else x) (if rev then x else y) c.2 (ZCDP.Holds c.1) := by

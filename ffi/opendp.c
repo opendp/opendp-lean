@@ -1,6 +1,4 @@
 #include "opendp.h"
-#include "pure_core.h"
-#include "pure_core_lean.h"
 #include <lean/lean.h>
 /* leanc's bundled C headers omit stdlib.h. Use the libc allocation ABI. */
 extern void *malloc(size_t);
@@ -96,39 +94,6 @@ static lean_object *take_eio(lean_object *result, int *status) {
     lean_dec(result);
     return value;
 }
-
-/* Pure-core IO calls are BaseIO: Lean returns the tagged value directly. */
-LEAN_EXPORT odp_pure_handle *odp_pure_open(uint64_t x, uint64_t d, const char *outer, const char *inner) {
-    if (!outer) return NULL;
-    lean_object *a = lean_mk_string(outer), *b = lean_mk_string(inner ? inner : "");
-    return (odp_pure_handle *)publish(take_some(odp_pure_lean_open(x, d, a, b)));
-}
-LEAN_EXPORT odp_pure_reply *odp_pure_submit(const odp_pure_handle *h, uint64_t scale, uint8_t failure) {
-    lean_inc((lean_object *)h);
-    return (odp_pure_reply *)publish(odp_pure_lean_submit((lean_object *)h, scale, failure));
-}
-LEAN_EXPORT odp_pure_reply *odp_pure_report(const odp_pure_handle *h, uint64_t d) {
-    lean_inc((lean_object *)h);
-    return (odp_pure_reply *)publish(odp_pure_lean_report((lean_object *)h, d));
-}
-LEAN_EXPORT uint8_t odp_pure_tag(const odp_pure_reply *r) {
-    lean_inc((lean_object *)r);
-    return odp_pure_lean_tag((lean_object *)r);
-}
-LEAN_EXPORT odp_pure_handle *odp_pure_child(const odp_pure_reply *r) {
-    lean_inc((lean_object *)r);
-    return (odp_pure_handle *)publish(take_some(odp_pure_lean_child((lean_object *)r)));
-}
-LEAN_EXPORT const char *odp_pure_text(const odp_pure_reply *r) {
-    lean_inc((lean_object *)r);
-    lean_object *text = take_some(odp_pure_lean_text((lean_object *)r));
-    if (!text) return NULL;
-    const char *bytes = lean_string_cstr(text);
-    lean_dec(text); /* the reply still owns the string */
-    return bytes;
-}
-LEAN_EXPORT void odp_pure_free(odp_pure_handle *h) { if (h) lean_dec((lean_object *)h); }
-LEAN_EXPORT void odp_pure_reply_free(odp_pure_reply *r) { if (r) lean_dec((lean_object *)r); }
 
 /* Lean calls the closure with owned references to its context and input.
  * The foreign function borrows the input and returns an owned Value. */

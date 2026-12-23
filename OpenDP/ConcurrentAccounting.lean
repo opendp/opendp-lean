@@ -29,7 +29,7 @@ theorem Protocol.StrongMixture.imp (p : Protocol X Q A) (x y : X) (d : Rat)
 /-- Increasing slack never requires choosing a new good protocol.
     This is needed when a symmetric admission cost takes the maximum
     of two directional slack coordinates. -/
-theorem Protocol.StrongMixture.weakenSlack {Q : Type} (p : Protocol X Q A) (x y : X)
+theorem Protocol.StrongMixture.weakenSlack {Q : Type u} (p : Protocol X Q A) (x y : X)
     (d e : Rat)
     (H : Law (History Q A) → Law (History Q A) → Prop)
     (h : p.StrongMixture x y d H) (hle : d ≤ e) (he : e < 1) :

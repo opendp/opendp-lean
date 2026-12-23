@@ -18,7 +18,7 @@ structure InteractiveMeasurement (D K : Type) [Domain D] [Metric K] [MetricSpace
   inputDomain : D
   inputMetric : K
   inputCompatible : MetricSpace.compatible inputDomain inputMetric
-  protocol : Protocol (ValidInput inputDomain) Q A
+  protocol : Protocol.{u, 0} (ValidInput inputDomain) Q A
   map : Metric.Distance K → Option PrivacyGuarantee
   private' : ∀ x y d g, MetricSpace.close inputDomain inputMetric x.val y.val d →
     map d = some g → protocol.TranscriptPrivate x y g

@@ -20,7 +20,7 @@ abbrev Analyst (Q : Type u) (A : Type) := History Q A → Option Q
     initialization and all transitions. Only queries and replies are visible.
     Mathematical witnesses need not be executable. -/
 structure Protocol (X : Type) (Q : Type u) (A : Type) where
-  State : Type
+  State : Type v
   init : X → Law State
   step : X → State → Q → Law (State × A)
   init_probability : ∀ x, (init x).IsProbability
@@ -47,17 +47,17 @@ def Protocol.TranscriptPrivate (p : Protocol X Q A) (x y : X)
 
 /-- A common good protocol dominates the declared good fraction of every
     view. The witness is fixed before the analyst and horizon are chosen. -/
-def Protocol.StrongMixture (p : Protocol X Q A) (x y : X) (delta : Rat)
+def Protocol.StrongMixture.{uq, us} {Q : Type uq} (p : Protocol.{uq, us} X Q A) (x y : X) (delta : Rat)
     (core : Law (History Q A) → Law (History Q A) → Prop) : Prop :=
   0 ≤ delta ∧ delta < 1 ∧
-    ∃ v : Protocol Bool Q A, ∀ analyst n,
+    ∃ v : Protocol.{uq, us} Bool Q A, ∀ analyst n,
       (∀ h, (1-slack delta)*v.view false analyst n h ≤ p.view x analyst n h) ∧
       (∀ h, (1-slack delta)*v.view true analyst n h ≤ p.view y analyst n h) ∧
       core (v.view false analyst n) (v.view true analyst n)
 
 /-- A request either starts a new mechanism or addresses a previously
     allocated public handle. Rejection is represented by none. -/
-abbrev ConcurrentQuery (I Q : Type) := I ⊕ (Nat × Q)
+abbrev ConcurrentQuery (I : Type u) (Q : Type v) := I ⊕ (Nat × Q)
 abbrev ConcurrentAnswer (A : Type) := Option (Nat ⊕ A)
 
 /-- Both ordered privacy guarantees have mechanism-level witnesses. The

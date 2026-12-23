@@ -12,30 +12,27 @@ set_option warningAsError true
 
 /-- The registry is heterogeneous in the hidden state of each mechanism.
     Handles are stable indices in append order. -/
-abbrev ConcurrentState (child : I → Protocol X Q A) (R : Type) :=
+abbrev ConcurrentState (child : I → Protocol X Q A) (R : Type w) :=
   R × List ((i : I) × (child i).State)
 
 /-- The shared admission and routing algorithm. Only the private child
-    operations and the interpretation of pure and map depend on the
-    sampling effect. -/
-def concurrentStep {F : Type → Type v} {S : I → Type}
-    (pure : {B : Type} → B → F B)
-    (map : {B C : Type} → F B → (B → C) → F C)
-    (init : (i : I) → X → F (S i))
-    (step : (i : I) → X → S i → Q → F (S i × A))
+    operations depend on the children. -/
+noncomputable def concurrentStep {S : I → Type us} {R : Type ur}
+    (init : (i : I) → X → Law (S i))
+    (step : (i : I) → X → S i → Q → Law (S i × A))
     (admit : R → I → Option R) (x : X)
     (s : R × List ((i : I) × S i)) (query : ConcurrentQuery I Q) :
-    F ((R × List ((i : I) × S i)) × ConcurrentAnswer A) :=
+    Law ((R × List ((i : I) × S i)) × ConcurrentAnswer A) :=
   match query with
   | .inl i =>
     match admit s.1 i with
-    | none => pure (s,none)
-    | some next => map (init i x) fun t =>
+    | none => Law.dirac (s,none)
+    | some next => (init i x).push fun t =>
       ((next,s.2 ++ [⟨i,t⟩]),some (.inl s.2.length))
   | .inr (k,q) =>
     match s.2[k]? with
-    | none => pure (s,none)
-    | some ⟨i,t⟩ => map (step i x t q) fun (u,a) =>
+    | none => Law.dirac (s,none)
+    | some ⟨i,t⟩ => (step i x t q).push fun (u,a) =>
       ((s.1,s.2.set k ⟨i,u⟩),some (.inr a))
 
 /-- Reserve the entire declared cost at start, independently initialize
@@ -46,7 +43,7 @@ noncomputable def concurrentProtocol (child : I → Protocol X Q A)
     Protocol X (ConcurrentQuery I Q) (ConcurrentAnswer A) where
   State := ConcurrentState child R
   init _ := Law.dirac (initial,[])
-  step := concurrentStep (F := Law) (S := fun i => (child i).State) (fun a => Law.dirac a) (fun p f => p.push f)
+  step := concurrentStep (S := fun i => (child i).State)
     (fun i => (child i).init) (fun i => (child i).step) admit
   init_probability _ := Law.dirac_probability _
   step_probability x s query := by
@@ -110,7 +107,7 @@ noncomputable def concurrentProtocol_refinement (concrete : I → Protocol X Q A
 
 /-- Replay contains only public information: the admission state and
     each allocated child's local history, indexed by its public handle. -/
-abbrev ConcurrentReplayState (I Q A R : Type) :=
+abbrev ConcurrentReplayState (I : Type u) (Q : Type v) (A : Type) (R : Type w) :=
   R × List (I × History Q A)
 
 /-- Check a prescribed answer against public routing and admission.
@@ -705,16 +702,17 @@ theorem concurrentReplay_canAdmit (admit : R → I → Option R) (initial : R)
 
 /-- Choose good protocols only for children that can be admitted. The
     arbitrary protocol at an inadmissible identity requires no certificate. -/
-theorem concurrent_goodFamily (child : I → Protocol X Q A) (x y : X)
+theorem concurrent_goodFamily.{ui, uq, us, ur} {I : Type ui} {X A : Type} {R : Type ur} {Q : Type uq}
+    (child : I → Protocol.{uq, us} X Q A) (x y : X)
     (admit : R → I → Option R) (delta : I → Rat)
     (core : I → Law (History Q A) → Law (History Q A) → Prop)
     (hcost : ∀ i, CanAdmit admit i → (child i).StrongMixture x y (delta i) (core i)) :
-    ∃ good : I → Protocol Bool Q A, ∀ i, CanAdmit admit i →
+    ∃ good : I → Protocol.{uq, us} Bool Q A, ∀ i, CanAdmit admit i →
       (∀ h, (1-slack (delta i))*(good i).prefixWeight false h ≤ (child i).prefixWeight x h) ∧
       (∀ h, (1-slack (delta i))*(good i).prefixWeight true h ≤ (child i).prefixWeight y h) ∧
       (∀ analyst n, core i ((good i).view false analyst n) ((good i).view true analyst n)) := by
   classical
-  have hex (i : I) : ∃ v : Protocol Bool Q A, CanAdmit admit i →
+  have hex (i : I) : ∃ v : Protocol.{uq, us} Bool Q A, CanAdmit admit i →
       (∀ h, (1-slack (delta i))*v.prefixWeight false h ≤ (child i).prefixWeight x h) ∧
       (∀ h, (1-slack (delta i))*v.prefixWeight true h ≤ (child i).prefixWeight y h) ∧
       (∀ analyst n, core i (v.view false analyst n) (v.view true analyst n)) := by
@@ -722,7 +720,7 @@ theorem concurrent_goodFamily (child : I → Protocol X Q A) (x y : X)
     · obtain ⟨v,hv⟩ := Protocol.StrongMixture.prefixDomination (child i) x y (delta i)
         (core i) (hcost i hi)
       exact ⟨v,fun _ => hv⟩
-    · let v : Protocol Bool Q A := {
+    · let v : Protocol.{uq, us} Bool Q A := {
         State := (child i).State
         init := fun _ => (child i).init x
         step := fun _ => (child i).step x
@@ -795,8 +793,9 @@ theorem concurrent_prefix_domination (child : I → Protocol X Q A)
     all-good filter. The same good protocol witnesses every analyst and
     every finite horizon. No exact composition theorem is assumed as
     an axiom: its bound is an explicit hypothesis here. -/
-theorem concurrent_strongMixture_of_exact (child : I → Protocol X Q A)
-    (good : I → Protocol Bool Q A) (x y : X)
+theorem concurrent_strongMixture_of_exact.{ui, uq, us, ur} {I : Type ui} {X A : Type} {Q : Type uq}
+    {R : Type ur} (child : I → Protocol.{uq, us} X Q A)
+    (good : I → Protocol.{uq, us} Bool Q A) (x y : X)
     (admit : R → I → Option R) (initial : R)
     (delta : I → Rat) (remaining : R → ℝ≥0∞) (valid : R → Prop)
     (D : Rat) (hD0 : 0 ≤ D) (hD1 : D < 1)

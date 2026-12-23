@@ -105,8 +105,7 @@ query examples.
   requiring human review and the external trust boundary.
 - [Technical notes](TECHNICAL.md): mathematical framework, native interfaces,
   verification and trusted execution assumptions.
-- [Pure-core pilot](PURE_CORE.md): executable Lean sampler machines and the
-  experimental Python `opendp.pure_core.open_filter` path.
+- [Pure-core pilot](PURE_CORE.md): executable Lean sampler machines.
 - [Numerical experiments](NUMERICS.md): certified numerical arithmetic.
 - [Lean source](OpenDP/): definitions, implementations and proofs.
 - [Integration tests](tests/): examples of the experimental interfaces.

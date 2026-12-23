@@ -94,7 +94,63 @@ arguments and in state. Anything a built-in consumes or the analyst sees is
 decoded to `Data` at the boundary, and that decoding is part of the foreign
 transformation's contract.
 
-## Resumable machines
+## Trial findings
+
+A first host-called measurement is implemented (`PureCore/Foreign.lean`,
+`PURE_CORE.md`). It answers the question this section was written for:
+
+- `Random` is a finite tree of sample and call nodes, not the `Resumable`
+  machine below. Its law and normalization follow by structural recursion,
+  so no call bound is needed. The sequencing law `Random.bind_law` is about
+  ten lines.
+- A host component's law cannot live inside the program. A measurement has
+  to be constructible without a proof about the host, and a compositor's
+  proof has to cover every child that could be submitted. So laws come from
+  an environment, and every theorem quantifies over environments.
+- An environment must meet every component's claim. Each component
+  therefore carries a proof that its claim can be met, otherwise no
+  environment exists and every theorem would be vacuous. The builders
+  supply that proof themselves: a measurement's map is clamped field by
+  field, and a transformation's stability map by `DistanceClamp`, so a
+  constant reply meets the claim. A host transformation's caller gives that
+  constant as a sample, checked for membership in the output domain.
+- A check the model does not need can still run: `Component.accepts`
+  rejects host replies outside the declared range at runtime, poisoning
+  the release.
+- Execution walks the tree in program order: draws go to the entropy source
+  and calls to a host function. There is no suspension protocol yet,
+  because the host is called synchronously from the runtime.
+
+**Open decision: host data and host queryables.** The fixed-law model fits
+a host-implemented queryable only if its state travels through each call
+as data: the call takes the state and the query and returns the next state
+and the answer. Decide this together with the generic data type that
+replaces `Int` for host arguments and replies.
+
+**Tried: one output type indexed by depth.** `Output n = Int ⊕ Deep n`,
+where `Deep 0` is empty and `Deep (n+1)` is a queryable whose queries are
+measurements with output `Output n`. The experiment (`tests/pure_depth.lean`)
+found:
+
+- The family is defined by recursion on `n` and stays in `Type 1`, with
+  `Observable.{1, 1, 1}` at every level. Level 0 is `Int ⊕ PEmpty`, not a
+  lifted `Int`, so data sits on the left at every level and `Measurement.inl`
+  lifts it without new proofs.
+- The builders are parametric in the level: `m.inl` at any level, a
+  compositor at any level ≥ 1 by `makeAdaptiveComposition (TO := Output n)`
+  then `.inr`. Privacy needs nothing new, since `private'` is a field.
+- The runtime's `Live` instance is defined by the same recursion. A
+  level-2 session (compositor, inner compositor, Laplace) runs.
+- A measurement built at one level is not one at another: a queryable's
+  query type is contravariant, so a level-1 compositor cannot be lifted
+  to level 2. A binding can instead hold a builder with a minimum level,
+  `(min, fun n (h : min ≤ n) => …)`, and instantiate it when it is
+  submitted to a handle of level `n+1`. This also ran.
+
+So the binding's single type can be "a measurement at any level from
+`min`", with releases at `Output n` and handles tagged by level.
+
+## Resumable machines (superseded by the trial)
 
 A composite containing a foreign call is a pure machine that yields at the
 call, as `Sampler`'s `Chunk` already yields for an entropy refill.
@@ -239,7 +295,7 @@ set before starting.
 
 ## Phase B
 
-- Resumption at the ABI (see [PURE_CORE_ABI.md](PURE_CORE_ABI.md)).
+- Resumption at a foreign interface (to be designed).
 - A user-defined measurement under its contract, submitted to a filter.
 - A user transformation feeding a built-in measurement, with a host-owned
   intermediate that is never an observation.

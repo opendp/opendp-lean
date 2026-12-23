@@ -117,7 +117,8 @@ theorem Protocol.StateRefinement.view_eq {p : Protocol X Q A} {v : Protocol Y Q 
 /-- Transport a single good protocol, fixed before the analyst and
     horizon are chosen. Two separate per-view mixture proofs would not
     suffice for subsequent concurrent composition. -/
-theorem Protocol.StateRefinement.strongMixture {p : Protocol X Q A} {v : Protocol Y Q A}
+theorem Protocol.StateRefinement.strongMixture.{uq, us} {X Y A : Type} {Q : Type uq}
+    {delta : Rat} {core : Law (History Q A) → Law (History Q A) → Prop} {p : Protocol.{uq, us} X Q A} {v : Protocol.{uq, us} Y Q A}
     {x x' : X} {y y' : Y} (left : p.StateRefinement v x y) (right : p.StateRefinement v x' y')
     (h : v.StrongMixture y y' delta core) : p.StrongMixture x x' delta core := by
   obtain ⟨hn,hp,good,hgood⟩ := h
@@ -456,10 +457,10 @@ theorem Protocol.StrongMixture.view (p : Protocol X Q A) (x y : X) (delta : Rat)
     (v.view_probability false analyst n) (v.view_probability true analyst n) hx hy hcore
 
 /-- The common good protocol dominates every prescribed prefix. -/
-theorem Protocol.StrongMixture.prefixDomination (p : Protocol X Q A) (x y : X)
+theorem Protocol.StrongMixture.prefixDomination.{uq, us} {X A : Type} {Q : Type uq} (p : Protocol.{uq, us} X Q A) (x y : X)
     (delta : Rat) (core : Law (History Q A) → Law (History Q A) → Prop)
     (h : p.StrongMixture x y delta core) :
-    ∃ v : Protocol Bool Q A,
+    ∃ v : Protocol.{uq, us} Bool Q A,
       (∀ h, (1-slack delta)*v.prefixWeight false h ≤ p.prefixWeight x h) ∧
       (∀ h, (1-slack delta)*v.prefixWeight true h ≤ p.prefixWeight y h) ∧
       (∀ analyst n, core (v.view false analyst n) (v.view true analyst n)) := by
@@ -476,8 +477,8 @@ theorem Protocol.StrongMixture.prefixDomination (p : Protocol X Q A) (x y : X)
     dom y true (fun a n => (hv a n).2.1),fun a n => (hv a n).2.2⟩
 
 /-- A common prefix domination certificate suffices for all finite views. -/
-theorem Protocol.strongMixture_of_prefixDomination (p : Protocol X Q A) (x y : X)
-    (v : Protocol Bool Q A) (delta : Rat)
+theorem Protocol.strongMixture_of_prefixDomination.{uq, us} {X A : Type} {Q : Type uq} (p : Protocol.{uq, us} X Q A) (x y : X)
+    (v : Protocol.{uq, us} Bool Q A) (delta : Rat)
     (core : Law (History Q A) → Law (History Q A) → Prop)
     (hd : 0 ≤ delta) (hd1 : delta < 1)
     (hx : ∀ h, (1-slack delta)*v.prefixWeight false h ≤ p.prefixWeight x h)

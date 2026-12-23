@@ -281,8 +281,17 @@ def concurrentSamplerStep (child : I → Protocol X Q A)
     (admit : R → I → Option R) (x : X)
     (s : ConcurrentState child R) (query : ConcurrentQuery I Q) :
     Compact.Sampler (ConcurrentState child R × ConcurrentAnswer A) :=
-  concurrentStep (F := Compact.Sampler) (S := fun i => (child i).State) (fun a => Compact.Sampler.pure a)
-    (fun p f => Compact.Sampler.map f p) init step admit x s query
+  match query with
+  | .inl i =>
+    match admit s.1 i with
+    | none => Compact.Sampler.pure (s,none)
+    | some next => (init i x).map fun t =>
+      ((next,s.2 ++ [⟨i,t⟩]),some (.inl s.2.length))
+  | .inr (k,q) =>
+    match s.2[k]? with
+    | none => Compact.Sampler.pure (s,none)
+    | some ⟨i,t⟩ => (step i x t q).map fun (u,a) =>
+      ((s.1,s.2.set k ⟨i,u⟩),some (.inr a))
 
 /-- Encode a completed logical budget step as the native driver's
     state-and-exception outcome. An error is not an unadmitted request. -/

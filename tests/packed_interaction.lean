@@ -1739,7 +1739,7 @@ example (p r : PackedMeasurement) (finish : Value → Value)
     (env : ValidInput r.inputSpace.domain → Entropy.Stream → Entropy.Session)
     (decoded : ∀ x, r.inputSpace.readMember (value x) = .ok x.val)
     (source : ∀ x, NativeSession.Opened g (env x)) :
-    (¬ r.certified) ∧ ∃ spec : Protocol (ValidInput r.inputSpace.domain) Bool Value,
+    (¬ r.certified) ∧ ∃ spec : Protocol.{0, 0} (ValidInput r.inputSpace.domain) Bool Value,
       r.ViewRefines r.inputSpace spec
         (fun x analyst n => (contextualInvokeLaw r (value x) (env x)).push
           fun a => revealTrace a analyst n []) := by

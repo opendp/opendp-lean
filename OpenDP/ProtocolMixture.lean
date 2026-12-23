@@ -182,10 +182,10 @@ theorem Protocol.view_linear (p : Protocol X Q A) (x : X)
 
 /-- Explicit good and residual protocols, fixed for every analyst and
     horizon. The residual protocol need not be constructed for composition. -/
-def Protocol.ExplicitMixture (p : Protocol X Q A) (x y : X) (delta : Rat)
+def Protocol.ExplicitMixture.{uq, us} {Q : Type uq} (p : Protocol.{uq, us} X Q A) (x y : X) (delta : Rat)
     (core : Law (History Q A) → Law (History Q A) → Prop) : Prop :=
   0 ≤ delta ∧ delta < 1 ∧
-    ∃ v w : Protocol Bool Q A, ∀ analyst n,
+    ∃ (v : Protocol.{uq, us} Bool Q A) (w : Protocol.{uq, uq} Bool Q A), ∀ analyst n,
       p.view x analyst n = Law.mixture delta (v.view false analyst n) (w.view false analyst n) ∧
       p.view y analyst n = Law.mixture delta (v.view true analyst n) (w.view true analyst n) ∧
       core (v.view false analyst n) (v.view true analyst n)
@@ -215,8 +215,8 @@ theorem Protocol.prefixWeight_eq_of_dominated (p : Protocol X Q A) (x : X)
 
 /-- The manuscript's sufficient condition for a mixture decomposition.
     One residual protocol works for both inputs and every analyst. -/
-theorem Protocol.explicitMixture_of_prefixDomination {Q : Type} (p : Protocol X Q A) (x y : X)
-    (v : Protocol Bool Q A) (delta : Rat) (fallback : A)
+theorem Protocol.explicitMixture_of_prefixDomination {X A : Type} {Q : Type} (p : Protocol.{0, 0} X Q A) (x y : X)
+    (v : Protocol.{0, 0} Bool Q A) (delta : Rat) (fallback : A)
     (core : Law (History Q A) → Law (History Q A) → Prop)
     (hd : 0 ≤ delta) (hd1 : delta < 1)
     (hx : ∀ h, (1-slack delta)*v.prefixWeight false h ≤ p.prefixWeight x h)
@@ -283,7 +283,7 @@ theorem Protocol.explicitMixture_of_prefixDomination {Q : Type} (p : Protocol X 
 /-- The primary certificate is equivalent to a full mechanism-level
     mixture on inhabited answer types. Residual reconstruction is only
     needed for this equivalence, not for composing certificates. -/
-theorem Protocol.strongMixture_iff_explicit {Q : Type} (p : Protocol X Q A)
+theorem Protocol.strongMixture_iff_explicit {Q : Type} (p : Protocol.{0, 0} X Q A)
     (x y : X) (delta : Rat) (fallback : A)
     (core : Law (History Q A) → Law (History Q A) → Prop) :
     p.StrongMixture x y delta core ↔ p.ExplicitMixture x y delta core := by

@@ -79,8 +79,8 @@ def zcdpFixed (slots : List (Rat × Rat)) (h : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 
 /-- One direction of the closure theorem. The good protocols come from
     `concurrent_strongRenyi`, chosen once per catalogue index, before the
     analyst, horizon or order is chosen. -/
-theorem ZCDPAccountant.direction (a : ZCDPAccountant) {I R X A Q : Type}
-    (child : I → Protocol X Q A) (x y : X)
+theorem ZCDPAccountant.direction.{ui, ur, uq, us} (a : ZCDPAccountant) {I : Type ui} {R : Type ur}
+    {X A : Type} {Q : Type uq} (child : I → Protocol.{uq, us} X Q A) (x y : X)
     (g : I → Option PrivacyGuarantee) (admit : R → I → Option R) (start : R) (project : R → a.State)
     (hstart : project start = a.initial)
     (hadmit : ∀ r i next, admit r i = some next → ∃ gi c, g i = some gi ∧
@@ -135,16 +135,13 @@ theorem ZCDPAccountant.direction (a : ZCDPAccountant) {I R X A Q : Type}
 
 /-- Approximate-zCDP instance of the accountant interface. Positive child
     slack is carried by each leaf's own mechanism-level witness. -/
-def ZCDPAccountant.toAccountant (a : ZCDPAccountant) : Accountant where
+def ZCDPAccountant.toAccountant.{ui, ur, uq, us} (a : ZCDPAccountant) : Accountant.{ui, ur, uq, us} where
   Cost := Rat × Rat
   State := a.State
-  Report := Rat × Rat
   initial := a.initial
   cost := PrivacyGuarantee.approxZCDPScalarCost
   charge := a.charge
-  total := scalarMixtureTotal
   guarantee := .symmetric { zcdp := some ⟨(a.remaining a.initial).1, (a.remaining a.initial).2⟩ }
-  nonempty := Or.inl (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
   sound := by
     intro I R X A Q child x y g admit start project hstart hadmit leaf
     have direction (rev : Bool) := a.direction child (if rev then y else x) (if rev then x else y)

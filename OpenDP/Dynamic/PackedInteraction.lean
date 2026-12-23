@@ -359,7 +359,7 @@ theorem PackedMeasurement.oneShot_contextual_view (p : PackedMeasurement) (Q : T
     (env : ValidInput p.inputSpace.domain → Entropy.Stream → Entropy.Session)
     (decoded : ∀ x, p.inputSpace.readMember (value x) = .ok x.val)
     (source : ∀ x, NativeSession.Opened g (env x)) :
-    ∃ spec : Protocol (ValidInput p.inputSpace.domain) Q Value,
+    ∃ spec : Protocol.{0, 0} (ValidInput p.inputSpace.domain) Q Value,
       p.ViewRefines p.inputSpace spec
         (fun x analyst n => (contextualInvokeLaw p (value x) (env x)).push
           fun a => revealTrace a analyst n []) := by

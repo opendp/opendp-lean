@@ -61,48 +61,6 @@ def reserveBudgetQueryWith [Monad T]
     let authorized ← atomic (fun slot => commitBudgetSlot slot snapshot.generation next)
     return authorized.map fun ticket => atomic (fun slot => (finishBudgetSlot slot ticket,()))
 
-/-- A reservation that tells a busy slot apart from a budget denial. A
-    commit rejected because the generation moved is also busy. -/
-inductive BudgetReservation (F : Type) where
-  | busy
-  | denied
-  | granted (finish : F)
-
-def BudgetReservation.toOption : BudgetReservation F → Option F
-  | .granted f => some f
-  | _ => none
-
-/-- The same sequence as `reserveBudgetQueryWith`, with the busy case kept. -/
-def reserveBudgetQueryOutcome [Monad T]
-    (read : T (BudgetSlot R))
-    (atomic : {A : Type} → (BudgetSlot R → BudgetSlot R × A) → T A)
-    (charge : R → C → Option R) (g : C) : T (BudgetReservation (T Unit)) := do
-  let snapshot ← read
-  match snapshot.ready.bind (charge · g) with
-  | none => return if snapshot.busy then .busy else .denied
-  | some next =>
-    let authorized ← atomic (fun slot => commitBudgetSlot slot snapshot.generation next)
-    return match authorized with
-      | some ticket => .granted (atomic (fun slot => (finishBudgetSlot slot ticket,())))
-      | none => .busy
-
-/-- Forgetting the busy case gives back the shared driver exactly. -/
-theorem reserveBudgetQueryWith_eq_outcome [Monad T] [LawfulMonad T]
-    (read : T (BudgetSlot R))
-    (atomic : {A : Type} → (BudgetSlot R → BudgetSlot R × A) → T A)
-    (charge : R → C → Option R) (g : C) :
-    reserveBudgetQueryWith read atomic charge g =
-      BudgetReservation.toOption <$> reserveBudgetQueryOutcome read atomic charge g := by
-  simp only [reserveBudgetQueryWith, reserveBudgetQueryOutcome, map_bind]
-  congr 1
-  funext snapshot
-  split
-  · split <;> simp [BudgetReservation.toOption]
-  · simp only [map_bind, map_pure]
-    congr 1
-    funext authorized
-    cases authorized <;> rfl
-
 /-- Read a projection of the state under the mutex without writing it back. -/
 @[inline] def mutexSnapshot (state : Std.Mutex S) (project : S → A) : BaseIO A :=
   state.atomically (m := BaseIO) do
