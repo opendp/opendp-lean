@@ -8,6 +8,7 @@ public import OpenDP.PureCore.Accountant
 public import OpenDP.PureCore.DP
 public import OpenDP.PureCore.ZCDP
 public import OpenDP.PureCore.Composition
+public import OpenDP.PureCore.Odometer
 public import OpenDP.PureCore.Builtins
 public import OpenDP.PureCore.Interact
 public import OpenDP.PureCore.Clamp

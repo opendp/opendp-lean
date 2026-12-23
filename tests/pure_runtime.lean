@@ -229,6 +229,33 @@ def transformationSession : IO Int := do
   check (← top.eval _root_.inner).isNone "poisoned outer answered"
   return a
 
+/-- A pure-DP filter at ε = 2: the odometer stopped at a budget. -/
+def filter : PureCore.Measurement IntegerDomain IntegerMetric Composed :=
+  makePrivacyFilter (makeFullyAdaptiveComposition integerDomain integerMetric trivial) (1 : Nat) 2
+    (by norm_num)
+
+def filterSession : IO Unit := do
+  let (fill, _) ← entropy 4096
+  let top ← invokeWith (.ofFill fill) Host.none filter (input 3)
+  check (← top.eval noise).isSome "first release refused"
+  check (← top.eval noise).isSome "second release refused"
+  check (← top.eval noise).isNone "a release past the budget was admitted"
+
+/-- The same filter with loss queries, answered from the admitted maps. -/
+def filterLossSession : IO Unit := do
+  let (fill, _) ← entropy 4096
+  let o := makeFullyAdaptiveComposition integerDomain integerMetric trivial
+  let f : FilterHandle IntegerDomain IntegerMetric Int (Option Rat) ←
+    invokeFilterWith (.ofFill fill) Host.none o (makePrivacyFilter o (1 : Nat) 2 (by norm_num))
+      (input 3)
+  check ((← f.privacyLoss (1 : Nat)) == some 0) "loss before any release"
+  check (← f.invoke noise).isSome "first release refused"
+  check ((← f.privacyLoss (1 : Nat)) == some 1) "loss after one release"
+  check (← f.invoke noise).isSome "second release refused"
+  check (← f.invoke noise).isNone "a release past the budget was admitted"
+  check ((← f.privacyLoss (1 : Nat)) == some 2) "a refused release was counted"
+  check ((← f.privacyLoss (2 : Nat)) == some 4) "loss at distance 2"
+
 /-- The exported entry point draws from the system source. -/
 def system : IO Unit := do
   let top ← invoke outer (input 3)
@@ -244,6 +271,8 @@ def system : IO Unit := do
   let m ← mixedSession
   hostFailure
   let t ← transformationSession
+  filterSession
+  filterLossSession
   let pairs ← (List.range 20).mapM session
   check (pairs.any (· != pairs.head!)) "every session agreed"
   IO.println s!"PURE_RUNTIME_OK {x} {a} {b} {h} {m} {t} {pairs.take 5}"

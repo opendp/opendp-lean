@@ -301,4 +301,51 @@ def interact {TO : Type u} [Observable.{u, v, w} TO] {R : Type}
     (host : Host := Host.none) : IO R := do
   Testing.interactWith (.ofHandle (← Entropy.openSource)) host m x analyst n result
 
+/-! ## Privacy filters -/
+
+/-- A privacy filter's release with OpenDP's loss query. The loss is a
+    function of public data only: the maps of the children the filter
+    admitted. So it is computed here from a record of those maps, outside
+    the release's cell, and needs no privacy proof. Children can be
+    submitted only through `invoke`, so the record is complete. -/
+structure FilterHandle (D K : Type) [Domain D] [Metric K] [MetricSpace D K]
+    (TO : Type u) [Observable.{u, v, w} TO] (L : Type) where
+  private handle : Handle (Measurement D K TO) TO
+  private ledger : IO.Ref (Ledger (Metric.Distance K))
+  private loss : Ledger (Metric.Distance K) → Metric.Distance K → L
+
+namespace FilterHandle
+
+variable {TO : Type u} [Observable.{u, v, w} TO] [Live TO] {L : Type}
+
+/-- Submit a measurement to the filter. `none` means refused. -/
+def invoke (f : FilterHandle D K TO L) (m : Measurement D K TO) : IO (Option (Live.Out TO)) := do
+  let r ← f.handle.eval m
+  if r.isSome then f.ledger.modify (· ++ [m.map])
+  return r
+
+/-- The privacy loss so far at input distance `d`, as the odometer reports it. -/
+def privacyLoss (f : FilterHandle D K TO L) (d : Metric.Distance K) : IO L :=
+  return f.loss (← f.ledger.get) d
+
+end FilterHandle
+
+/-- Release a privacy filter built from the odometer `o`, such as
+    `makePrivacyFilter o d_in budget h`, on a chosen entropy source. Loss
+    queries use `o`'s loss function. For tests. -/
+def Testing.invokeFilterWith {TO : Type u} [Observable.{u, v, w} TO] [Live TO] {L : Type}
+    (entropy : Entropy) (host : Host) (o : Odometer D K L)
+    (filter : Measurement D K (Queryable (Measurement D K TO) TO))
+    (x : ValidInput filter.inputDomain) : IO (FilterHandle D K TO L) := do
+  let handle : Handle (Measurement D K TO) TO ← Testing.invokeWith entropy host filter x
+  return ⟨handle, ← IO.mkRef [], o.loss⟩
+
+/-- Invoke a privacy filter built from the odometer `o`. The release is the
+    filter's queryable, with OpenDP's loss queries answered from public
+    data by `o`'s loss function. -/
+def invokeFilter {TO : Type u} [Observable.{u, v, w} TO] [Live TO] {L : Type}
+    (o : Odometer D K L) (filter : Measurement D K (Queryable (Measurement D K TO) TO))
+    (x : ValidInput filter.inputDomain) (host : Host := Host.none) : IO (FilterHandle D K TO L) := do
+  Testing.invokeFilterWith (.ofHandle (← Entropy.openSource)) host o filter x
+
 end OpenDP.PureCore.Runtime

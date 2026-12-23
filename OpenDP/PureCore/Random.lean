@@ -115,6 +115,11 @@ theorem map_law (E : Env) (f : A → B) : ∀ r : Random A, (map f r).law E = (r
     rw [Law.push_bind_right]
     exact congrArg _ (funext fun r => map_law E f (k r))
 
+theorem map_map (f : A → B) (g : B → C) : ∀ r : Random A, map g (map f r) = map (g ∘ f) r
+  | .pure _ => rfl
+  | .sample p k => congrArg (Random.sample p) (funext fun b => map_map f g (k b))
+  | .call c a k => congrArg (Random.call c a) (funext fun r => map_map f g (k r))
+
 theorem map_normalized (f : A → B) : ∀ r : Random A, r.Normalized → (map f r).Normalized
   | .pure _, _ => trivial
   | .sample _ k, ⟨hp, hk⟩ => ⟨hp, fun b => map_normalized f (k b) (hk b)⟩

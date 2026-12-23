@@ -148,6 +148,41 @@ compositor. Accountants (`PureCore/DP.lean`, `PureCore/ZCDP.lean`) give
 pure-DP and approximate-zCDP (δ > 0) fixed slots, consumed in order as in
 Rust, and filters.
 
+**Odometers and filters.** `PureCore/Odometer.lean`.
+
+- `makeFullyAdaptiveComposition` is `make_fully_adaptive_composition`. It
+  returns an `Odometer`, a program with no privacy contract. Its queryable
+  takes `OdometerQuery.invoke m` and `privacyLoss d`. Its state is a ledger
+  of the admitted children's maps, never the children. Invocation is the
+  compositor's step with every child on the space admitted; a loss query
+  answers the ledger's pure-DP loss at `d`.
+- `Odometer.stop o a d_in` is the odometer stopped by accountant `a`. Its
+  ledger is the odometer's, with the accountant state beside it, and a child
+  is admitted only if `a` charges its map at `d_in`. It is a measurement with
+  `a`'s guarantee. `stop_step_admitted` and `stop_step_refused` state that
+  its step is the odometer's step, or a refusal that changes nothing.
+- `makePrivacyFilter o d_in budget` is `make_privacy_filter` for pure DP:
+  `o.stop` with `dpFilter budget`. `makeZCDPPrivacyFilter` is the
+  approximate-zCDP one, with `zcdpFilter (ρ, δ)`; its odometer
+  (`makeFullyAdaptiveCompositionZCDP`) reports ρ summed and δ composed as
+  `1 - Π (1 - δᵢ)`, as the filter charges it. Rust picks the measure by
+  type; here each measure has its own builder, and the odometer's loss type
+  (`Option Rat` or `Option (Rat × Rat)`) keeps them apart.
+- **Loss queries.** The filter's measurement answers invocations only. A
+  loss answer is a function of public data, namely the maps of the admitted
+  children, so the runtime answers it. `Runtime.invokeFilter o filter x` returns a
+  `FilterHandle` whose `invoke` submits through the release's cell and
+  records the map of each admitted child. Its `privacyLoss d` applies the
+  odometer's loss function to that record and never touches the cell. In
+  the proven core, a loss answer would become a registered handle like
+  any other answer and shift child indices. That would need a
+  history-dependent relabelling theorem for no gain in what the analyst
+  learns.
+- Both `makeAdaptiveComposition` and `Odometer.stop` are
+  `makeCompositionWith`. It is the compositor for any admission rule whose
+  ledger maps onto an accountant state, with each admission a charge. Its
+  privacy proof is written once.
+
 **Privacy.** A measurement's proof is stated over everything an analyst can
 observe of its release (`MeasurementProgram.world`, from the `Observable`
 class):
@@ -228,7 +263,8 @@ plain value or a `Handle`, never a `Queryable` or a `Random`.
 
 **Not done:**
 
-- `Odometer`, `make_fully_adaptive_composition` and `make_privacy_filter`.
+- Releasing a bare odometer through the runtime. It has no contract, so
+  `Runtime.invoke` does not accept it.
 - Most transformations of the existing library (only `scale` is bridged),
   float noise and Rényi tables.
 - The foreign interface. The earlier C/Python pilot was removed.

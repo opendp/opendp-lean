@@ -42,7 +42,7 @@ theorem nestedPrivacy (E : Env) :
     RosterLeafPrivacy (outer.toMeasurementProgram.world E) (input 0) (input 1)
       (.pureDP (Numerics.roundUp 4)) := by
   refine outer.private' E (input 0) (input 1) (1 : Nat) _ adjacent ?_
-  simp [outer, makeAdaptiveComposition, adaptiveCompositionProgram, dpFixed, DPAccountant.toAccountant,
+  simp [outer, makeAdaptiveComposition, makeCompositionWith, compositionProgram, dpFixed, DPAccountant.toAccountant,
     integerCovers]
   norm_num
 
@@ -61,7 +61,7 @@ theorem hostPrivacy (E : Env) :
 example : Nonempty Env := Env.nonempty
 
 theorem outer_map : outer.map (1 : Nat) = some (.pureDP (Numerics.roundUp 4)) := by
-  simp [outer, makeAdaptiveComposition, adaptiveCompositionProgram, dpFixed, DPAccountant.toAccountant,
+  simp [outer, makeAdaptiveComposition, makeCompositionWith, compositionProgram, dpFixed, DPAccountant.toAccountant,
     integerCovers]
   norm_num
 
@@ -91,7 +91,7 @@ theorem mixedPrivacy (E : Env) :
     RosterLeafPrivacy (mixed.toMeasurementProgram.world E) (input 0) (input 1)
       (.pureDP (Numerics.roundUp 4)) := by
   refine mixed.private' E (input 0) (input 1) (1 : Nat) _ adjacent ?_
-  simp [mixed, makeAdaptiveComposition, adaptiveCompositionProgram, dpFixed, DPAccountant.toAccountant,
+  simp [mixed, makeAdaptiveComposition, makeCompositionWith, compositionProgram, dpFixed, DPAccountant.toAccountant,
     integerCovers]
   norm_num
 
@@ -112,7 +112,7 @@ theorem nestedZCDPPrivacy (E : Env) :
     RosterLeafPrivacy (zOuter.toMeasurementProgram.world E) (input 0) (input 1)
       (.symmetric { zcdp := some ⟨2, 9/25⟩ }) := by
   refine zOuter.private' E (input 0) (input 1) (1 : Nat) _ adjacent ?_
-  simp [zOuter, makeAdaptiveComposition, adaptiveCompositionProgram, zcdpFixed,
+  simp [zOuter, makeAdaptiveComposition, makeCompositionWith, compositionProgram, zcdpFixed,
     ZCDPAccountant.toAccountant, integerCovers, scalarMixtureTotal, productSlack]
   norm_num
 
@@ -168,6 +168,38 @@ theorem hostChainPrivacy (E : Env) :
 
 #print axioms hostChainPrivacy
 
+/-! Odometers and filters. -/
+
+def odometer : Odometer IntegerDomain IntegerMetric (Option Rat) :=
+  makeFullyAdaptiveComposition integerDomain integerMetric trivial
+
+/-- The odometer stopped at ε = 2 for inputs at distance 1. -/
+def filter : PureCore.Measurement IntegerDomain IntegerMetric Composed :=
+  makePrivacyFilter odometer (1 : Nat) 2 (by norm_num)
+
+theorem filterPrivacy (E : Env) :
+    RosterLeafPrivacy (filter.toMeasurementProgram.world E) (input 0) (input 1)
+      (.pureDP (Numerics.roundUp 2)) := by
+  refine filter.private' E (input 0) (input 1) (1 : Nat) _ adjacent ?_
+  simp [filter, makePrivacyFilter, Odometer.stop, makeCompositionWith, compositionProgram, dpFilter,
+    DPAccountant.toAccountant, integerCovers, odometer, makeFullyAdaptiveComposition]
+
+#print axioms filterPrivacy
+
+/-- An approximate-zCDP filter at (ρ, δ) = (1, 1/10) over integer releases. -/
+def zFilter : PureCore.Measurement IntegerDomain IntegerMetric (Queryable Leaf Int) :=
+  makeZCDPPrivacyFilter (makeFullyAdaptiveCompositionZCDP integerDomain integerMetric trivial)
+    (1 : Nat) (1, 1/10) (by norm_num)
+
+theorem zFilterPrivacy (E : Env) :
+    RosterLeafPrivacy (zFilter.toMeasurementProgram.world E) (input 0) (input 1)
+      (.symmetric { zcdp := some ⟨1, 1/10⟩ }) := by
+  refine zFilter.private' E (input 0) (input 1) (1 : Nat) _ adjacent ?_
+  simp [zFilter, makeZCDPPrivacyFilter, Odometer.stop, makeCompositionWith, compositionProgram,
+    zcdpFilter, ZCDPAccountant.toAccountant, integerCovers, makeFullyAdaptiveCompositionZCDP]
+
+#print axioms zFilterPrivacy
+
 /-! Execution: run on a fixed pseudo-random tape. -/
 
 private def bytes : List Sampling.Byte :=
@@ -195,7 +227,49 @@ def demo : Option (Int × Int × Bool) :=
     | _ => none
   | _ => none
 
+/-- The filter admits two releases of ε = 1 and refuses a third. -/
+def filterDemo : Option Bool :=
+  match (filter.invoke (input 3)).run tape with
+  | none => none
+  | some (q, c) =>
+  match (Queryable.eval q noise).run c with
+  | some ((q, some _), c) =>
+    match (Queryable.eval q noise).run c with
+    | some ((q, some _), c) =>
+      match (Queryable.eval q noise).run c with
+      | some ((_, refused), _) => some refused.isNone
+      | none => none
+    | _ => none
+  | _ => none
+
+/-- The odometer admits three releases and reports a loss of 3 at distance 1. -/
+def odometerDemo : Option (Option Rat) :=
+  match (odometer.invoke (TO := Int) (input 3)).run tape with
+  | none => none
+  | some (q, c) =>
+  match (Queryable.eval q (.invoke noise)).run c with
+  | some ((q, some _), c) =>
+    match (Queryable.eval q (.invoke noise)).run c with
+    | some ((q, some _), c) =>
+      match (Queryable.eval q (.invoke noise)).run c with
+      | some ((q, some _), c) =>
+        match (Queryable.eval q (.privacyLoss (1 : Nat))).run c with
+        | some ((_, some (.inr loss)), _) => some loss
+        | _ => none
+      | _ => none
+    | _ => none
+  | _ => none
+
+/-- zCDP loss: ρ adds and δ composes as 1 - Π (1 - δᵢ). -/
+example : zcdpLoss [fun (_ : Nat) => some (.symmetric { zcdp := some ⟨1/2, 1/10⟩ }),
+    fun _ => some (.symmetric { zcdp := some ⟨1/4, 1/5⟩ })] 1 = some (3/4, 7/25) := by
+  simp [zcdpLoss, PrivacyGuarantee.approxZCDPScalarCost, PrivacyGuarantee.approxZCDPCost,
+    productSlack, PrivacyGuarantee.withPureZCDP, PrivacyGuarantee.symmetric, DirectionalGuarantee.pureBound]
+  norm_num
+
 #eval do
+  unless filterDemo == some true do throw <| IO.userError s!"filter: {repr filterDemo}"
+  unless odometerDemo == some (some 3) do throw <| IO.userError s!"odometer: {repr odometerDemo}"
   match demo with
   | some (a, b, true) => IO.println s!"PURE_CORE_OK {a} {b}"
   | other => throw <| IO.userError s!"unexpected: {repr other}"
