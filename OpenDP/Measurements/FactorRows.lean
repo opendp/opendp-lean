@@ -248,33 +248,6 @@ theorem factorPooled_exact (field width : Nat) (numeric : LinearTerm) (x : Linea
   rw [hm,List.sum_map_mul_right]
   simp [Function.comp_def,h]
 
-/-- Include a whole joint partition when any gated statistic is requested
-    for that monomial. Pooled-only numeric statistics retain their own
-    allocation, including response Gram entries with no gated consumer. -/
-def factorFitRequests (l : LinearFitLayout) (field : Nat) : List RowMomentRequest := Id.run do
-  let terms := l.summaryLayout.monomials.map (factorReduce field)
-  let gated := ((terms.filter fun (g,_) => match g with
-    | .level _ => true
-    | _ => false).map Prod.snd).eraseDups
-  let mut blocks : List RowFieldBlock := []
-  let mut selected : List LinearTerm := []
-  for t in gated do
-    let numeric := t.filter (fun r => some r != l.design.weight)
-    let fs := field :: (l.design.weight.toList ++ numeric).map Prod.fst
-    if t.all (fun (i,_) => l.fields.fields[i]?.any (·.width == 1)) then
-      let square := match fs.reverse with | a :: b :: _ => a == b | _ => false
-      blocks := blocks ++ [if square then ⟨1,fs.dropLast,.compact rowGramOffScale⟩ else ⟨1,fs,.product⟩]
-    else
-      blocks := blocks ++ [⟨1,field :: t.flatMap (fun (i,j) => [i,j]),.slice⟩]
-  let pooled := ((terms.filter fun (g,t) => g == .pooled && !gated.contains t).map Prod.snd).eraseDups
-  for t in pooled do
-    if t.all (fun (i,_) => l.fields.fields[i]?.any (·.width == 1)) then
-      blocks := blocks ++ [⟨1,t.map Prod.fst,.product⟩]
-    else
-      selected := selected ++ [t]
-  return (if blocks.isEmpty then [] else [.fields blocks]) ++
-    (if selected.isEmpty then [] else [fitPolynomialRequest selected])
-
 def factorPrimitiveRefs (field width : Nat) (t : LinearTerm) (partition : Bool) : List LinearTerm :=
   match factorReduce field t with
   | (.zero,_) => []

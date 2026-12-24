@@ -461,22 +461,6 @@ inductive MomentLagDivisor
   | dataset
   deriving DecidableEq, Ord, Repr
 
-/-- One forward contraction. Symmetric lag requests are represented
-    by summing the two orientations in the forward basis. -/
-structure MomentLagAtom where
-  key : Option Nat
-  divisor : MomentLagDivisor
-  left : List Nat
-  right : List Nat
-  deriving DecidableEq, Ord, Repr
-
-abbrev MomentLagRequest := List (Rat × MomentLagAtom)
-
-inductive MomentCovarianceRequest
-  | equality (request : MomentPairRequest)
-  | lag (request : MomentLagRequest)
-  deriving Repr
-
 inductive MomentPairSupport
   | equality (group : MomentPairGroup)
   | lagOne
@@ -489,52 +473,5 @@ structure MomentPairComponent where
   support : MomentPairSupport
   kernel : List (Rat × List Nat × List Nat)
   deriving Repr
-
-def momentLagSymmetricTerm (key : Option Nat) (divisor : MomentLagDivisor)
-    (q : Rat) (l r : List Nat) : MomentLagRequest :=
-  [(q,⟨key,divisor,l,r⟩),(q,⟨key,divisor,r,l⟩)]
-
-def momentPairT (a : MomentPairComponent) (l r : List Nat) : MomentCovarianceRequest :=
-  match a.support with
-  | .equality g => .equality (a.kernel.map fun (q,u,v) => ⟨g,.all,u++l,v++r,q⟩)
-  | .lagOne => .lag (a.kernel.flatMap fun (q,u,v) => momentLagSymmetricTerm none .none q (u++l) (v++r))
-
-/-- For the symmetric kernels used by mixed T, both endpoint orders
-    represent the same statistic. Keep the orientation the equality basis
-    search would have considered first in the full square layout. Lag T
-    already emits both forward contractions in one request. -/
-def momentPairSymmetricT (a : MomentPairComponent) (l r : List Nat) : MomentCovarianceRequest :=
-  let forward := momentPairT a l r
-  let reverse := momentPairT a r l
-  match forward,reverse with
-  | .equality x,.equality y =>
-    let key := momentPairRequestOrderKey ∘ List.map MomentPairTerm.rowRepresentative
-    if (compare (key x) (key y)).isLE then forward else reverse
-  | _,_ => forward
-
-def momentPairD (a b : MomentPairComponent) : MomentCovarianceRequest :=
-  let kernel := a.kernel.flatMap fun (q,u,v) => b.kernel.map fun (s,x,y) => (q*s,u++y,v++x)
-  let lag (g : MomentPairGroup) (normalized : Bool) : MomentCovarianceRequest :=
-    match g with
-    | .singleton => .equality []
-    | .key k => .lag (kernel.flatMap fun (q,l,r) =>
-        momentLagSymmetricTerm (some k) (if normalized then .key else .none) q l r)
-    | .privacyUnit => .lag (kernel.flatMap fun (q,l,r) =>
-        momentLagSymmetricTerm none (if normalized then .person else .none) q l r)
-    | .all => .lag (kernel.flatMap fun (q,l,r) => momentLagSymmetricTerm none .none q l r)
-  match a.support,b.support with
-  | .equality g,.equality h => .equality (kernel.map fun (q,l,r) => ⟨g,h,l,r,q⟩)
-  | .lagOne,.equality g => lag g false
-  | .equality .all,.lagOne => .lag (kernel.flatMap fun (q,l,r) =>
-      momentLagSymmetricTerm none .dataset q l r)
-  | .equality g,.lagOne => lag g true
-  | .lagOne,.lagOne => lag .all false
-
-/-- T uses the outer component's kernel and two design monomials. D uses
-    the oriented product of the two kernels, retaining the row denominator. -/
-def momentPairRegressionRequests (design : List (List Nat))
-    (components : List MomentPairComponent) : Array MomentCovarianceRequest :=
-  ((components.flatMap fun a => design.flatMap fun l => design.map (momentPairT a l)) ++
-    (components.flatMap fun a => components.map (momentPairD a))).toArray
 
 end OpenDP

@@ -218,7 +218,7 @@ theorem MomentStatTerm.value_flagged (t : MomentStatTerm) (hl : (⟨0,0⟩ : Mom
 def MomentStatTerm.radiusOn (t : MomentStatTerm) (bs : List MomentBound) (T cap : Nat)
     (R : Nat → Option Nat) (B : Nat → Rat) : Rat :=
   match t.sample, t.derived? with
-  | .windows S τ Λ, some t' =>
+  | .windows S τ Λ _, some t' =>
     if momentExclusive bs S && (t'.outer == .singleton || t'.weightedBy 0) then
       t'.rowsRadius (momentLowered bs S (momentLagCount Λ) ((R τ).map (· - momentMaxLag Λ)))
         (momentLoweredTotal bs S (momentLagCount Λ) T ((R τ).map (· - momentMaxLag Λ)))
@@ -286,7 +286,7 @@ theorem MomentStatTerm.close_le_on (t : MomentStatTerm) (bs : List MomentBound)
     {T cap : Nat} (hT : momentTotal? bs = some T) (hcap : X.length + Y.length ≤ cap)
     (R : Nat → Option Nat) (hR : ∀ τ R0, R τ = some R0 → ∀ row ∈ X ++ Y, momentRowTime τ row < R0) :
     |t.rowsValue X - t.rowsValue Y| ≤ t.radiusOn bs T cap R B := by
-  rcases MomentStatTerm.coveredOn_cases hs with hc | ⟨wf,_,hby,hnn⟩ | ⟨t',S,τ,Λ,hsw,hd,hc⟩
+  rcases MomentStatTerm.coveredOn_cases hs with hc | ⟨wf,_,hby,hnn⟩ | ⟨t',S,τ,Λ,Ag,hsw,hd,hc⟩
   · have hr : t.radiusOn bs T cap R B = t.rowsRadius bs T B := by
       unfold MomentStatTerm.radiusOn; rw [(t.supported_iff.mp hc).1]
     rw [hr]
@@ -297,16 +297,16 @@ theorem MomentStatTerm.close_le_on (t : MomentStatTerm) (bs : List MomentBound)
     exact t.close_le_base bs hxy B hB hv (Or.inr ⟨wf,hby,fun row h => hw row h wf hnn⟩) hT
   · have hvX : ∀ row ∈ X, ∀ j, |row.2 j| ≤ B j := fun row h => hv row (List.mem_append_left _ h)
     have hvY : ∀ row ∈ Y, ∀ j, |row.2 j| ≤ B j := fun row h => hv row (List.mem_append_right _ h)
-    have hvD : ∀ row ∈ momentDerived S τ Λ X ++ momentDerived S τ Λ Y, ∀ k, |row.2 k| ≤ momentDerivedBound B k := by
+    have hvD : ∀ row ∈ momentDerived S τ Λ Ag X ++ momentDerived S τ Λ Ag Y, ∀ k, |row.2 k| ≤ momentDerivedBound B k := by
       intro row h
       rcases List.mem_append.mp h with h | h
-      · exact momentDerived_bound S τ Λ X B hB hvX row h
-      · exact momentDerived_bound S τ Λ Y B hB hvY row h
-    have hfD : ∀ row ∈ momentDerived S τ Λ X ++ momentDerived S τ Λ Y, 0 ≤ row.2 0 := by
+      · exact momentDerived_bound S τ Λ Ag X B hB hvX row h
+      · exact momentDerived_bound S τ Λ Ag Y B hB hvY row h
+    have hfD : ∀ row ∈ momentDerived S τ Λ Ag X ++ momentDerived S τ Λ Ag Y, 0 ≤ row.2 0 := by
       intro row h
       rcases List.mem_append.mp h with h | h
-      · exact momentDerived_flag_nonneg S τ Λ X row h
-      · exact momentDerived_flag_nonneg S τ Λ Y row h
+      · exact momentDerived_flag_nonneg S τ Λ Ag X row h
+      · exact momentDerived_flag_nonneg S τ Λ Ag Y row h
     unfold MomentStatTerm.rowsValue
     rw [t.derived_value t' hsw hd X,t.derived_value t' hsw hd Y]
     unfold MomentStatTerm.radiusOn
@@ -320,36 +320,43 @@ theorem MomentStatTerm.close_le_on (t : MomentStatTerm) (bs : List MomentBound)
         rw [MomentStatTerm.derived_left hd]; exact List.mem_cons_self
       have hc2 : (t'.outer = .singleton ∧ t'.supported = true) ∨ t'.weightedBy 0 = true := by
         rcases hk with hk | hk
-        · rcases hc with hc | hc
+        · rcases hc with hc | hc | ⟨_,hc,_⟩
           · exact Or.inl ⟨hk,hc⟩
           · exact absurd hk (MomentStatTerm.weightedBy_keys hc)
+          · exact absurd hk (MomentStatTerm.weightedBy_keys hc)
         · exact Or.inr hk
-      rw [t'.value_flagged hl hc2,t'.value_flagged hl hc2 (momentDerived S τ Λ Y)]
-      have hxy' := momentWindows_close S τ Λ hxy he (R τ) (fun R0 h => hR τ R0 h)
-      have hsubW : ∀ row ∈ momentWindows S τ Λ X ++ momentWindows S τ Λ Y,
-          row ∈ momentDerived S τ Λ X ++ momentDerived S τ Λ Y := by
+      rw [t'.value_flagged hl hc2,t'.value_flagged hl hc2 (momentDerived S τ Λ Ag Y)]
+      have hxy' := momentWindows_close S τ Λ Ag hxy he (R τ) (fun R0 h => hR τ R0 h)
+      have hsubW : ∀ row ∈ momentWindows S τ Λ Ag X ++ momentWindows S τ Λ Ag Y,
+          row ∈ momentDerived S τ Λ Ag X ++ momentDerived S τ Λ Ag Y := by
         intro row h
         rcases List.mem_append.mp h with h | h
         · exact List.mem_append_left _ (List.mem_filter.mp h).1
         · exact List.mem_append_right _ (List.mem_filter.mp h).1
       have hc' : t'.supported = true ∨ ∃ wf, t'.weightedBy wf = true ∧
-          ∀ row ∈ momentWindows S τ Λ X ++ momentWindows S τ Λ Y, 0 ≤ row.2 wf := by
-        rcases hc with hc | hc
+          ∀ row ∈ momentWindows S τ Λ Ag X ++ momentWindows S τ Λ Ag Y, 0 ≤ row.2 wf := by
+        rcases hc2 with ⟨_,hc⟩ | hc
         · exact Or.inl hc
         · exact Or.inr ⟨0,hc,fun row h => hfD row (hsubW row h)⟩
       exact t'.close_le_base _ hxy' _ (momentDerivedBound_nonneg B hB) (fun row h => hvD row (hsubW row h)) hc'
         (momentLowered_total hT S _ _)
     · have hc' (bs' : List MomentBound) : t'.supported = true ∨ ∃ wf, t'.weightedBy wf = true ∧
-          ∀ row ∈ momentDerived S τ Λ X ++ momentDerived S τ Λ Y, 0 ≤ row.2 wf := by
-        rcases hc with hc | hc
+          ∀ row ∈ momentDerived S τ Λ Ag X ++ momentDerived S τ Λ Ag Y, 0 ≤ row.2 wf := by
+        rcases hc with hc | hc | ⟨wf,hc,hnn⟩
         · exact Or.inl hc
         · exact Or.inr ⟨0,hc,hfD⟩
+        · refine Or.inr ⟨momentLagCoordinate wf 0,hc,fun row h => ?_⟩
+          rcases List.mem_append.mp h with h | h
+          · exact momentDerived_weight_nonneg S τ Λ Ag X wf
+              (fun r hr => hw r (List.mem_append_left _ hr) wf hnn) row h
+          · exact momentDerived_weight_nonneg S τ Λ Ag Y wf
+              (fun r hr => hw r (List.mem_append_right _ hr) wf hnn) row h
       have hB' := momentDerivedBound_nonneg B hB
       split
-      · next he => exact t'.close_le_base _ (momentDerived_close S τ Λ hxy he) _ hB' hvD (hc' bs) hT
+      · next he => exact t'.close_le_base _ (momentDerived_close S τ Λ Ag hxy he) _ hB' hvD (hc' bs) hT
       · exact le_min
-          (t'.close_le_base _ (momentDerived_close_spread S τ Λ hxy hT) _ hB' hvD (hc' []) (momentTotalBound_total _))
-          (t'.close_le_base _ (momentDerived_close_capped S τ Λ X Y hcap) _ hB' hvD (hc' [])
+          (t'.close_le_base _ (momentDerived_close_spread S τ Λ Ag hxy hT) _ hB' hvD (hc' []) (momentTotalBound_total _))
+          (t'.close_le_base _ (momentDerived_close_capped S τ Λ Ag X Y hcap) _ hB' hvD (hc' [])
             (momentTotalBound_total _))
 
 theorem MomentStatRequest.close_le (r : MomentStatRequest) (bs : List MomentBound)
@@ -477,12 +484,12 @@ theorem MomentStatTerm.runRows_eq (t : MomentStatTerm) (hs : t.supported = true 
 /-- Execute a term: a window term runs its derived term on the derived table. -/
 def MomentStatTerm.run (t : MomentStatTerm) (rs : MomentTermRows) : Rat :=
   match t.sample, t.derived? with
-  | .windows S τ Λ, some t' => t'.runRows (momentDerived S τ Λ rs)
+  | .windows S τ Λ Ag, some t' => t'.runRows (momentDerived S τ Λ Ag rs)
   | _, _ => t.runRows rs
 
 theorem MomentStatTerm.run_eq (t : MomentStatTerm) {d : MomentFieldDomain} (hs : t.coveredOn d = true)
     (rs : MomentTermRows) : t.run rs = t.value (MomentTermData.ofRows rs) := by
-  rcases MomentStatTerm.coveredOn_cases hs with hc | ⟨wf,_,hby,_⟩ | ⟨t',S,τ,Λ,hsw,hd,hc⟩
+  rcases MomentStatTerm.coveredOn_cases hs with hc | ⟨wf,_,hby,_⟩ | ⟨t',S,τ,Λ,Ag,hsw,hd,hc⟩
   · unfold MomentStatTerm.run; rw [(t.supported_iff.mp hc).1]
     exact t.runRows_eq (Or.inl hc) rs
   · unfold MomentStatTerm.run; rw [MomentStatTerm.weightedBy_sample hby]
@@ -490,7 +497,10 @@ theorem MomentStatTerm.run_eq (t : MomentStatTerm) {d : MomentFieldDomain} (hs :
   · unfold MomentStatTerm.run; rw [hsw,hd]
     simp only
     rw [t.derived_value t' hsw hd rs]
-    exact t'.runRows_eq (hc.imp id fun h => ⟨0,h⟩) _
+    rcases hc with hc | hc | ⟨wf,hc,_⟩
+    · exact t'.runRows_eq (Or.inl hc) _
+    · exact t'.runRows_eq (Or.inr ⟨0,hc⟩) _
+    · exact t'.runRows_eq (Or.inr ⟨_,hc⟩) _
 
 def MomentStatRequest.run (r : MomentStatRequest) (rs : MomentTermRows) : Rat :=
   (r.map fun t => t.coefficient*t.run rs).sum
@@ -605,6 +615,42 @@ def makeMomentTable (d : MomentTableDomain) {k : Nat} (compute : MomentBatch →
           (hstable x y bs hx hy hxy) hax hby
         simpa only [Rat.cast_add,Rat.cast_mul,Rat.cast_ofNat] using h)
 
+/-! ## Slicing by factor partitions -/
+
+/-- Row terms with exactly one coordinate of `C`, with that coordinate removed:
+    the monomials that are released per level of the factor. -/
+def momentSliceTargets (C : List Nat) (rs : List MomentStatRequest) : List (List Nat) :=
+  rs.flatMap fun r => r.filterMap fun t =>
+    if t.sliceable then
+      let fs := (t.left ++ t.right).map (·.field)
+      match fs.filter (· ∈ C) with
+      | [c] => some ((fs.erase c).mergeSort (· ≤ ·))
+      | _ => none
+    else none
+
+/-- Slice a term without coordinates of `C` whose monomial also occurs per level. -/
+def momentSliceSelect (C : List Nat) (T : List (List Nat)) (t : MomentStatTerm) : Bool :=
+  let fs := (t.left ++ t.right).map (·.field)
+  fs.all (· ∉ C) && T.contains (fs.mergeSort (· ≤ ·))
+
+/-- The targets of each factor in turn, each read after the previous slices. -/
+def momentSlicePlan (Cs : List (List Nat)) (rs : List MomentStatRequest) : List (List (List Nat)) :=
+  (Cs.foldl (fun (acc : List (List (List Nat)) × List MomentStatRequest) C =>
+    let T := momentSliceTargets C acc.2
+    (acc.1 ++ [T],acc.2.map (MomentStatRequest.slice C (momentSliceSelect C T)))) ([],rs)).1
+
+def momentApplySlices (sl : List (List Nat × List (List Nat))) (r : MomentStatRequest) : MomentStatRequest :=
+  sl.foldl (fun r p => r.slice p.1 (momentSliceSelect p.1 p.2)) r
+
+theorem momentApplySlices_value (sl : List (List Nat × List (List Nat))) (r : MomentStatRequest)
+    (rs : MomentTermRows) (hp : ∀ p ∈ sl, ∀ row ∈ rs, (p.1.map row.2).sum = 1) :
+    (momentApplySlices sl r).value (MomentTermData.ofRows rs) = r.value (MomentTermData.ofRows rs) := by
+  induction sl generalizing r with
+  | nil => rfl
+  | cons p sl ih =>
+    simp only [momentApplySlices,List.foldl_cons] at ih ⊢
+    rw [ih _ (fun q hq => hp q (by simp [hq])),MomentStatRequest.slice_value _ _ _ rs (hp p (by simp))]
+
 /-- A compiled table program: the row map, the checked layout, the ideal
     squared radius under any bounds set, and the transformation. -/
 structure MomentTableProgram (d : MomentTableDomain) (logical : Array MomentStatRequest) where
@@ -614,6 +660,10 @@ structure MomentTableProgram (d : MomentTableDomain) (logical : Array MomentStat
   rewrite : MomentStatRequest → MomentStatRequest
   rewrite_sound : ∀ b, Domain.member d b → ∀ r : MomentStatRequest,
     (rewrite r).value (MomentTermData.ofRows (d.rows map b)) = r.value (MomentTermData.ofRows (d.rows map b))
+  /-- The rewrite as data, for readers: one-hot fields, then factor slices. -/
+  cols : List (List Nat)
+  slices : List (List Nat × List (List Nat))
+  rewrite_eq : ∀ r, rewrite r = momentApplySlices slices (r.hot cols)
   layout : CertifiedMomentStatLayout (logical.map rewrite)
   energy : List MomentBound → Rat
   allowance : Rat
@@ -666,7 +716,7 @@ def momentStatExact (d : MomentTableDomain) {f : MomentFieldDomain} (m : MomentB
 theorem MomentTableDomain.row_member (d : MomentTableDomain) {b : MomentBatch} (hb : Domain.member d b)
     {r : MomentKeyedRow} (hr : r ∈ b.keyedRows) : Domain.member d.row r.2 := by
   obtain ⟨i,hi,rfl⟩ := List.mem_map.mp hr
-  exact hb.2.2.2.1 i hi
+  exact hb.2.2.1 i hi
 
 /-- The row certificate: Σ over row-only coordinates of the squared change is
     at most the squared total times the certificate's bound. -/
@@ -963,11 +1013,11 @@ theorem MomentTableDomain.lengthBounds_close (d : MomentTableDomain) {x y : Mome
       unfold momentGroupCount
       rw [List.countP_append]
       have ha : a.countP (fun s => decide (momentGroupKey v.lanes s.1 = momentGroupKey v.lanes r.1)) ≤ L := by
-        refine le_trans ?_ (d.maxLength_count hx.2.2.2.2 hv hL (momentGroupKey v.lanes r.1))
+        refine le_trans ?_ (d.maxLength_count hx.2.2.2 hv hL (momentGroupKey v.lanes r.1))
         rw [hX.countP_eq,List.countP_append]
         omega
       have hb : b.countP (fun s => decide (momentGroupKey v.lanes s.1 = momentGroupKey v.lanes r.1)) ≤ L := by
-        refine le_trans ?_ (d.maxLength_count hy.2.2.2.2 hv hL (momentGroupKey v.lanes r.1))
+        refine le_trans ?_ (d.maxLength_count hy.2.2.2 hv hL (momentGroupKey v.lanes r.1))
         rw [hY.countP_eq,List.countP_append]
         omega
       exact (add_le_add ha hb).trans (by omega)
@@ -984,7 +1034,7 @@ theorem MomentTableDomain.lengthBounds_empty (d : MomentTableDomain) {x : Moment
     refine ⟨fun k hk r _ => ?_,fun k hk => by simp at hk⟩
     cases hk
     unfold momentGroupCount
-    simpa using d.maxLength_count hx.2.2.2.2 hv hL _
+    simpa using d.maxLength_count hx.2.2.2 hv hL _
   · obtain ⟨v,_,L,_,rfl⟩ := lengthBounds_mem hq
     simp at hqe
 
@@ -1025,16 +1075,16 @@ theorem momentStatExact_close (d : MomentTableDomain) {f : MomentFieldDomain} (m
       momentStatEnergy physical (2*d.maxRows) d.timeRange (momentCoordinateBound f) cert d.rowCount.isSome (bs ++ d.lengthBounds 2) := by
   have hcap : x.keyedRows.length + y.keyedRows.length ≤ 2*d.maxRows := by
     rw [x.keyedRows_length,y.keyedRows_length]
-    have := hx.2.2.1
-    have := hy.2.2.1
+    have := hx.2.1
+    have := hy.2.1
     omega
   have hfix : d.rowCount.isSome = true → x.keyedRows.length = y.keyedRows.length := by
     intro h
     obtain ⟨n,hn⟩ := Option.isSome_iff_exists.mp h
-    rw [x.keyedRows_length,y.keyedRows_length,d.rowCount_eq hx.2.2.2.2 hn,d.rowCount_eq hy.2.2.2.2 hn]
+    rw [x.keyedRows_length,y.keyedRows_length,d.rowCount_eq hx.2.2.2 hn,d.rowCount_eq hy.2.2.2 hn]
   exact momentStatRows_close d m physical hs hB cert (fun r hr => (List.mem_append.mp hr).elim
     (d.row_member hx) (d.row_member hy)) _ hcap d.timeRange
-    (fun τ R0 h r hr => (List.mem_append.mp hr).elim (d.timeRange_lt hx.2.2.2.2 h r) (d.timeRange_lt hy.2.2.2.2 h r))
+    (fun τ R0 h r hr => (List.mem_append.mp hr).elim (d.timeRange_lt hx.2.2.2 h r) (d.timeRange_lt hy.2.2.2 h r))
     _ hfix (d.lengthBounds_close hx hy hxy)
 
 theorem momentStatExact_le (d : MomentTableDomain) {f : MomentFieldDomain} (m : MomentBatchRowMap d.schema d.row f)
@@ -1047,46 +1097,10 @@ theorem momentStatExact_le (d : MomentTableDomain) {f : MomentFieldDomain} (m : 
       momentSqrtUpper (momentStatEnergy physical (d.maxRows) d.timeRange (momentCoordinateBound f) cert false (d.lengthBounds 1)) := by
   have hcap : x.keyedRows.length ≤ d.maxRows := by
     rw [x.keyedRows_length]
-    have := hx.2.2.1
+    have := hx.2.1
     omega
   exact momentStatRows_le d m physical hs hB cert (fun r hr => d.row_member hx hr) hcap (d.lengthBounds_empty hx) d.timeRange
-    (fun τ R0 h r hr => d.timeRange_lt hx.2.2.2.2 h r hr) i
-
-/-! ## Slicing by factor partitions -/
-
-/-- Row terms with exactly one coordinate of `C`, with that coordinate removed:
-    the monomials that are released per level of the factor. -/
-def momentSliceTargets (C : List Nat) (rs : List MomentStatRequest) : List (List Nat) :=
-  rs.flatMap fun r => r.filterMap fun t =>
-    if t.sliceable then
-      let fs := (t.left ++ t.right).map (·.field)
-      match fs.filter (· ∈ C) with
-      | [c] => some ((fs.erase c).mergeSort (· ≤ ·))
-      | _ => none
-    else none
-
-/-- Slice a term without coordinates of `C` whose monomial also occurs per level. -/
-def momentSliceSelect (C : List Nat) (T : List (List Nat)) (t : MomentStatTerm) : Bool :=
-  let fs := (t.left ++ t.right).map (·.field)
-  fs.all (· ∉ C) && T.contains (fs.mergeSort (· ≤ ·))
-
-/-- The targets of each factor in turn, each read after the previous slices. -/
-def momentSlicePlan (Cs : List (List Nat)) (rs : List MomentStatRequest) : List (List (List Nat)) :=
-  (Cs.foldl (fun (acc : List (List (List Nat)) × List MomentStatRequest) C =>
-    let T := momentSliceTargets C acc.2
-    (acc.1 ++ [T],acc.2.map (MomentStatRequest.slice C (momentSliceSelect C T)))) ([],rs)).1
-
-def momentApplySlices (sl : List (List Nat × List (List Nat))) (r : MomentStatRequest) : MomentStatRequest :=
-  sl.foldl (fun r p => r.slice p.1 (momentSliceSelect p.1 p.2)) r
-
-theorem momentApplySlices_value (sl : List (List Nat × List (List Nat))) (r : MomentStatRequest)
-    (rs : MomentTermRows) (hp : ∀ p ∈ sl, ∀ row ∈ rs, (p.1.map row.2).sum = 1) :
-    (momentApplySlices sl r).value (MomentTermData.ofRows rs) = r.value (MomentTermData.ofRows rs) := by
-  induction sl generalizing r with
-  | nil => rfl
-  | cons p sl ih =>
-    simp only [momentApplySlices,List.foldl_cons] at ih ⊢
-    rw [ih _ (fun q hq => hp q (by simp [hq])),MomentStatRequest.slice_value _ _ _ rs (hp p (by simp))]
+    (fun τ R0 h r hr => d.timeRange_lt hx.2.2.2 h r hr) i
 
 /-- The square gain the joint replacement bound allows, with the bound's value
     for unit weights: the row-only monomials have degree ≤ 2 over q ≥ 3
@@ -1155,7 +1169,7 @@ def compileMomentTable? (d : MomentTableDomain) {f : MomentFieldDomain}
       some [{t with coefficient := 1}.representative] else none).eraseDups.toArray
   -- A window whose largest lag reaches its time lane's range has no unit.
   let fits (t : MomentStatTerm) := match t.sample with
-    | .windows _ τ Λ => (d.timeRange τ).all (momentMaxLag Λ < ·)
+    | .windows _ τ Λ _ => (d.timeRange τ).all (momentMaxLag Λ < ·)
     | .rows => true
   guard (logical.toList.all (·.all fits))
   let layout ← compileMomentStatViews? (logical.map rewrite) allocation seed
@@ -1183,7 +1197,7 @@ def compileMomentTable? (d : MomentTableDomain) {f : MomentFieldDomain}
     return ⟨f,m,rewrite,fun b hb r => by
         simp only [rewrite]
         rw [momentApplySlices_value sl _ _ (fun p hp => hpart b hb p.1 (List.of_mem_zip hp).1)]
-        exact MomentStatRequest.hot_value Cs r (hP b hb),layout,energy,E,makeMomentTable d compute (fun bs => momentSqrtUpper (energy bs))
+        exact MomentStatRequest.hot_value Cs r (hP b hb),Cs,sl,fun _ => rfl,layout,energy,E,makeMomentTable d compute (fun bs => momentSqrtUpper (energy bs))
       (fun bs => (momentSqrtUpper_bound (momentStatEnergy_nonneg physical cap d.timeRange B cert d.rowCount.isSome (bs ++ d.lengthBounds 2))).1) E hE (by
         let ideal (b : MomentBatch) : EuclideanSpace ℝ (Fin k) :=
           WithLp.toLp 2 (fun i => (momentStatExact d m physical b i : ℝ))

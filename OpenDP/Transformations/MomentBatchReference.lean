@@ -101,13 +101,6 @@ def momentFieldsMemberDecidable (d : MomentFieldDomain) (slices : Array (Nat × 
 def MomentBatch.rows (b : MomentBatch) : List (Array FloatArray) :=
   (List.range b.n).map b.fieldsAt
 
-def MomentBatch.unitCount (b : MomentBatch) : Nat := (b.offsets.map (·.size)).getD 0 - 1
-
-def MomentBatch.unitStart (b : MomentBatch) (j : Nat) : Nat :=
-  ((b.offsets.getD #[])[j]?).getD 0
-
-def MomentBatch.unitSize (b : MomentBatch) (j : Nat) : Nat := b.unitStart (j+1) - b.unitStart j
-
 def MomentBatch.keyedAt (b : MomentBatch) (i : Nat) : List Nat × Array FloatArray :=
   (b.discrete.toList.map (·[i]!), b.fieldsAt i)
 
@@ -139,10 +132,6 @@ theorem MomentBatch.designRows_fields (s : MomentInputSchema) (b : MomentBatch) 
     (b.designRows s).map Prod.snd = b.rows := by
   simp [designRows,designAt,rows,List.map_map,Function.comp_def]
 
-def MomentBatch.units (b : MomentBatch) : List (List (List Nat × Array FloatArray)) :=
-  (List.range b.unitCount).map fun j => (List.range (b.unitSize j)).map fun k =>
-    b.keyedAt (b.unitStart j+k)
-
 /-- Check size before traversing indices, even with zero-width input buffers. -/
 def momentIndexedMember {D : Type} [Domain D] (d : MomentDatasetDomain D)
     (n : Nat) (f : Nat → Domain.Carrier D) : Prop :=
@@ -172,24 +161,21 @@ def momentIndexedMemberDecidable {D : Type} [Domain D] (d : MomentDatasetDomain 
     else isFalse (fun hi => hs hi.2.1)
   else isFalse (fun hi => h hi.1)
 
-/-- Both public domain variants use the same packed interchange type.
-    The reference metric counts rows or complete offset slices, never sites. -/
+/-- The packed row domain. The reference metric counts rows, never sites. -/
 inductive MomentBatchDomain where
   | rows (domain : MomentDatasetDomain MomentFieldDomain) (schema : MomentInputSchema)
-  | units (domain : MomentGroupedDomain (List Nat)) (schema : MomentInputSchema)
   deriving DecidableEq
 
 @[reducible] instance : Domain MomentBatchDomain where
   Carrier := MomentBatch
   member
-    | .rows d s, b => b.schema = s ∧ b.offsets.isNone = true ∧ Domain.member d b.rows
-    | .units d s, b => b.schema = s ∧ b.offsets.isSome = true ∧ Domain.member d b.units
+    | .rows d s, b => b.schema = s ∧ Domain.member d b.rows
 
 def MomentBatchDomain.memberDecidable (d : MomentBatchDomain) (b : MomentBatch) :
     Decidable (Domain.member d b) := by
   cases d with
   | rows d s =>
-    change Decidable (b.schema = s ∧ b.offsets.isNone = true ∧ Domain.member d b.rows)
+    change Decidable (b.schema = s ∧ Domain.member d b.rows)
     let slices := b.schema.fieldSlices
     letI := momentIndexedMemberDecidable d b.n b.fieldsAt
       (dec := fun i =>
@@ -198,49 +184,18 @@ def MomentBatchDomain.memberDecidable (d : MomentBatchDomain) (b : MomentBatch) 
         decidable_of_iff _ (momentFieldsMember_iff _ _ _ _))
     letI : Decidable (Domain.member d b.rows) := decidable_of_iff _ (momentIndexedMember_iff d b.n b.fieldsAt)
     infer_instance
-  | units d s =>
-    change Decidable (b.schema = s ∧ b.offsets.isSome = true ∧ Domain.member d b.units)
-    let inner := d.vector.elementDomain
-    let f j k := b.keyedAt (b.unitStart j+k)
-    let slices := b.schema.fieldSlices
-    let g j := (List.range (b.unitSize j)).map (f j)
-    letI (j : Nat) : Decidable (Domain.member inner (g j)) :=
-      letI := momentIndexedMemberDecidable inner (b.unitSize j) (f j)
-        (dec := fun k => by
-          let row := b.unitStart j+k
-          let d := inner.vector.elementDomain
-          change Decidable (Domain.member d.row (b.fieldsAt row) ∧
-            ∀ a ∈ d.time, a.member (b.keyedAt row).1)
-          letI : Decidable (Domain.member d.row (b.fieldsAt row)) :=
-            letI := momentFieldsMemberDecidable d.row slices b.numeric.buffer (row*b.schema.numericWidth)
-            decidable_of_iff _ (momentFieldsMember_iff _ _ _ _)
-          letI (a : MomentTimeAxis (List Nat)) : Decidable (a.member (b.keyedAt row).1) := by
-            cases a with
-            | key col slots =>
-              have ht : b.keyAt row col slots < slots ↔
-                  (MomentTimeAxis.key col slots).member (b.keyedAt row).1 := by
-                rw [b.keyAt_eq]
-                rfl
-              exact decidable_of_iff _ ht
-          infer_instance)
-      decidable_of_iff _ (momentIndexedMember_iff _ _ _)
-    letI := momentIndexedMemberDecidable d b.unitCount g
-    letI : Decidable (Domain.member d b.units) := decidable_of_iff _ (momentIndexedMember_iff d b.unitCount g)
-    infer_instance
-
 @[reducible] instance : MetricSpace MomentBatchDomain SymmetricDistance where
   close
     | .rows _ s, _, x, y, k => SymmetricClose (x.designRows s) (y.designRows s) k
-    | .units d _, m, x, y, k => MetricSpace.close d m x.units y.units k
   covers (a b : Nat) := ⟨decide (a ≤ b), fun h d _ _ _ hc => by
-    cases d <;> exact SymmetricClose.weaken hc (of_decide_eq_true h)⟩
+    cases d; exact SymmetricClose.weaken hc (of_decide_eq_true h)⟩
 
 /-- Use the same row adjacency when a checked design map takes logical rows. -/
 def MomentBatchDomain.unpackRows (s : MomentInputSchema) (d : MomentDatasetDomain MomentFieldDomain) :
     Transformation MomentBatchDomain SymmetricDistance
       (MomentDatasetDomain MomentFieldDomain) SymmetricDistance :=
   .ofPure (.rows d s) .unit d .unit MomentBatch.rows id trivial trivial
-    (fun _ h => h.2.2) (fun x y _ _ _ h => by
+    (fun _ h => h.2) (fun x y _ _ _ h => by
       rw [← x.designRows_fields s, ← y.designRows_fields s]
       exact h.mapUnits Prod.snd)
 
@@ -383,7 +338,7 @@ def MomentBatchDomain.designRowsWith (s : MomentInputSchema) (raw : MomentDatase
   let output := {raw with vector := {raw.vector with elementDomain := target}}
   .ofPure (.rows raw s) .unit output .unit (fun b => b.mapDesignRows s row) id trivial trivial
     (fun b hb => by
-      have hm := (momentIndexedMember_iff raw b.n b.fieldsAt).mpr hb.2.2
+      have hm := (momentIndexedMember_iff raw b.n b.fieldsAt).mpr hb.2
       rw [MomentBatch.mapDesignRows_eq]
       change Domain.member output (((List.range b.n).map (b.designAt s)).map row)
       rw [List.map_map]
@@ -474,10 +429,10 @@ def MomentBatchDomain.liftRowsWith (s : MomentInputSchema)
     Transformation MomentBatchDomain SymmetricDistance FloatArrayDomain (L2Distance Rat) :=
   .ofPure (.rows t.inputDomain s) t.inputMetric t.outputDomain t.outputMetric
     run t.map t.inputCompatible t.outputCompatible
-    (fun b h => by rw [sound b h.1]; exact t.valid b.rows h.2.2)
+    (fun b h => by rw [sound b h.1]; exact t.valid b.rows h.2)
     (fun x y k hx hy h => by
       rw [sound x hx.1, sound y hy.1]
-      exact t.stable x.rows y.rows k hx.2.2 hy.2.2 (by
+      exact t.stable x.rows y.rows k hx.2 hy.2 (by
         rw [← x.designRows_fields s, ← y.designRows_fields s]
         exact h.mapUnits Prod.snd))
 
@@ -514,17 +469,5 @@ theorem MomentBatchDomain.runRows_eq (s : MomentInputSchema) {d : MomentFieldDom
   apply List.map_congr_left
   intro _ _
   exact momentPairwiseFold_congr (by simp) _ _ (fun _ => rfl)
-
-def MomentBatchDomain.liftUnitsWith (s : MomentInputSchema)
-    (t : Transformation (MomentGroupedDomain (List Nat)) SymmetricDistance
-      FloatArrayDomain (L2Distance Rat))
-    (run : MomentBatch → FloatArray) (sound : ∀ b, b.schema = s → run b = t.eval b.units) :
-    Transformation MomentBatchDomain SymmetricDistance FloatArrayDomain (L2Distance Rat) :=
-  .ofPure (.units t.inputDomain s) t.inputMetric t.outputDomain t.outputMetric
-    run t.map t.inputCompatible t.outputCompatible
-    (fun b h => by rw [sound b h.1]; exact t.valid b.units h.2.2)
-    (fun x y k hx hy h => by
-      rw [sound x hx.1, sound y hy.1]
-      exact t.stable x.units y.units k hx.2.2 hy.2.2 h)
 
 end OpenDP

@@ -49,7 +49,7 @@ def MomentTermData.ofRows (rows : List (List Nat × (Nat → Rat))) : MomentTerm
 inductive MomentTermGroup
   | keys (lanes : List Nat)
   | singleton
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Hashable, Repr
 
 /-- All rows in one group. -/
 abbrev MomentTermGroup.all : MomentTermGroup := .keys []
@@ -63,18 +63,19 @@ def MomentTermGroup.at (g : MomentTermGroup) (d : MomentTermData n) (i : Fin n) 
 structure MomentFactor where
   field : Nat
   offset : Nat := 0
-  deriving DecidableEq, Ord, Repr
+  deriving DecidableEq, Ord, Hashable, Repr
 
 /-- Raw rows, or complete windows. A window is anchored at its current row
     `i` at time `t`, in the series of rows that share `i`'s values in the
     `series` columns. It exists when `i` is the only row of its series at `t`,
     and for each lag `h` there is `h ≤ t` and exactly one row of the series at
-    `t - h`. Groups and weights are read from the current row. Rows at
+    `t - h`, which agrees with `i` on the `agree` columns (no columns by
+    default). Groups and weights are read from the current row. Rows at
     duplicated times form no window. -/
 inductive MomentTermSample
   | rows
-  | windows (series : List Nat) (time : Nat) (lags : List Nat)
-  deriving DecidableEq, Repr
+  | windows (series : List Nat) (time : Nat) (lags : List Nat) (agree : List Nat := [])
+  deriving DecidableEq, Hashable, Repr
 
 def MomentTermData.series (d : MomentTermData n) (lanes : List Nat) (i : Fin n) : List Nat :=
   lanes.map (d.keys · i)
@@ -93,15 +94,16 @@ def MomentTermSample.lag? (s : MomentTermSample) (d : MomentTermData n) (i : Fin
   if h = 0 then some i else
   match s with
   | .rows => none
-  | .windows series time _ =>
+  | .windows series time _ _ =>
     if h ≤ d.keys time i then d.only? series time i (d.keys time i - h) else none
 
 /-- Whether row `i` anchors a unit of the sample. -/
 def MomentTermSample.unit (s : MomentTermSample) (d : MomentTermData n) (i : Fin n) : Bool :=
   match s with
   | .rows => true
-  | .windows series time lags =>
-    d.only? series time i (d.keys time i) == some i && lags.all fun h => (s.lag? d i h).isSome
+  | .windows series time lags agree =>
+    d.only? series time i (d.keys time i) == some i && lags.all fun h =>
+      ((s.lag? d i h).map fun j => d.series agree j == d.series agree i).getD false
 
 /-- A monomial at unit `i`. A factor with no row at its offset reads 0. -/
 def MomentTermSample.product (s : MomentTermSample) (d : MomentTermData n) (i : Fin n)
@@ -113,7 +115,7 @@ def MomentTermSample.product (s : MomentTermSample) (d : MomentTermData n) (i : 
 structure MomentTermMass where
   sample : MomentTermSample
   weight : Option Nat := none
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Hashable, Repr
 
 def MomentTermMass.weightAt (m : MomentTermMass) (d : MomentTermData n) (j : Fin n) : Rat :=
   m.weight.elim 1 (d.values j)
@@ -146,7 +148,7 @@ structure MomentStatTerm where
   right : List MomentFactor
   mass : MomentTermMass := {sample := .rows}
   coefficient : Rat := 1
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Hashable, Repr
 
 def MomentStatTerm.value (t : MomentStatTerm) (d : MomentTermData n) : Rat :=
   momentTermValue d t.sample t.outer t.inner t.mass t.left t.right
@@ -156,7 +158,7 @@ def MomentStatTerm.valid (t : MomentStatTerm) : Bool :=
   let offsets := (t.left ++ t.right).map (·.offset)
   match t.sample with
   | .rows => offsets.all (· == 0)
-  | .windows _ _ lags => offsets.all (fun h => h == 0 || lags.contains h)
+  | .windows _ _ lags _ => offsets.all (fun h => h == 0 || lags.contains h)
 
 /-! ## Basic identities -/
 
@@ -367,7 +369,7 @@ theorem MomentTermGroup.canon_at (g : MomentTermGroup) (d : MomentTermData n) (i
 
 def MomentTermSample.canon : MomentTermSample → MomentTermSample
   | .rows => .rows
-  | .windows series time lags => .windows (momentLanes series) time (momentLanes lags)
+  | .windows series time lags agree => .windows (momentLanes series) time (momentLanes lags) (momentLanes agree)
 
 theorem MomentTermData.only?_canon (d : MomentTermData n) (ls : List Nat) (time : Nat) (i : Fin n)
     (t : Nat) : d.only? (momentLanes ls) time i t = d.only? ls time i t := by
@@ -386,12 +388,17 @@ theorem MomentTermSample.unit_canon (s : MomentTermSample) (d : MomentTermData n
     s.canon.unit d i = s.unit d i := by
   cases s with
   | rows => rfl
-  | windows series time lags =>
-    have hl := MomentTermSample.lag?_canon (.windows series time lags) d i
+  | windows series time lags agree =>
+    have hl := MomentTermSample.lag?_canon (.windows series time lags agree) d i
+    have ha (j : Fin n) : (d.series (momentLanes agree) j == d.series (momentLanes agree) i) =
+        (d.series agree j == d.series agree i) := by
+      apply Bool.eq_iff_iff.mpr
+      simp only [MomentTermData.series,beq_iff_eq]
+      exact map_momentLanes_eq agree _ _
     simp only [MomentTermSample.canon,MomentTermSample.unit,MomentTermData.only?_canon] at hl ⊢
     congr 1
     apply Bool.eq_iff_iff.mpr
-    simp only [List.all_eq_true,mem_momentLanes,hl]
+    simp only [List.all_eq_true,mem_momentLanes,hl,ha]
 
 theorem MomentTermSample.product_canon (s : MomentTermSample) (d : MomentTermData n) (i : Fin n)
     (m : List MomentFactor) : s.canon.product d i m = s.product d i m := by

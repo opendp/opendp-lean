@@ -318,12 +318,12 @@ instance (v : MomentInvariant) (b : MomentBatch) : Decidable (v.Holds b) := by
 
 @[reducible] instance : Domain MomentTableDomain where
   Carrier := MomentBatch
-  member d b := b.schema = d.schema ∧ b.offsets = none ∧ b.n ≤ d.maxRows ∧
+  member d b := b.schema = d.schema ∧ b.n ≤ d.maxRows ∧
     (∀ i ∈ List.range b.n, Domain.member d.row (b.fieldsAt i)) ∧ ∀ v ∈ d.invariants, v.Holds b
 
 def MomentTableDomain.memberDecidable (d : MomentTableDomain) (b : MomentBatch) :
     Decidable (Domain.member d b) := by
-  change Decidable (b.schema = d.schema ∧ b.offsets = none ∧ b.n ≤ d.maxRows ∧
+  change Decidable (b.schema = d.schema ∧ b.n ≤ d.maxRows ∧
     (∀ i ∈ List.range b.n, Domain.member d.row (b.fieldsAt i)) ∧ ∀ v ∈ d.invariants, v.Holds b)
   letI (i : Nat) := d.row.memberDecidable (b.fieldsAt i)
   infer_instance
@@ -346,11 +346,9 @@ def MomentTableDomain.check? (d : MomentTableDomain) : Option MomentTableDomain 
     t.all (·.1.length == v.lanes.length) && (t.map Prod.fst).eraseDups.length == t.length
   if d.invariants.all (fun v => lanesOk v && rangeOk v && lengthsOk v) then some d else none
 
-/-! ## Oracle bridge to the row stack
+/-! ## Row domains
 
-`toRows` lets the old row transformations check the new carrier. It is
-deleted with `MomentBatchDomain.rows` in stage 7; the new compiler reads the
-table directly and must not route through it. -/
+The row count of a table and the table of a row domain (stage 1 parity). -/
 
 def MomentInvariant.rowCount (v : MomentInvariant) : Option Nat :=
   match v.lanes, v.lengths with
@@ -396,45 +394,18 @@ theorem MomentTableDomain.rowCount_eq (d : MomentTableDomain) {b : MomentBatch}
     simpa [hl, momentGroupKey_nil] using this
   · cases hc
 
-/-- The total row change a bound set allows on `d`: the derived total, or
-    twice the row cap when none is derivable (the native surface refuses such
-    sets when the distance is read). -/
-def MomentTableDomain.rowChange (d : MomentTableDomain) (bs : List MomentBound) : Nat :=
-  (momentTotal? bs).getD (2*d.maxRows)
-
 theorem MomentBatch.keyedRows_length (b : MomentBatch) : b.keyedRows.length = b.n := by
   simp [keyedRows]
-
-/-- The same batch as row data. Its map is the derived total row change. -/
-def MomentTableDomain.toRows (d : MomentTableDomain) :
-    Transformation MomentTableDomain MomentBoundsDistance MomentBatchDomain SymmetricDistance :=
-  .ofPure d .unit (.rows d.rowsDomain d.schema) .unit id d.rowChange trivial trivial
-    (fun b hb => by
-      obtain ⟨hs,ho,hn,hr,hv⟩ := hb
-      refine ⟨hs, by simp [ho], ?_⟩
-      rw [MomentBatch.rows, ← momentIndexedMember_iff]
-      refine ⟨hn, fun n hm => ?_, fun i => hr i.val (List.mem_range.mpr i.isLt)⟩
-      exact d.rowCount_eq hv hm)
-    (fun x y bs hx hy h => by
-      change SymmetricClose (x.designRows d.schema) (y.designRows d.schema) (d.rowChange bs)
-      rw [x.designRows_keyed, y.designRows_keyed]
-      apply SymmetricClose.mapUnits
-      unfold MomentTableDomain.rowChange
-      cases hk : momentTotal? bs with
-      | some k => exact h.symmetric hk
-      | none =>
-        exact symmetricClose_of_length (by rw [x.keyedRows_length]; exact hx.2.2.1)
-          (by rw [y.keyedRows_length]; exact hy.2.2.1))
 
 /-- A table built from an old row domain has exactly the old membership. -/
 theorem MomentTableDomain.ofRows_member_iff (s : MomentInputSchema)
     (rows : MomentDatasetDomain MomentFieldDomain) (b : MomentBatch) :
     Domain.member (ofRows s rows) b ↔ Domain.member (MomentBatchDomain.rows rows s) b := by
-  change (b.schema = s ∧ b.offsets = none ∧ b.n ≤ rows.maxRows ∧
+  change (b.schema = s ∧ b.n ≤ rows.maxRows ∧
       (∀ i ∈ List.range b.n, Domain.member rows.vector.elementDomain (b.fieldsAt i)) ∧
       ∀ v ∈ (ofRows s rows).invariants, v.Holds b) ↔
-    (b.schema = s ∧ b.offsets.isNone = true ∧ Domain.member rows b.rows)
-  rw [MomentBatch.rows, ← momentIndexedMember_iff, momentIndexedMember, Option.isNone_iff_eq_none]
+    (b.schema = s ∧ Domain.member rows b.rows)
+  rw [MomentBatch.rows, ← momentIndexedMember_iff, momentIndexedMember]
   have hr : (∀ i ∈ List.range b.n, Domain.member rows.vector.elementDomain (b.fieldsAt i)) ↔
       ∀ i : Fin b.n, Domain.member rows.vector.elementDomain (b.fieldsAt i.val) :=
     ⟨fun h i => h i.val (List.mem_range.mpr i.isLt), fun h i hi => h ⟨i, List.mem_range.mp hi⟩⟩
@@ -446,9 +417,5 @@ theorem MomentTableDomain.ofRows_member_iff (s : MomentInputSchema)
       simp [MomentInvariant.Holds, momentGroupKey_nil, List.countP_true, eq_comm]
   rw [hr, hv]
   tauto
-
-/-- At `{[]: per_group k}` the bridge maps exactly as the row stack at `k`. -/
-theorem MomentTableDomain.toRows_rowBound (d : MomentTableDomain) (k : Nat) :
-    d.toRows.map [{lanes := [], perGroup := some k}] = k := rfl
 
 end OpenDP

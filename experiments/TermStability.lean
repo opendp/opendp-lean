@@ -25,6 +25,390 @@ open OpenDP OpenDP.Dynamic
 
 namespace TermStability
 
+/-! ## Frozen oracle: values computed by the old modules on 2026-12-23 before stage 7 deleted them
+
+For each Part B workload: the field domain and the singleton-product pair
+requests that the old `FitPlanLayout` / `FitRowBlock.workload?` /
+`bindFitSingletonProducts?` chain derived from it, the old person family's
+ideal squared radius (`compileEqualityMomentsProfileWithEval?` on those
+requests, `program.radiusSq`) and the old row family's (sum of
+`planCertifiedRowMoments?` block `sqBound`s on the old row workload), all at
+n = 10^4, free size. -/
+
+structure Frozen where
+  label : String
+  fields : MomentFieldDomain
+  requests : List MomentPairRequest
+  personSq : Rat
+  rowSq : Rat
+
+def frozen : List Frozen := [
+  ⟨"1 scaler (vector X, sums + squares)",
+    ⟨#[⟨4,(2 : Rat),false⟩]⟩,
+    [[⟨.singleton,.all,[],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3],[],(1 : Rat)⟩]],
+    (2677278067682020558856996335734529/81129638414606681695789005144064 : Rat), (21 : Rat)⟩,
+  ⟨"2a Gram, vector X, intercept",
+    ⟨#[⟨4,(2 : Rat),false⟩, ⟨1,(1 : Rat),false⟩]⟩,
+    [[⟨.singleton,.all,[],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 4],[],(1 : Rat)⟩]],
+    (1014120480182583532463000280672769/20282409603651670423947251286016 : Rat), (26 : Rat)⟩,
+  ⟨"2b Gram, vector X, no intercept",
+    ⟨#[⟨4,(2 : Rat),false⟩, ⟨1,(1 : Rat),false⟩]⟩,
+    [[⟨.singleton,.all,[0, 0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 4],[],(1 : Rat)⟩]],
+    (2596148429267413863486246070604761/81129638414606681695789005144064 : Rat), (20 : Rat)⟩,
+  ⟨"2c Gram + response square, vector X",
+    ⟨#[⟨4,(2 : Rat),false⟩, ⟨1,(1 : Rat),false⟩]⟩,
+    [[⟨.singleton,.all,[],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 4],[],(1 : Rat)⟩]],
+    (4137611559144940876719421592287849/81129638414606681695789005144064 : Rat), (27 : Rat)⟩,
+  ⟨"2d Gram, unit scalar fields, intercept",
+    ⟨#[⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩]⟩,
+    [[⟨.singleton,.all,[],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 4],[],(1 : Rat)⟩]],
+    (1622592768292133711024548924376449/81129638414606681695789005144064 : Rat), (20 : Rat)⟩,
+  ⟨"2e Gram, unit scalar fields, no intercept",
+    ⟨#[⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩]⟩,
+    [[⟨.singleton,.all,[0, 0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 4],[],(1 : Rat)⟩]],
+    (1135814937804493577091722048055129/81129638414606681695789005144064 : Rat), (14 : Rat)⟩,
+  ⟨"2g complete Gram (with y²), unit scalars, intercept",
+    ⟨#[⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩]⟩,
+    [[⟨.singleton,.all,[],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 4],[],(1 : Rat)⟩]],
+    (425930601676685087165557877245369/20282409603651670423947251286016 : Rat), (21 : Rat)⟩,
+  ⟨"2h complete Gram (with y²), unit scalars, 8 features",
+    ⟨#[⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩]⟩,
+    [[⟨.singleton,.all,[],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[6, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[6, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[7, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5, 8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[6, 8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[7, 8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[8, 8],[],(1 : Rat)⟩]],
+    (1089387234571134652100102354329/19807040628566084398385987584 : Rat), (55 : Rat)⟩,
+  ⟨"2f Gram, scalar fields radius 2, intercept",
+    ⟨#[⟨1,(2 : Rat),false⟩, ⟨1,(2 : Rat),false⟩, ⟨1,(2 : Rat),false⟩, ⟨1,(2 : Rat),false⟩, ⟨1,(2 : Rat),false⟩]⟩,
+    [[⟨.singleton,.all,[],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 4],[],(1 : Rat)⟩]],
+    (4969190352894659313781470151647721/20282409603651670423947251286016 : Rat), (245 : Rat)⟩,
+  ⟨"3 clipped design (radius 2 of 4 scalars radius 10)",
+    ⟨#[⟨1,(10 : Rat),false⟩, ⟨1,(10 : Rat),false⟩, ⟨1,(10 : Rat),false⟩, ⟨1,(10 : Rat),false⟩, ⟨1,(10 : Rat),false⟩, ⟨4,(2 : Rat),false⟩]⟩,
+    [[⟨.singleton,.all,[],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5, 8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[6, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[6, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[6, 8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[7, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[7, 8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[8, 8],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 8],[],(1 : Rat)⟩]],
+    (35149415843128345010463052283838841/20282409603651670423947251286016 : Rat), (521 : Rat)⟩,
+  ⟨"4 factor, 5 levels, plus one numeric",
+    ⟨#[⟨1,(1 : Rat),false⟩, ⟨1,(4 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨5,(1 : Rat),true⟩]⟩,
+    [[⟨.singleton,.all,[],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[5, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[6, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[6, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[7, 7],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 6],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 7],[],(1 : Rat)⟩]],
+    (91270843216432519832385527018281/5070602400912917605986812821504 : Rat), (5 : Rat)⟩,
+  ⟨"5 weighted Gram, vector X, weight ≤ 3",
+    ⟨#[⟨4,(2 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(3 : Rat),true⟩]⟩,
+    [[⟨.singleton,.all,[5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 0, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 1, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 1, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 4, 5],[],(1 : Rat)⟩]],
+    (8853271791993954157123941414138529/5070602400912917605986812821504 : Rat), (234 : Rat)⟩,
+  ⟨"5b weighted Gram, unit scalar fields, weight ≤ 3",
+    ⟨#[⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(3 : Rat),true⟩]⟩,
+    [[⟨.singleton,.all,[5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 0, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 1, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 1, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 4, 5],[],(1 : Rat)⟩]],
+    (14603334914629202915843904627716761/81129638414606681695789005144064 : Rat), (180 : Rat)⟩,
+  ⟨"5c weighted Gram, scalar fields radius 2, weight ≤ 3",
+    ⟨#[⟨1,(2 : Rat),false⟩, ⟨1,(2 : Rat),false⟩, ⟨1,(2 : Rat),false⟩, ⟨1,(2 : Rat),false⟩, ⟨1,(2 : Rat),false⟩, ⟨1,(3 : Rat),true⟩]⟩,
+    [[⟨.singleton,.all,[5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 0, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 1, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 1, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4, 5],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 4, 5],[],(1 : Rat)⟩]],
+    (11180678294012983350269581283654281/5070602400912917605986812821504 : Rat), (2205 : Rat)⟩,
+  ⟨"6 IV reduced design (x, d; z1, z2), unit scalars",
+    ⟨#[⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩, ⟨1,(1 : Rat),false⟩]⟩,
+    [[⟨.singleton,.all,[],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 0],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 1],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 2],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[1, 3],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[0, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[2, 4],[],(1 : Rat)⟩],
+      [⟨.singleton,.all,[3, 4],[],(1 : Rat)⟩]],
+    (91270843216432519832385527018281/5070602400912917605986812821504 : Rat), (18 : Rat)⟩
+]
+
 def toF (q : Rat) : Float := momentDecodeRat q
 
 def fmt (q : Rat) : String :=
@@ -71,106 +455,6 @@ def shapeLine (t : MomentPairTerm) (b : Nat) : String :=
 
 /-! ## Part B: stage 0 workloads -/
 
-def scalar (r : Rat) (nonneg : Bool := false) : L2FloatRowDomain := ⟨1,r,nonneg⟩
-
-/-- Deterministic values in [-1,1]. -/
-def wobble (i j : Nat) : Float :=
-  let k := (i*7919 + j*104729 + 13) % 2001
-  (k.toFloat - 1000) / 1000
-
-def scaled (v : Array Float) (r : Float) : FloatArray :=
-  let norm := Float.sqrt (v.foldl (fun s x => s + x*x) 0)
-  if norm ≤ r then ⟨v⟩ else ⟨v.map (· * (r / norm) * 0.999)⟩
-
-/-- Rows for a field domain, inside each field's radius. -/
-def rowsFor (f : MomentFieldDomain) (count : Nat) : List (Array FloatArray) :=
-  (List.range count).map fun i =>
-    f.fields.mapIdx fun j fd =>
-      let v := (Array.range fd.width).map fun k =>
-        let x := wobble i (10*j+k)
-        if fd.nonnegative then x.abs else x
-      scaled v (toF fd.radius)
-
-def linear (fields : MomentFieldDomain) (n : Nat) (fixed : Bool) (design : LinearFitDesign) : FitPlanLayout :=
-  ⟨.linear ⟨momentDatasetDomain fields n fixed,design⟩,none,none⟩
-
-
-
-/-- Overwrite field `hot` (width k) with a one-hot of level i mod k, and the raw
-    code column `code` with the level, so factor identities hold on the fixture. -/
-def levelCode (code k : Nat) (i : Nat) (row : Array FloatArray) : Array FloatArray :=
-  row.set! code ⟨#[((i*3) % k).toFloat]⟩
-
-def oneHot (code k : Nat) (row : Array FloatArray) : Array FloatArray :=
-  let level := (row[code]!.get! 0).toUInt64.toNat
-  row.push ⟨(Array.range k).map fun j => if j == level then 1 else 0⟩
-
-/-- Identity clip (center 0, scale 1, rows already inside the radius). -/
-def clipLift (fields : List Nat) (row : Array FloatArray) : Array FloatArray :=
-  row.push ⟨(fields.map fun i => row[i]!.get! 0).toArray⟩
-
-structure Workload where
-  label : String
-  layout : Nat → Bool → Option FitPlanLayout
-  fixup : Nat → Array FloatArray → Array FloatArray := fun _ r => r
-  /-- The row map (clip or factor expansion) applied to one raw row. -/
-  lift : Array FloatArray → Array FloatArray := id
-
-def unitScalars (k : Nat) : Array L2FloatRowDomain := Array.replicate k (scalar 1)
-
-def vectorGram (intercept responseGram : Bool) (p : Nat := 4) : MomentFieldDomain × LinearFitDesign :=
-  (⟨#[⟨p,2,false⟩, scalar 1]⟩,
-   ⟨[(1,0)],(List.range p).map (fun j => [(0,j)]),intercept,none,responseGram⟩)
-
-def scalarGram (radius : Rat) (intercept : Bool) (p : Nat := 4) : MomentFieldDomain × LinearFitDesign :=
-  (⟨Array.replicate (p+1) (scalar radius)⟩,
-   ⟨[(p,0)],(List.range p).map (fun j => [(j,0)]),intercept,none,false⟩)
-
-def ofDesign (fd : MomentFieldDomain × LinearFitDesign) (n : Nat) (fixed : Bool) : Option FitPlanLayout :=
-  some (linear fd.1 n fixed fd.2)
-
-def factorFive : FitFactor := ⟨1,"site",["a","b","c","d","e"],0,4⟩
-
-def workloads : List Workload := [
-  ⟨"1 scaler (vector X, sums + squares)", fun n fixed =>
-    some ⟨.vector ⟨momentDatasetDomain ⟨#[⟨4,2,false⟩]⟩ n fixed,0,none,false,false,false⟩,none,none⟩, fun _ r => r, id⟩,
-  ⟨"2a Gram, vector X, intercept", ofDesign (vectorGram true false), fun _ r => r, id⟩,
-  ⟨"2b Gram, vector X, no intercept", ofDesign (vectorGram false false), fun _ r => r, id⟩,
-  ⟨"2c Gram + response square, vector X", ofDesign (vectorGram true true), fun _ r => r, id⟩,
-  ⟨"2d Gram, unit scalar fields, intercept", ofDesign (scalarGram 1 true), fun _ r => r, id⟩,
-  ⟨"2e Gram, unit scalar fields, no intercept", ofDesign (scalarGram 1 false), fun _ r => r, id⟩,
-  ⟨"2g complete Gram (with y²), unit scalars, intercept", fun n fixed =>
-    let fd := scalarGram 1 true; ofDesign (fd.1,{fd.2 with responseGram := true}) n fixed, fun _ r => r, id⟩,
-  ⟨"2h complete Gram (with y²), unit scalars, 8 features", fun n fixed =>
-    let fd := scalarGram 1 true 8; ofDesign (fd.1,{fd.2 with responseGram := true}) n fixed, fun _ r => r, id⟩,
-  ⟨"2f Gram, scalar fields radius 2, intercept", ofDesign (scalarGram 2 true), fun _ r => r, id⟩,
-  ⟨"3 clipped design (radius 2 of 4 scalars radius 10)", fun n fixed => do
-    let fd := scalarGram 10 true
-    some ⟨.linear ⟨momentDatasetDomain fd.1 n fixed,fd.2⟩,some ⟨2,Array.replicate 4 0,Array.replicate 4 1⟩,none⟩,
-    fun _ r => r, clipLift [0,1,2,3]⟩,
-  ⟨"4 factor, 5 levels, plus one numeric", fun n fixed => do
-    let raw : MomentFieldDomain := ⟨#[scalar 1, scalar 4, scalar 1]⟩
-    let design : LinearFitDesign := ⟨[(2,0)],[[(0,0)],[(1,0)]],true,none,false⟩
-    let fs : FitFactorSet := ⟨[factorFive]⟩
-    let l ← fs.expand? (momentDatasetDomain raw n fixed) design
-    some ⟨.linear l,none,some fs⟩,
-    levelCode 1 5, oneHot 1 5⟩,
-  ⟨"5 weighted Gram, vector X, weight ≤ 3", fun n fixed =>
-    let fd := vectorGram true false
-    some (linear ⟨fd.1.fields.push (scalar 3 true)⟩ n fixed {fd.2 with weight := some (2,0)}), fun _ r => r, id⟩,
-  ⟨"5b weighted Gram, unit scalar fields, weight ≤ 3", fun n fixed =>
-    let fd := scalarGram 1 true
-    some (linear ⟨fd.1.fields.push (scalar 3 true)⟩ n fixed {fd.2 with weight := some (5,0)}), fun _ r => r, id⟩,
-  ⟨"5c weighted Gram, scalar fields radius 2, weight ≤ 3", fun n fixed =>
-    let fd := scalarGram 2 true
-    some (linear ⟨fd.1.fields.push (scalar 3 true)⟩ n fixed {fd.2 with weight := some (5,0)}), fun _ r => r, id⟩,
-  ⟨"6 IV reduced design (x, d; z1, z2), unit scalars", fun n fixed => do
-    let fields : MomentFieldDomain := ⟨unitScalars 5⟩
-    let spec : LinearModelSpec := ⟨⟨[(4,0)],[[(0,0)]],true,none,false⟩,none⟩
-    let .instrumental reduced _ ← spec.bind? (momentDatasetDomain fields n fixed)
-      (.instrumental [(1,0)] [(2,0),(3,0)] false) | none
-    some ⟨.linear reduced.val,none,none⟩, fun _ r => r, id⟩
-]
 
 
 /-- Coordinate magnitudes in `bindCoordinates` order: each field's radius
@@ -194,21 +478,14 @@ structure Line where
   personSq : Rat
   rowSq : Rat
 
-def line? (w : Workload) (n : Nat) : Option Line := do
-  let l ← w.layout n false
-  let fw ← (FitRowBlock.single l).workload?
-  let fields := fw.domain.vector.elementDomain
-  let monomials := l.moments.summaryLayout.monomials
-  let requests ← bindFitSingletonProducts? fields.bindCoordinates monomials
+def line? (w : Frozen) : Option Line := do
+  let fields := w.fields
+  let requests := w.requests
   let mags := coordinateMagnitudes fields
   let B (j : Nat) : Rat := mags[j]?.getD 0
-  let r1 ← requests.toList.mapM (requestRadius (rowBounds 1) B)
-  let r2 ← requests.toList.mapM (requestRadius (rowBounds 2) B)
-  let d := momentDatasetDomain (momentDatasetDomain ({row := fields} : MomentKeyedRowDomain (List Nat)) 1 false) n false
-  let (prog,_,_) ← compileEqualityMomentsProfileWithEval? d none (fun _ _ => 0) requests true none true
-  let ⟨plan,_⟩ ← planCertifiedRowMoments? fw.domain fw.requests true
-  return ⟨w.label,requests.size,(r1.map (·^2)).sum,(r2.map (·^2)).sum,prog.program.radiusSq,
-    (plan.blocks.map (·.sqBound)).sum⟩
+  let r1 ← requests.mapM (requestRadius (rowBounds 1) B)
+  let r2 ← requests.mapM (requestRadius (rowBounds 2) B)
+  return ⟨w.label,requests.length,(r1.map (·^2)).sum,(r2.map (·^2)).sum,w.personSq,w.rowSq⟩
 
 end TermStability
 
@@ -224,8 +501,8 @@ open TermStability in
   IO.println "Part B: stage 0 workloads (n = 10^4, free size), per-term radii under {by: (), per_group: d}."
   IO.println "| workload | statistics | new Σρ² d=1 | person ideal r² d=1 | row ideal r² d=1 | new Σρ² d=2 | new / person | new / row |"
   IO.println "|---|---|---|---|---|---|---|---|"
-  for w in workloads do
-    match line? w 10000 with
+  for w in frozen do
+    match line? w with
     | none => IO.println s!"| {w.label} | FAILED |"
     | some x =>
       IO.println s!"| {x.label} | {x.terms} | {fmt x.newSq1} | {fmt x.personSq} | {fmt x.rowSq} | {fmt x.newSq2} | {fmt (x.newSq1/x.personSq)} | {fmt (x.newSq1/x.rowSq)} |"

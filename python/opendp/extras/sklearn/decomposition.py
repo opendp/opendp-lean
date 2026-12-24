@@ -1,4 +1,4 @@
 """Differentially private decomposition estimators."""
-from ...fitting import PCA
+from ...model import PCA
 
 __all__ = ["PCA"]

@@ -1,4 +1,4 @@
 """Differentially private preprocessing estimators."""
-from ...fitting import StandardScaler
+from ...model import StandardScaler
 
 __all__ = ["StandardScaler"]

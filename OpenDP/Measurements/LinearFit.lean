@@ -255,21 +255,4 @@ def FitLayout.summaryLayout : FitLayout → FitSummaryLayout
   | .vector l => l.summaryLayout
   | .linear l => l.summaryLayout
 
-def fitPolynomialRequest (terms : List LinearTerm) : RowMomentRequest :=
-  .polynomials (terms.map fun t => [⟨1,t⟩])
-
-def FitLayout.requests : FitLayout → List RowMomentRequest
-  | .vector l => l.blocks.map fun b => .fields [b]
-  | .linear l =>
-    let base := { l with design := { l.design with responseGram := false } }
-    let features := l.featureBlocks
-    let featureRequests := if features.isEmpty then [] else [.fields features]
-    let fallback := if l.structuredBlocks.isSome then [] else [fitPolynomialRequest base.summaryLayout.monomials]
-    let responses := l.responseBlocks
-    let responseRequests := if !l.design.responseGram then [] else
-      if !responses.isEmpty then [.fields responses] else
-        let summary := { l.summaryLayout with blocks := [.responseGram] }
-        summary.monomials.map fun t => fitPolynomialRequest [t]
-    featureRequests ++ fallback ++ responseRequests
-
 end OpenDP

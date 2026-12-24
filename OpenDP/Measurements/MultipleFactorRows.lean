@@ -184,24 +184,6 @@ def FactorSetPlan.partition (plan : FactorSetPlan) (term : LinearTerm) : List Na
       plan.width mask < plan.width b || (plan.width mask == plan.width b && (compare mask b).isLT))
     then some mask else best) (none : Option (List Nat)) |>.getD []
 
-/-- Compile a tensor of indicators only for a maximal observed support. An
-    unrelated response square (or other pooled-only term) remains one slot.
-    Leave non-scalar numeric fields to the polynomial planner. -/
-def FitFactorSet.fitRequests? (fs : FitFactorSet) (d : MomentFieldDomain) (start : Nat)
-    (terms : List LinearTerm) : Option (List RowMomentRequest) := do
-  let plan := FactorSetPlan.build (factorAxes start fs.factors) terms
-  let mut blocks := #[]
-  let mut width := 0
-  let limit := 4 * terms.length
-  for t in plan.ordered do
-    if !t.all (fun (i,j) => j == 0 && d.fields[i]?.any (·.width == 1)) then none else
-    for mask in (plan.supports[t]?.getD []).mergeSort (fun a b => (compare a b).isLE) do
-      width := width + plan.width mask
-      -- Do not materialize a large tensor for a sparse explicitly supplied design.
-      if width > limit then none else
-      blocks := blocks.push (⟨1,mask ++ t.map Prod.fst,.product⟩ : RowFieldBlock)
-  return [.fields blocks.toList]
-
 structure CertifiedFactorSetView (fs : FitFactorSet) (d : MomentFieldDomain)
     (physical : Array (MomentCoordinate (MomentFieldIndex (fs.fields d)))) (term : LinearTerm) where
   weights : List (Fin physical.size × Rat)

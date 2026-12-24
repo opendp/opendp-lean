@@ -9,10 +9,11 @@ existing reference semantics of three families:
 
 1. pair terms: `momentPairValue` on `momentPairProtectedData` (also proved
    for all data: `MomentStatTerm.ofPair_value`);
-2. grouped windows: `momentPairValue` on `MomentWindow.alignGrouped` output,
+2. grouped windows: `momentPairValue` on the reference window alignment (`RefWindow.alignGrouped`),
    which is what windowed grouped and mixed plans compile (mass counted over
    complete windows);
-3. lag-one atoms: `MomentLagAtom.value` (mass counted over raw rows).
+3. lag-one atoms: `MomentLagAtom.value` (mass counted over raw rows; a local copy,
+   `RefLagAtom`, since stage 7 deleted it).
 
 Every term is also checked against its normalized atom. Run with
 `lake env lean experiments/MomentTerm.lean`.
@@ -21,6 +22,65 @@ Every term is also checked against its normalized atom. Run with
 open OpenDP
 
 namespace MomentTermExperiment
+
+/-- Local copies of the lag helpers that stage 7 deleted with the person path
+    (`MomentLagPair`): rows carry their time, each row reads at most one
+    forward edge to the next time. -/
+abbrev MomentLagRow := Nat × MomentPairObservation
+
+abbrev MomentLagEdge := MomentPairObservation × MomentPairObservation
+
+def momentLagSelect {A : Type} (rows : List A) : Option A :=
+  match rows with
+  | [r] => some r
+  | _ => none
+
+def momentLagForward (bucket : Nat → List MomentPairObservation) (t : Nat) : Option MomentLagEdge := do
+  return (← momentLagSelect (bucket t),← momentLagSelect (bucket (t+1)))
+
+def momentLagPrepare (rows : List MomentLagRow) : List (MomentPairObservation × Option MomentLagEdge) :=
+  let byTime := momentKeyBuckets rows
+  rows.map fun (t,r) => (r,momentLagForward (fun j => byTime[j]?.getD []) t)
+
+def momentLagAverage (xs : List Rat) : Rat := xs.sum / (xs.length : Rat)
+
+def momentLagKeyAverage (rows : List (Nat × Rat)) : Rat :=
+  ((momentKeyBuckets rows).toList.map (fun r => momentLagAverage r.2)).sum
+
+/-- Local oracle copy of the lag-one atom that stage 7 deleted
+    (`MomentLagAtom` and `MomentLagAtom.value`): one forward contraction per
+    source row, reduced by its divisor. -/
+structure RefLagAtom where
+  key : Option Nat
+  divisor : MomentLagDivisor
+  left : List Nat
+  right : List Nat
+  deriving DecidableEq, Repr
+
+def RefLagAtom.contract (a : RefLagAtom) (x y : MomentPairObservation) : Rat :=
+  if a.key.all (fun k => x.key k == y.key k) then
+    (a.left.map x.value).prod * (a.right.map y.value).prod
+  else 0
+
+def RefLagAtom.samples (a : RefLagAtom) (rows : List MomentLagRow) : List (Nat × Rat) :=
+  (momentLagPrepare rows).map fun (r,edge) => (a.key.elim 0 r.key,edge.elim 0 (fun (x,y) => a.contract x y))
+
+def RefLagAtom.value (a : RefLagAtom) (units : List (List MomentLagRow)) : Rat :=
+  let samples := units.map a.samples
+  match a.divisor with
+  | .none => (samples.flatten.map Prod.snd).sum
+  | .person => (samples.map fun rows => momentLagAverage (rows.map Prod.snd)).sum
+  | .key => momentLagKeyAverage samples.flatten
+  | .dataset => momentLagAverage (samples.flatten.map Prod.snd)
+
+abbrev RefLagRequest := List (Rat × RefLagAtom)
+
+def refLagSymmetricTerm (key : Option Nat) (divisor : MomentLagDivisor) (q : Rat) (l r : List Nat) :
+    RefLagRequest :=
+  [(q,⟨key,divisor,l,r⟩),(q,⟨key,divisor,r,l⟩)]
+
+def refLagRequestValue (r : RefLagRequest) (units : List (List MomentLagRow)) : Rat :=
+  (r.map fun (q,a) => q*a.value units).sum
 
 structure RegressionRow where
   person : Nat
@@ -124,10 +184,59 @@ def alignedObservation (row : List Nat × Array FloatArray) : MomentPairObservat
 
 def rawRow : MomentFieldDomain := ⟨#[⟨1,3,false⟩,⟨1,2,false⟩,⟨1,4,false⟩]⟩
 
+/-- Reference window alignment, copied from the deleted
+    `OpenDP/Transformations/MomentTemporal.lean` (stage 7): positive horizons
+    besides the current slot, a slot index that marks duplicate slots, and
+    complete windows whose keys come from the current observation. -/
+structure RefWindow where
+  lags : List Nat
+  nodup : lags.Nodup
+  positive : ∀ h ∈ lags, 0 < h
+
+abbrev RefSlotIndex (A : Type) := Std.TreeMap Nat (Option A)
+
+def refSlotIndex {A : Type} (xs : List (Nat × A)) : RefSlotIndex A :=
+  xs.foldr (fun (t,row) m => m.insert t (if (m[t]?).isNone then some row else none)) ∅
+
+def refSlotLookup {A : Type} (m : RefSlotIndex A) (t : Nat) : Option A := (m[t]?).join
+
+def RefWindow.accepts {A : Type} (w : RefWindow) (slots : Nat) (m : RefSlotIndex A) (t : Nat) : Bool :=
+  t < slots && (refSlotLookup m t).isSome &&
+    w.lags.all (fun h => h ≤ t && (refSlotLookup m (t-h)).isSome)
+
+def RefWindow.targets {A : Type} (w : RefWindow) (slots : Nat) (m : RefSlotIndex A) : List Nat :=
+  m.keys.filter (w.accepts slots m)
+
+structure RefWindowField (d : MomentFieldDomain) (w : RefWindow) where
+  field : Fin d.fields.size
+  offset : Nat
+  supported : offset = 0 ∨ offset ∈ w.lags
+
+def RefWindow.alignGrouped {d : MomentFieldDomain} (w : RefWindow) (slots : Nat)
+    (refs : Array (RefWindowField d w)) (xs : List (Nat × (List Nat × Array FloatArray))) :
+    List (List Nat × Array FloatArray) :=
+  let m := refSlotIndex xs
+  (w.targets slots m).map fun t =>
+    let key := ((refSlotLookup m t).map Prod.fst).getD []
+    (key,refs.map fun r =>
+      momentField (((refSlotLookup m (t-r.offset)).map Prod.snd).getD #[]) r.field)
+
+/-- The window and its fields for one fixture, built from the surviving window types. -/
+def windowFields? (row : MomentFieldDomain) (lags : List Nat) (refs : List (Nat × Nat)) :
+    Option ((w : RefWindow) × Array (RefWindowField row w)) := do
+  if hw : lags.Nodup ∧ ∀ h ∈ lags, 0 < h then
+    let w : RefWindow := ⟨lags,hw.1,hw.2⟩
+    let fields ← refs.toArray.mapM fun (field,offset) => do
+      if h : field < row.fields.size ∧ (offset = 0 ∨ offset ∈ w.lags) then
+        some (⟨⟨field,h.1⟩,offset,h.2⟩ : RefWindowField row w)
+      else none
+    return ⟨w,fields⟩
+  else none
+
 def windowChecks : Except String Tally := do
   let mut tally : Tally := {}
   for (spec,lags,refs) in windowSpecs do
-    let some ⟨w,fields⟩ := PersonSampleSpec.bindFields? rawRow lags refs false | throw s!"bind {spec}"
+    let some ⟨w,fields⟩ := windowFields? rawRow lags refs | throw s!"bind {spec}"
     let sample := MomentTermSample.windows [0] 2 lags
     let factor (c : Nat) : MomentFactor := let (f,o) := refs[c]!; ⟨f,o⟩
     let pairs : List (List Nat × List Nat) :=
@@ -150,7 +259,7 @@ def windowChecks : Except String Tally := do
 def lagUnits (rows : Array RegressionRow) : List (List MomentLagRow) :=
   (persons rows).map (·.map fun r => (r.slot,observation r))
 
-def lagAtoms : List MomentLagAtom := Id.run do
+def lagAtoms : List RefLagAtom := Id.run do
   let mut out := []
   for divisor in [MomentLagDivisor.none,.person,.key,.dataset] do
     for key in [none,some 0] do
@@ -162,7 +271,7 @@ def lagAtoms : List MomentLagAtom := Id.run do
 /-- The lag atom as a term: a {1} window, current row at `t+1`, the left
     monomial read one step back, mass over raw rows. The series is the person,
     plus the site when the atom requires both rows to share a site. -/
-def ofLag (a : MomentLagAtom) : MomentStatTerm :=
+def ofLag (a : RefLagAtom) : MomentStatTerm :=
   { sample := .windows ([0] ++ a.key.toList.map (fun _ => 1)) 2 [1],
     outer := match a.divisor with
       | .none => .singleton

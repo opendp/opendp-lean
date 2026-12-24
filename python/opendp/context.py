@@ -8,8 +8,8 @@ from threading import RLock
 from types import SimpleNamespace
 from typing import get_args, get_origin
 
-from ._backend import (Measurement, OpenDPException, PrivacyBudget, Transformation, _Partial,
-                       _budget_float, _factor_records, _space, absolute_distance, atom_domain, directional_distance,
+from ._backend import (Measurement, OpenDPException, PrivacyBudget, Space, Transformation, _Partial,
+                       _budget_float, _space, absolute_distance, atom_domain, directional_distance,
                        discrete_distance, l01inf_distance, l02inf_distance, l1_distance, l2_distance,
                        length_distance, linf_distance, make_adaptive_composition,
                        make_fully_adaptive_composition, make_privacy_filter, map_domain,
@@ -166,7 +166,10 @@ class Context:
     def __init__(self, accountant, queryable, distance, measure, allowance, *,
                  allocations=None, filter_budget=None, unbounded=False, total_budget=None, domain=None):
         self.accountant = accountant
-        self._domain = domain if getattr(domain, "factor", None) is not None else None
+        # A factor schema, or a native space (a moment table), is kept as the
+        # query domain: the accountant's native space does not carry it.
+        keep = getattr(domain, "factor", None) is not None or isinstance(domain, Space)
+        self._domain = domain if keep else None
         self._queryable = queryable
         self._distance = distance
         self._measure = measure
@@ -199,7 +202,6 @@ class Context:
         if measure not in ("approx_dp", "zCDP"):
             raise ValueError("Expected approximate DP or zCDP")
         distance = input_distance(domain, metric, distance)
-        data = _factor_records(domain, data)
         if allowance == float("inf"):
             if split_evenly_over is not None or split_by_weights is not None:
                 raise ValueError("An unbounded odometer cannot have fixed allocations")
@@ -237,6 +239,8 @@ class Context:
     @property
     def query_space(self):
         """The public metric space on which the next query is built."""
+        if isinstance(self._domain, Space):
+            return self._domain, self._domain.metric
         domain, metric = self.accountant.input_space
         return (self._domain if self._domain is not None else domain), metric
 
@@ -468,8 +472,15 @@ class Query:
         return make
 
     def sklearn(self, estimator, *, method=None):
-        """Fit an independent clone or append a verified rowwise inference stage."""
-        from .fitting import MeasurementMixin, TransformationMixin
+        """Fit an estimator from one calibrated release, or append a fitted
+        estimator's verified rowwise stage (`method`, such as "predict").
+
+        The estimator builds its own measurement (or transformation) from the
+        query's output space; composing it checks that the spaces agree. A
+        `Model` and the wrappers in `opendp.model` fit on a moment table: build
+        the context on `model.space` with `unit_of(bounds=...)`.
+        """
+        from ._estimator import MeasurementMixin, TransformationMixin
 
         domain, metric = self.output_space
         if method is not None:
@@ -482,18 +493,10 @@ class Query:
         distance = self._context._distance
         if self._chain is not None:
             distance = self._chain.map(distance)
-        prototype = estimator.__sklearn_clone__()
         measure, allowance = self._context._measure, self._allowance
         if allowance is None:
             raise ValueError("Estimator fitting requires a per-query privacy allowance")
-        measurement = prototype.make_measurement(domain, metric, measure, distance, allowance)
-
-        def finish(state):
-            fitted = prototype.__sklearn_clone__()
-            fitted._ingest_release(state)
-            return fitted
-
-        return self.then(measurement.postprocess(finish))
+        return self.then(estimator.make_measurement(domain, metric, measure, distance, allowance))
 
     def compositor(self, split_evenly_over=None, split_by_weights=None, d_out=None,
                    output_measure=None, alpha=None):

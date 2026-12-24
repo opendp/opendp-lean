@@ -2,7 +2,22 @@
 
 Done-when (stage 3): for every existing family fixture, the new plan's decoded statistics match at scale zero and its privacy map is no larger at distances 0, 1, 2.
 
-Run with `lake env lean experiments/MomentCompiler.lean` (Parts D–I).
+Run with `lake env lean experiments/MomentCompiler.lean` (Parts D–J) and `lake env lean experiments/MomentTemporal.lean` (Part K).
+
+## Stage 3 against its done-when
+
+**Decoded statistics.** Every ported fixture decodes exactly at scale zero (Parts A–K), and the old pipeline's decode agrees wherever it can be read.
+
+**Maps no larger at distances 0, 1, 2.** This holds for the row and joint families (Part D), grouped windows (Part H), the keyed person, grouped and mixed fixtures (Part J, including cap 1 and a two-block mixed model at gain 8), and the temporal fixtures (Part K). Four exceptions remain, each one recorded:
+
+| Where | Size | Cause |
+|---|---|---|
+| Part F, the whole lag request at person-exclusive k | 1.027× | The metric. New num_groups 1 admits a replacement; old d = 1 is add or remove only. Old d = 2 (a replacement) is 144 against new 74. The person-mean atom alone is 2×; the other atoms are below old. |
+| Part J, three person fixtures | about 1e-15 relative | The rounding allowance is formed differently (not traced; left as is). |
+| Part K2 at k = 0 | 0.83× (smaller) | Not an exception: listed because the ratio is printed. |
+| Part B variance, 2g and 2h (free size) | 1.27×, 1.18× | Variance, not the map: free-size P5 was deferred in step 3. The maps are equal. |
+
+**Not ported, by design.** The packed fixtures `packedTupleParity`, `groupedReleaseSlotChecks`, the timed and factored `packedMixedTupleParity`, `directSumPersonInvocation` and `nativeCalendarLagParity`. Their statistic shapes are in Parts I–K. What they test beyond that is packed key and factor decoding, native kernels (carrier) or release reads and refits (stage 4).
 
 ## Row and joint families (Part D)
 
@@ -84,6 +99,7 @@ Each fixture's old workload is compiled with the old stack and its requests are 
 | `mixedBasisStructure`, person slopes {1, x} (and panel 7) | 19/19 | exact | 1.000000 (4.3e-6 smaller) | 8.26e-11 / 7.12e-11 |
 | `mixedBasisStructure`, site intercept (panel 7) | 10/10 (13/13) | exact | 1.000000 | smaller |
 | `unitParity`, gain 1, interleaved, gain 0.5 | 13/13 | exact | 1.000000 | smaller |
+| `packedMixedTupleParity` untimed: site and person intercepts, gain 8 | 16/16 | exact | 1.000000 | smaller |
 
 The ideal radius is equal in every row. The old decodes match the term reference. In the first three rows the new map is larger by about 1e-15 relative (7e-14 absolute), all of it in the rounding allowance. M already uses one table's row cap (maxRows), not the pair cap 2·maxRows. The first explanation, that the new domain lacked a per-person row cap, did not hold: with the maximum group length declared (below), M is unchanged. The old allowance is the person count times one person's range; the new one is the square root of the whole-table energy. The exact difference was not traced further (a 1e-15 relative gap, left as is).
 
@@ -123,8 +139,8 @@ From the fixture inventory (`tests/moment_pair_compiler.lean` and the Python/R s
 | Person/pair | 105-statistic regression | Done (Part A, below old) |
 | Person/pair | `capOnePairCost` at cap 2, `repeatedPriorityAlias` | Done (Part J; allowance 1e-15 above old) |
 | Person/pair | `capOnePairCost` at cap 1 | Done (Part J, maximum group length 1) |
-| Person/pair, grouped, mixed | `packedGroupingNeighbors`, `mixedBasisStructure`, `unitParity` | Done (Part J) |
-| Person/pair, grouped, mixed | `packedTupleParity`, `groupedReleaseSlotChecks`, `packedMixedTupleParity`, `directSumPersonInvocation` | Not ported. Their statistics are the Part J shapes; what they add is key and factor decoding of packed batches, which is the carrier's (stage 2) |
+| Person/pair, grouped, mixed | `packedGroupingNeighbors`, `mixedBasisStructure`, `unitParity`, untimed `packedMixedTupleParity` (two blocks, gain 8) | Done (Part J) |
+| Person/pair, grouped, mixed | `packedTupleParity`, `groupedReleaseSlotChecks`, timed and factored `packedMixedTupleParity`, `directSumPersonInvocation` | Not ported. Their statistics are the Part J shapes; what they add is key and factor decoding of packed batches, which is the carrier's (stage 2) |
 | Temporal, lag views | `packedLagTupleParity` request, regression windows | Done (Parts F, H) |
 | Temporal | Python temporal regression, lagged covariance, `windowFactorReaderParity` | Done (Part K), maps equal to old |
 | Temporal | `laggedSiteMoments`, `nativeCalendarLagParity`, `personSampleChecks` | Covered by shape (Part K); native kernel and spec checks are carrier-side |

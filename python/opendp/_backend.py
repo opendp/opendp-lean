@@ -7,7 +7,6 @@ from array import array
 from dataclasses import dataclass, field as dataclass_field, replace
 from enum import IntEnum
 from fractions import Fraction
-from functools import cached_property
 from importlib.util import module_from_spec, spec_from_file_location
 from itertools import count, product
 from contextlib import contextmanager
@@ -99,7 +98,7 @@ class Domain:
     def member(self, value):
         domain = _native_domain(self)
         try:
-            encoded = _encode(domain._carrier, _factor_records(self, value))
+            encoded = _encode(domain._carrier, value)
         except (TypeError, ValueError, OverflowError):
             return False
         return bool(_status("domain_member", domain._h, encoded._h))
@@ -136,176 +135,12 @@ class VectorDomain(Domain):
 
 
 @dataclass(frozen=True)
-class _FactorColumn:
-    column: int
-    name: str
-    levels: tuple
-    reference: int
-    other: int
-
-    @cached_property
-    def _codes(self):
-        return {label: i for i, label in enumerate(self.levels)}
-
-    def code(self, value):
-        return self._codes.get(value, self.other) if isinstance(value, str) else self.other
-
-
-@dataclass(frozen=True)
-class MomentDatasetDomain(Domain):
+class MomentTableFields:
+    """The public fields of a moment table space: (width, radius, nonnegative)
+    per field, the row cap, and whether the row count is fixed at the cap."""
     fields: tuple
     max_rows: int
-    fixed: bool = True
-    columns: tuple = ()
-    factor: _FactorColumn | tuple[_FactorColumn, ...] | None = None
-
-
-def _factor_columns(factor):
-    return () if factor is None else factor if isinstance(factor, tuple) else (factor,)
-
-
-def _factor_records(domain, data):
-    if not isinstance(domain, MomentDatasetDomain) or domain.factor is None:
-        return data
-    factors = {factor.column: factor for factor in _factor_columns(domain.factor)}
-    columns = domain.columns
-
-    def records():
-        if hasattr(data, "itertuples"):
-            if any(width != 1 for width, _, _ in domain.fields):
-                raise ValueError("Dataframe fitting requires named scalar fields")
-            for row in data[list(columns)].itertuples(index=False, name=None):
-                yield [[factors[i].code(value) if i in factors else value] for i, value in enumerate(row)]
-        else:
-            for row in data:
-                if isinstance(row, Mapping):
-                    yield [[factors[i].code(row[name])] if i in factors else
-                           [row[name]] if domain.fields[i][0] == 1 else row[name]
-                           for i, name in enumerate(columns)]
-                else:
-                    yield row
-
-    return records()
-
-
-@dataclass(frozen=True)
-class MomentCalendarDomain(Domain):
-    row_domain: MomentDatasetDomain
-    slots: int
-    groups: int | None = None
-
-
-@dataclass(frozen=True)
-class MomentGroupedDomain(Domain):
-    row_domain: MomentDatasetDomain
-    max_rows_per_unit: int
-    shared_inner: bool = False
-    time_key: int | None = None
-    slots: int | None = None
-
-
-def grouped_moments_domain(fields, *, max_units, max_rows_per_unit, fixed=False,
-                           shared_inner=False, time_key=None, slots=None, schema=None, nonnegative=()):
-    """Bound whole protected units containing (private key, fields) rows.
-
-    By default the key is an outer key and the inner bucket is the unit.
-    With shared_inner=True each row supplies a sequence of nonnegative
-    integer keys, indexed by reduction expressions. The grouped-product
-    shorthand uses keys 0 and 1. Missing trailing keys are zero
-    (key sequences are interpreted as zero-padded). Repeated keys retain
-    every observation. Adjacency counts complete protected units.
-
-    To also request calendar statistics, declare a time_key into the key
-    vector and a positive public slot count. Every row must explicitly
-    supply a time in range(slots). Only unique occurrences occupy slots
-    for lag and centered requests; ordinary products and reductions
-    still see all observations.
-    """
-    if (time_key is None) != (slots is None) or (time_key is not None and not shared_inner):
-        raise ValueError("A time axis requires shared keys, time_key and slots")
-    if time_key is not None:
-        time_key, slots = _word(time_key), _word(slots)
-        if not slots:
-            raise ValueError("The calendar must have at least one slot")
-    return MomentGroupedDomain(moments_domain(fields, max_rows=max_units, fixed=fixed,
-                                              schema=schema, nonnegative=nonnegative),
-                               _word(max_rows_per_unit), bool(shared_inner), time_key, slots)
-
-
-def moment_calendar_domain(fields, *, slots, max_rows, fixed=False, groups=None):
-    """Complete privacy units containing (public-offset timestamp, fields) records.
-
-    Missing and duplicate timestamps are zero-filled by calendar packing.
-    The declared span is public; each timestamp lies in range(slots).
-    Without groups, the outer size counts complete privacy units.
-    With a public group roster, input records are (group, (time, fields)),
-    max_rows bounds observations, and packing changes one group per row edit.
-    All groups in range(groups), including empty groups, are retained.
-    """
-    if groups is not None and fixed:
-        raise ValueError("row-level grouped calendars require variable input size")
-    return MomentCalendarDomain(moments_domain(fields, max_rows=max_rows, fixed=fixed),
-                                _word(slots), None if groups is None else _word(groups))
-
-
-def moments_domain(fields, *, max_rows, fixed=True, schema=None, nonnegative=()):
-    """Describe aligned bounded fields.
-
-    Use (width, radius[, nonnegative]) tuples, or an ordered mapping of
-    names to scalar radii or (width, radius) pairs. A named field with
-    value None can declare a public factor in schema, with ordered
-    levels, optional reference and required other (the fallback label).
-    """
-    columns, factor = (), None
-    nonnegative = frozenset(nonnegative)
-    if isinstance(fields, Mapping):
-        columns = tuple(fields)
-        if not columns or any(not isinstance(name, str) or not name for name in columns):
-            raise ValueError("Expected public column names")
-        if not nonnegative <= fields.keys():
-            raise ValueError("Unknown nonnegative column")
-        if schema is not None:
-            if not isinstance(schema, Mapping) or not schema:
-                raise ValueError("Expected public factor schemas")
-            factors = []
-            for name, spec in schema.items():
-                if (name not in fields or fields[name] is not None or not isinstance(spec, Mapping)
-                        or not {"levels", "other"} <= spec.keys() <= {"levels", "reference", "other"}):
-                    raise ValueError("Declare a factor slot with levels, reference (optional) and other")
-                levels = spec["levels"]
-                if isinstance(levels, (str, bytes, Mapping, Set)):
-                    raise ValueError("Expected an ordered sequence of distinct public string levels")
-                levels = tuple(levels)
-                if not levels or any(not isinstance(label, str) for label in levels) or len(set(levels)) != len(levels):
-                    raise ValueError("Expected distinct public string levels")
-                reference, other = spec.get("reference", levels[0]), spec["other"]
-                if not isinstance(reference, str) or not isinstance(other, str) or reference not in levels or other not in levels:
-                    raise ValueError("Reference and fallback must be public levels")
-                factors.append(_FactorColumn(columns.index(name), name, levels, levels.index(reference), levels.index(other)))
-            factors.sort(key=lambda f: f.column)
-            factor = factors[0] if len(factors) == 1 else tuple(factors)
-        factor_by_name = {f.name: f for f in _factor_columns(factor)}
-        specs = []
-        for name, bound in fields.items():
-            if name in factor_by_name:
-                specs.append((1, len(factor_by_name[name].levels)-1, True))
-            else:
-                width, radius = bound if isinstance(bound, (list, tuple)) else (1, bound)
-                specs.append((width, radius, name in nonnegative))
-        fields = specs
-    elif schema is not None or nonnegative:
-        raise ValueError("Named fields are required for a public schema")
-    result = []
-    for width, radius, *positive in fields:
-        if len(positive) > 1 or (positive and type(positive[0]) is not bool):
-            raise TypeError("nonnegative field constraint must be Boolean")
-        radius = _exact_f64(radius)
-        if not math.isfinite(radius) or radius < 0:
-            raise ValueError("field radii must be finite and nonnegative")
-        result.append((_word(width), radius, positive[0] if positive else False))
-    if type(fixed) is not bool:
-        raise TypeError("fixed must be Boolean")
-    return MomentDatasetDomain(tuple(result), _word(max_rows), fixed, columns, factor)
+    fixed: bool = False
 
 
 def int_domain(T=int, *, bounds=None):
@@ -645,7 +480,7 @@ def _pack_moment_words(values):
     return buf
 
 
-def _moment_batch_value(n, fields, roles, numeric, keys, offsets=None, *, factors=()):
+def _moment_batch_value(n, fields, roles, numeric, keys, *, factors=()):
     def raw(buf):
         if not isinstance(buf, bytearray):
             buf = bytearray(buf)
@@ -664,60 +499,34 @@ def _moment_batch_value(n, fields, roles, numeric, keys, offsets=None, *, factor
     else:
         xs = _encode(_Code.F64_ARRAY, numeric)
     ks = raw(keys)
-    os = _encode(_Code.NAT, 0) if offsets is None else raw(offsets)
-    return _Value(_call("value_moment_batch", _word(n), schema._h, xs._h, ks._h, os._h))
+    return _Value(_call("value_moment_batch", _word(n), schema._h, xs._h, ks._h))
 
 
 def _encode_moment_batch(space, data):
-    schema = _optional_value("space_moment_batch_schema", space._h)
-    if schema is None:
-        # A moment table packs as an unsegmented batch.
-        schema = _decode(_Value(_call("space_moment_table_schema", space._h)))
-    segmented, (widths, (roles, factor_slots)) = schema
-    data = _factor_records(space._declared_domain, data)
+    """Rows of a table space as an unsegmented moment batch: each row is its
+    list of fields (factor fields carry one level code)."""
+    widths, (roles, factor_slots) = _decode(_Value(_call("space_moment_table_schema", space._h)))
     factor_columns = dict(zip(factor_slots, (i for i, role in enumerate(roles) if role == 2), strict=True))
-    if not segmented and hasattr(data, "itertuples"):
-        declared = getattr(space._declared_domain, "columns", ())
-        if any(width != 1 for width in widths) or not data.columns.is_unique:
-            raise ValueError("Dataframe fitting requires distinct scalar fields")
-        if declared:
-            data = data[list(declared)]
-        data = (([v] for v in row) for row in data.itertuples(index=False, name=None))
+    if any(role != 2 for role in roles):
+        raise ValueError("A table with key columns packs through its model (Model.pack)")
     numeric = array('d')
     columns = [bytearray() for _ in roles]
-    key_columns = [column for column, role in zip(columns, roles, strict=True) if role != 2]
-    offsets = [0] if segmented else None
-    scalar_keys = (segmented and isinstance(space._declared_domain, MomentGroupedDomain)
-                   and not space._declared_domain.shared_inner)
-    if scalar_keys and key_columns:
-        raise ValueError("Scalar-key person fits use protected-unit boundaries, not key columns")
     n = 0
-    for unit in data if segmented else (data,):
-        for record in unit:
-            keys, fields = record if segmented else ((), record)
-            if scalar_keys:
-                _word(keys)  # Validate the legacy host input; the reducer does not use it.
-            if key_columns and len(keys) != len(key_columns):
-                raise ValueError("Expected one key per declared discrete column")
-            for column, key in zip(key_columns, keys if key_columns else (), strict=True):
-                column.extend(struct.pack("<Q", _word(key, signed=True)))
-            for i, (width, field) in enumerate(zip(widths, fields, strict=True)):
-                if i in factor_columns:
-                    level, = field
-                    if not isinstance(level, Integral):
-                        level = int(level) if math.isfinite(level) and level == int(level) else -1
-                    if not -(1 << 63) <= level < (1 << 63):
-                        level = -1
-                    columns[factor_columns[i]].extend(struct.pack("<Q", _word(level, signed=True)))
-                    continue
-                if len(field) != width:
-                    raise ValueError("Inconsistent moment row layout")
-                numeric.extend(_exact_f64(x) for x in field)
-            n += 1
-        if segmented:
-            offsets.append(n)
-    return _moment_batch_value(n, widths, roles, numeric, bytearray().join(columns),
-                               None if offsets is None else _pack_moment_words(offsets), factors=factor_slots)
+    for fields in data:
+        for i, (width, field) in enumerate(zip(widths, fields, strict=True)):
+            if i in factor_columns:
+                level, = field
+                if not isinstance(level, Integral):
+                    level = int(level) if math.isfinite(level) and level == int(level) else -1
+                if not -(1 << 63) <= level < (1 << 63):
+                    level = -1
+                columns[factor_columns[i]].extend(struct.pack("<Q", _word(level, signed=True)))
+                continue
+            if len(field) != width:
+                raise ValueError("Inconsistent moment row layout")
+            numeric.extend(_exact_f64(x) for x in field)
+        n += 1
+    return _moment_batch_value(n, widths, roles, numeric, bytearray().join(columns), factors=factor_slots)
 
 
 def _encode(code, value):
@@ -748,34 +557,6 @@ def _encode(code, value):
             a, b, z = (_encode(k, v) for k, v in zip((_Code.NAT, parts[0], parts[0]), (n, p, i)))
             return _Value(_call("value_partition", a._h, b._h, z._h))
         raise TypeError("unsupported compound interchange code")
-    if code == _Code.MOMENT_SHARED_GROUPS:
-        units = [list(unit) for unit in value]
-        lengths = _encode(_Code.NAT_LIST, [len(unit) for unit in units])
-        keys = [tuple(ks) for unit in units for ks, _ in unit]
-        widths = _encode(_Code.NAT_LIST, list(map(len, keys)))
-        flat = _encode(_Code.NAT_LIST, [k for ks in keys for k in ks])
-        rows = _encode(_Code.MOMENT_ROWS, [row for unit in units for _, row in unit])
-        return _Value(_call("value_moment_shared_groups", lengths._h, widths._h, flat._h, rows._h))
-    if code == _Code.MOMENT_GROUPED_CALENDAR:
-        records = list(value)
-        groups = _encode(_Code.NAT_LIST, [g for g, _ in records])
-        times = _encode(_Code.NAT_LIST, [t for _, (t, _) in records])
-        rows = _encode(_Code.MOMENT_ROWS, [row for _, (_, row) in records])
-        return _Value(_call("value_moment_grouped_calendar", groups._h, times._h, rows._h))
-    if code == _Code.MOMENT_CALENDAR:
-        units = [list(unit) for unit in value]
-        lengths = _encode(_Code.NAT_LIST, [len(unit) for unit in units])
-        times = _encode(_Code.NAT_LIST, [time for unit in units for time, _ in unit])
-        rows = _encode(_Code.MOMENT_ROWS, [row for unit in units for _, row in unit])
-        return _Value(_call("value_moment_calendar", lengths._h, times._h, rows._h))
-    if code == _Code.MOMENT_ROWS:
-        rows = [tuple(tuple(field) for field in row) for row in value]
-        widths = tuple(map(len, rows[0])) if rows else ()
-        if any(tuple(map(len, row)) != widths for row in rows):
-            raise ValueError("inconsistent moment row layout")
-        ws = _encode(_Code.NAT_LIST, widths)
-        data = _encode(_Code.F64_ARRAY, (x for row in rows for field in row for x in field))
-        return _Value(_call("value_moment_rows", ws._h, data._h, len(rows)))
     if code == _Code.FLOAT32:
         return _Value(_call("value_float32_bits", _f32_bits(value)))
     if code == _Code.F32_LIST:
@@ -889,14 +670,19 @@ def _decode(value):
         return n, p, i
     if code == _Code.PAIR:
         return tuple(_decode(_Value(_call(name, h))) for name in ("value_first", "value_second"))
-    if code == _Code.MOMENT_SHARED_GROUPS:
-        return _decode(_Value(_call("value_as_moment_shared_groups", h)))
-    if code == _Code.MOMENT_GROUPED_CALENDAR:
-        return _decode(_Value(_call("value_as_moment_grouped_calendar", h)))
-    if code == _Code.MOMENT_CALENDAR:
-        return _decode(_Value(_call("value_as_moment_calendar", h)))
-    if code == _Code.MOMENT_ROWS:
-        return _decode(_Value(_call("value_as_moment_rows", h)))
+    if code == _Code.MOMENT_BATCH:
+        widths, (numeric, _) = _decode(_Value(_call("value_as_moment_batch", h)))
+        width = sum(widths)
+        rows = []
+        for start in range(0, len(numeric), width) if width else ():
+            row, offset = [], start
+            for w in widths:
+                row.append(list(numeric[offset:offset + w]))
+                offset += w
+            rows.append(row)
+        return rows
+    if code == _Code.MOMENT_BOUNDS:
+        return _moment_bounds_from_words(_decode(_Value(_call("value_as_moment_bounds", h))))
     if code == _Code.QUERYABLE:
         return Queryable(value)
     if code == _Code.LIST:
@@ -1040,6 +826,17 @@ class Space(_Owned):
             return UserMetric(_Value(_call("space_user_metric", self._h)))
         return Metric(_status("space_metric_tag", self._h))
 
+    def member(self, value):
+        """Membership in a table space's domain (a table is its own domain)."""
+        if self._carrier != _Code.MOMENT_BATCH:
+            return self.domain.member(value)
+        try:
+            encoded = _encode_moment_batch(self, value)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        domain = _NativeDomain(_call("space_domain", self._h))
+        return bool(_status("domain_member", domain._h, encoded._h))
+
     @property
     def domain(self):
         declared = getattr(self, "_declared_domain", None)
@@ -1048,26 +845,12 @@ class Space(_Owned):
         code = self._carrier
         if code == _Code.HOST:
             return UserDomain(_call("space_domain", self._h))
+        if code == _Code.MOMENT_BATCH:
+            # A moment batch or table has no host descriptor: the space is its own.
+            return self
         if isinstance(code, tuple) and code[0] == _Code.MAP:
             native = _NativeDomain(_call("space_domain", self._h))
             return map_domain(native._map_key._atomic_domain, native._map_value._atomic_domain)
-        if code in (_Code.MOMENT_ROWS, _Code.MOMENT_CALENDAR, _Code.MOMENT_GROUPED_CALENDAR, _Code.MOMENT_SHARED_GROUPS):
-            widths = _optional_value("space_moment_widths", self._h)
-            radii = _optional_value("space_moment_radii", self._h)
-            cap = _optional_value("space_moment_max_rows", self._h)
-            fixed = _optional_value("space_size", self._h) is not None
-            nonnegative = _optional_value("space_moment_nonnegative", self._h)
-            row = MomentDatasetDomain(tuple(zip(widths, radii, map(bool, nonnegative))), cap, fixed)
-            if code != _Code.MOMENT_ROWS:
-                unit_cap = _optional_value("space_moment_unit_cap", self._h)
-                if unit_cap is not None:
-                    axis = _optional_value("space_moment_time_axis", self._h)
-                    return MomentGroupedDomain(row, unit_cap, code == _Code.MOMENT_SHARED_GROUPS,
-                                               *(axis if axis is not None else (None, None)))
-                slots = _optional_value("space_moment_calendar_slots", self._h)
-                groups = _optional_value("space_moment_calendar_groups", self._h)
-                return MomentCalendarDomain(row, slots, groups)
-            return row
         lo = _optional_value("space_lower", self._h)
         hi = _optional_value("space_upper", self._h)
         bounds = None if lo is None and hi is None else (lo, hi)
@@ -1100,28 +883,6 @@ def _native_domain(domain):
     if isinstance(domain, MapDomain):
         key, val = _native_domain(domain.key_domain), _native_domain(domain.value_domain)
         return _NativeDomain(_call("domain_map", key._h, val._h))
-    if isinstance(domain, MomentGroupedDomain):
-        row = _native_domain(domain.row_domain)
-        name = "domain_shared_grouped_moments" if domain.shared_inner else "domain_grouped_moments"
-        grouped = _NativeDomain(_call(name, row._h, _word(domain.max_rows_per_unit)))
-        if domain.time_key is not None or domain.slots is not None:
-            return _NativeDomain(_call("domain_moment_time_axis", grouped._h,
-                                       _word(domain.time_key), _word(domain.slots)))
-        return grouped
-    if isinstance(domain, MomentCalendarDomain):
-        row = _native_domain(domain.row_domain)
-        calendar = _NativeDomain(_call("domain_moment_calendar", row._h, _word(domain.slots)))
-        if domain.groups is not None:
-            return _NativeDomain(_call("domain_moment_grouped_calendar", calendar._h, _word(domain.groups)))
-        return calendar
-    if isinstance(domain, MomentDatasetDomain):
-        def field(width, radius, nonnegative):
-            shape = _encode(_Code.NAT_LIST, [width, int(nonnegative)])
-            bound = _encode(_Code.RADIUS, radius)
-            return _Value(_call("value_pair", shape._h, bound._h))
-
-        fields = _moment_list(field(*spec) for spec in domain.fields)
-        return _NativeDomain(_call("domain_moment_fields", fields._h, _word(domain.max_rows), domain.fixed))
     if isinstance(domain, VectorDomain):
         element = _native_domain(domain.element_domain)
         size = _word(0 if domain.size is None else domain.size)
@@ -1150,15 +911,17 @@ def _native_domain(domain):
 
 
 def make_space(domain, metric):
+    if isinstance(domain, Space):
+        # A native space (such as a moment table) is its own descriptor.
+        if metric is not None and metric != domain.metric:
+            raise ValueError("The metric disagrees with the space")
+        return domain
     native = _native_domain(domain)
     if isinstance(metric, UserMetric):
         return Space(_call("user_space_new", native._h, metric._value._h))
     if not isinstance(metric, Metric):
         raise TypeError("expected metric descriptor")
-    space = Space(_call("space_new", native._h, metric))
-    if isinstance(domain, MomentDatasetDomain) and domain.columns:
-        space._declared_domain = domain
-    return space
+    return Space(_call("space_new", native._h, metric))
 
 def _space(domain, metric=None):
     if isinstance(domain, Space) and metric is None:
@@ -1166,18 +929,6 @@ def _space(domain, metric=None):
     if metric is None and isinstance(domain, tuple):
         return make_space(*domain)
     return make_space(domain, metric)
-
-
-def _moment_batch_space(space, roles=(), *, factors=()):
-    roles = (*roles, *((2,) * len(factors)))
-    schema = _encode(_Code.NAT_LIST, roles)
-    if factors:
-        fields = _encode(_Code.NAT_LIST, factors)
-        schema = _Value(_call("value_pair", schema._h, fields._h))
-    domain = _call("domain_moment_batch", _call("space_domain", space._h), schema._h)
-    packed = Space(_call("space_new", domain, space.metric))
-    packed._declared_domain = space.domain
-    return packed
 
 
 def _moment_bound_words(bounds):
@@ -1196,6 +947,21 @@ def _moment_bound_words(bounds):
             words += [0] if value is None else [1, value]
         words += [1 if bound.get("exclusive") else 0]
     return words
+
+
+def _moment_bounds_from_words(words):
+    """The inverse of `_moment_bound_words`."""
+    words = iter(words)
+    bounds = []
+    for _ in range(next(words)):
+        bound = {"by": tuple(next(words) for _ in range(next(words)))}
+        for key in ("num_groups", "per_group"):
+            if next(words):
+                bound[key] = next(words)
+        if next(words):
+            bound["exclusive"] = True
+        bounds.append(bound)
+    return bounds
 
 
 def _encode_distance(space, value):
@@ -1234,28 +1000,28 @@ def _moment_invariant_words(invariants):
     return words
 
 
-def _moment_table_space(space, roles=(), *, factors=(), invariants=()):
-    """A moment table over a row space's fields, with a bounds distance.
-    The row domain's cap and fixed size carry over; `invariants` add more."""
+def _moment_table_space(fields, *, max_rows, fixed=False, roles=(), factors=(), invariants=()):
+    """A moment table space with a bounds distance: `fields` are (width, radius,
+    nonnegative) triples, `max_rows` the row cap (also the row count when
+    `fixed`), `roles` the key column roles, `factors` the fields read as factor
+    codes, and `invariants` public facts per grouping."""
+    fields = tuple((int(w), float(r), bool(n)) for w, r, n in fields)
+    widths = _encode(_Code.NAT_LIST, [w for w, _, _ in fields])
+    radii = _encode(_Code.F64_ARRAY, [r for _, r, _ in fields])
+    nonnegative = _encode(_Code.NAT_LIST, [int(n) for _, _, n in fields])
     roles = (*roles, *((2,) * len(factors)))
     schema = _encode(_Code.NAT_LIST, roles)
     if factors:
-        fields = _encode(_Code.NAT_LIST, factors)
-        schema = _Value(_call("value_pair", schema._h, fields._h))
+        slots = _encode(_Code.NAT_LIST, factors)
+        schema = _Value(_call("value_pair", schema._h, slots._h))
     declared = _encode(_Code.NAT_LIST, _moment_invariant_words(invariants))
-    domain = _call("domain_moment_table", _call("space_domain", space._h), schema._h, declared._h)
+    domain = _call("domain_moment_table", widths._h, radii._h, nonnegative._h, _word(max_rows), int(bool(fixed)),
+                   schema._h, declared._h)
     if not domain:
-        raise ValueError("Inconsistent moment table roles or invariants")
+        raise ValueError("Inconsistent moment table fields, roles or invariants")
     packed = Space(_call("space_new", domain, Metric.MOMENT_BOUNDS))
-    packed._declared_domain = space.domain
+    packed._declared_domain = MomentTableFields(fields, int(max_rows), bool(fixed))
     return packed
-
-
-def _moment_table_rows(space):
-    """The table as row data (an oracle bridge to the row stack)."""
-    rows = Transformation(_call("make_moment_table_rows", space._h))
-    rows._declared_domain = space._declared_domain
-    return rows
 
 
 class _Computation(_Owned):
@@ -1283,7 +1049,7 @@ class _Computation(_Owned):
         if space._carrier == _Code.MOMENT_BATCH:
             v = data if isinstance(data, _Value) else _encode_moment_batch(space, data)
         else:
-            v = _encode(space._carrier, _factor_records(space._declared_domain, data))
+            v = _encode(space._carrier, data)
         return _decode(_Value(_result(self._prefix + "_invoke", self._h, v._h)))
 
     __call__ = invoke
@@ -1294,7 +1060,7 @@ class _Computation(_Owned):
 
 
 def _with_domain(computation, domain):
-    if isinstance(domain, (MomentGroupedDomain, MomentDatasetDomain)):
+    if isinstance(domain, MomentTableFields):
         computation._declared_domain = domain
     return computation
 
@@ -1917,661 +1683,6 @@ def _channel_moment_request(fields, channels, weights, partition, selected=None)
             _encode(_Code.NAT_LIST, fields), _encode(_Code.F64_ARRAY, coefficients),
             _encode(_Code.INT_LIST, [v.numerator for v in q]),
             _encode(_Code.NAT_LIST, [v.denominator for v in q]))
-
-
-def _moment_tuple(values):
-    result = _encode(_Code.NAT, 0)
-    for value in reversed(values):
-        result = _Value(_call("value_pair", value._h, result._h))
-    return result
-
-
-def _moment_group_arg(g):
-    if isinstance(g, str):
-        return _encode(_Code.NAT_LIST, [{"all": 0, "unit": 2, "row": 3}[g], 0])
-    return _encode(_Code.NAT_LIST, [1, index(g)])
-
-
-def _moment_coefficient(q):
-    q = Fraction(q)
-    sign, magnitude = _encode(_Code.BOOL, q < 0), _encode(_Code.RADIUS, abs(q))
-    return _Value(_call("value_pair", sign._h, magnitude._h))
-
-
-def _moment_list(values):
-    values = tuple(values)
-    return _moment_tuple((_encode(_Code.NAT, len(values)), *values))
-
-
-def _moment_request_args(request):
-    keys = set(request)
-    if keys == {"reduce"}:
-        terms = []
-        for outer, inner, left, right, q in request["reduce"]:
-            terms.append(_moment_tuple((_moment_group_arg(outer), _moment_group_arg(inner),
-                                        _encode(_Code.NAT_LIST, left), _encode(_Code.NAT_LIST, right),
-                                        _moment_coefficient(q))))
-        args = (11, _moment_list(terms))
-    elif keys == {"lag_reduce"}:
-        terms = []
-        for key, divisor, left, right, q in request["lag_reduce"]:
-            code = {None: 0, "unit": 1, "key": 2}.get(divisor)
-            if code is None:
-                raise ValueError("invalid lag divisor")
-            terms.append(_moment_tuple((_encode(_Code.NAT_LIST, [] if key is None else [index(key)]),
-                                        _encode(_Code.NAT, code), _encode(_Code.NAT_LIST, left),
-                                        _encode(_Code.NAT_LIST, right), _moment_coefficient(q))))
-        args = (13, _moment_list(terms))
-    elif keys == {"covariance"}:
-        design, components = request["covariance"]
-        specs = []
-        for support, kernel in components:
-            group = (_encode(_Code.NAT_LIST, [4, 0]) if support == "lag_one"
-                     else _moment_group_arg(support))
-            terms = (_moment_tuple((_moment_coefficient(q), _encode(_Code.NAT_LIST, left),
-                                    _encode(_Code.NAT_LIST, right))) for q, left, right in kernel)
-            specs.append(_moment_tuple((group, _moment_list(terms))))
-        args = (14, _moment_list(_encode(_Code.NAT_LIST, m) for m in design), _moment_list(specs))
-    elif keys == {"blocks"}:
-        args = _field_moment_request(**request)
-    elif keys == {"coordinates"}:
-        args = _polynomial_moment_request(**request)
-    elif keys == {"groups"}:
-        args = _aligned_moment_request(**request)
-    elif keys == {"lag"}:
-        args = (5, _encode(_Code.NAT_LIST, list(request["lag"])))
-    elif keys in ({"centered"}, {"centered", "off_scale"}, {"centered", "scales"},
-                  {"centered", "coupled"}):
-        fields = request["centered"]
-        if isinstance(fields, int):
-            fields = [fields]
-        ids = _encode(_Code.NAT_LIST, list(fields))
-        if "coupled" in request:
-            s, t = request["coupled"]
-            args = (10, ids, _encode(_Code.F64_ARRAY, [s, t]))
-        elif "scales" in request:
-            (aw, sw), (ab, sb) = request["scales"]
-            args = (7, ids, _encode(_Code.F64_ARRAY, [aw, sw, ab, sb]))
-        elif "off_scale" in request:
-            args = (6, ids, _encode(_Code.F64_ARRAY, [request["off_scale"]]))
-        else:
-            args = (4, ids)
-    elif keys in ({"fields", "modes", "partition"}, {"fields", "modes", "partition", "selected"}):
-        args = _scatter_moment_request(**request)
-    elif keys in ({"fields", "channels", "weights", "partition"},
-                  {"fields", "channels", "weights", "partition", "selected"}):
-        args = _channel_moment_request(**request)
-    else:
-        raise ValueError("Unsupported moment request")
-    return args
-
-
-def _prune_channel_moment_request(args):
-    """Restrict the PSD certificate to channels incident to released pairs."""
-    kind, shape, fields, scales, nums, dens, *extra = args
-    m, l, *mask = _decode(shape)
-    pairs = [divmod(k, m) for k, enabled in enumerate(mask) if enabled]
-    active = sorted({i for pair in pairs for i in pair})
-    if not active or len(active) == m:
-        return args
-    n = len(_decode(fields))
-    blocks = [i*m+j for i in active for j in active]
-    coefficients = _decode(scales)
-    # Each factor stores its weight followed by the coefficients of each channel.
-    q = [0] + [i for t in range(l) for i in (
-        1+t*(1+m*n), *(2+t*(1+m*n)+k*n+j for k in active for j in range(n)))]
-    new_shape = [len(active), l, *(mask[k] for k in blocks)]
-    numerators, denominators = _decode(nums), _decode(dens)
-    return (kind, _encode(_Code.NAT_LIST, new_shape), fields,
-            _encode(_Code.F64_ARRAY, [v for k in blocks
-                                     for v in coefficients[k*n*n:(k+1)*n*n]]),
-            _encode(_Code.INT_LIST, [numerators[i] for i in q]),
-            _encode(_Code.NAT_LIST, [denominators[i] for i in q]), *extra)
-
-
-def _channel_cut(shape):
-    """Find a public bipartition; the native certificate checks it."""
-    m, _, *mask = _decode(shape)
-    neighbors = [set() for _ in range(m)]
-    for k, enabled in enumerate(mask):
-        if enabled:
-            i, j = divmod(k, m)
-            neighbors[i].add(j)
-            neighbors[j].add(i)
-    colors = {}
-    for i in range(m):
-        if i in colors:
-            continue
-        colors[i] = 0
-        pending = [i]
-        while pending:
-            j = pending.pop()
-            for k in neighbors[j]:
-                if k not in colors:
-                    colors[k] = 1-colors[j]
-                    pending.append(k)
-                elif colors[k] == colors[j]:
-                    return []
-    return [colors[i] for i in range(m)]
-
-
-def _pack_moment_requests(requests, *, prune_channels=True):
-    if prune_channels:
-        requests = (_prune_channel_moment_request(a) if a[0] in (8, 9) else a for a in requests)
-    requests = ((*a, _encode(_Code.NAT_LIST, _channel_cut(a[1]))) if a[0] == 9 else a
-                for a in requests)
-    rs = tuple(_moment_tuple((_encode(_Code.NAT, a[0]), *a[1:])) for a in requests)
-    return _moment_tuple((_encode(_Code.NAT, len(rs)), *rs))
-
-
-def make_moments(input_domain, input_metric=None, *, requests):
-    """Compile an ordered joint moment workload on bounded aligned fields.
-
-    Requests describe complete products (blocks), sparse coordinates,
-    aligned product sums (groups), or jointly factored scatter modes.
-    Shared-channel requests specify fields, channels, weights, partition,
-    and optionally selected (channel, channel) pairs. These are blocks
-    of one PSD Gram, retaining joint trace and replacement geometry.
-    Calendar domains additionally support {"centered": field_indices},
-    yielding occupied within and between Gram matrices on concatenated
-    fields in row-major order. An optional off_scale selects upper-triangular
-    encoding with that positive scale on off-diagonals (square at most two).
-    Alternatively, scales=((within_diag, within_off), (between_diag, between_off))
-    selects weighted triangular encoding. Each off-diagonal scale squared
-    must be at most twice its diagonal scale squared. Scales are nonnegative;
-    a zero diagonal scale omits that mode entirely.
-    For one scalar feature, coupled=(s, t) selects (s*(W+B), t*(W-B)).
-    The actual positive binary64 scales must satisfy s**2+t**2 <= 1;
-    the whole-unit insertion certificate retains the original trace radius.
-    A single field index is also accepted. Ordinary calendar requests use the zero-padded slot-major
-    field indices, without a separate packing transformation.
-    A request {"lag": (left_field, right_field, nonnegative_lag)} computes
-    one cross-product matrix over aligned slots (earlier field first).
-    On nested protected-unit domains, {"reduce": terms} requests one scalar
-    sum of normalized pair contractions. Each term is (outer, inner, left,
-    right, coefficient); grouping expressions are "all", "unit", "row", or
-    an integer private-key index. Left and right are lists of flattened
-    scalar feature indices; an empty list denotes the intercept. The
-    denominator is the outer group's observation count. The "row" outer
-    expression gives ordinary additive polynomial moments. Complete product
-    contractions can use {"grouped": fields, "grouping": (outer, inner)};
-    the same grouping expressions apply. The default grouping uses key 0
-    outside and the unit identity (or key 1 on shared-key domains) inside.
-    Ordinary full-product blocks and polynomial coordinates can be mixed
-    with reductions. With a declared time key, these requests still use
-    every row and can be interleaved with occupied centered scatter and
-    signed lags. A negative lag uses the first field at the later time,
-    in the same row-major order as the requested axes.
-    Timed shared-person domains also accept {"lag_reduce": terms}. A term
-    is (same_key, divisor, left, right, coefficient) on unique adjacent
-    slots in forward order. Use None for unrestricted same_key or unit
-    divisor, "unit" for the original person count, or "key" for the
-    original count of the specified same_key across all people.
-    A request {"covariance": (design, components)} expands all WᵀQₐW
-    matrices, then tr(QₐKᵦ), in row-major order. Design entries are
-    endpoint monomials. Components are (support, kernel), where support
-    is an equality group or "lag_one" and kernel lists (coefficient,
-    left, right) terms. Lag-one support includes both orientations.
-    All requests contribute to one encoded L2 transformation. Native
-    certificate rules share energy within supported geometries and use
-    a conservative direct sum otherwise. Output follows request order.
-    """
-    space = _space(input_domain, input_metric)
-    requests = tuple(requests)
-    if isinstance(space.domain, MomentGroupedDomain):
-        requests = _lower_grouped_moment_requests(space.domain, requests)
-    args = (_signed_calendar_lag_args(r) if set(r) == {"lag"} and
-            isinstance(space.domain, MomentGroupedDomain) else _moment_request_args(r)
-            for r in requests)
-    packed = _pack_moment_requests(args)
-    return _construct(Transformation, "make_moments", space, None, packed._h)
-
-
-@dataclass(frozen=True)
-class MomentView:
-    """A checked linear view returned by :func:`compile_moment_views`.
-
-    `size` is the physical release width. `len(view)` counts the
-    consumer's logical scalars in request order. The view coefficients
-    describe the ideal linear operation on the common finite vector.
-    """
-    rows: tuple
-    size: int
-    _plan: object = dataclass_field(default=None, repr=False, compare=False)
-
-    def __len__(self):
-        return len(self.rows)
-
-    def _release_coordinates(self, release):
-        z = tuple(release)
-        if len(z) != self.size:
-            raise ValueError("Incorrect encoded moment width")
-        return tuple(map(float, z))
-
-    @classmethod
-    def from_segments(cls, segments, size):
-        # The span layout is compact at the planner boundary.
-        # Expand only the nonzero entries of each logical coordinate.
-        return cls(tuple(tuple((i, ratio) for i in indices)
-                         for spans, ratio in segments
-                         for indices in zip(*(range(*s.indices(size)) for s in spans), strict=True)), size)
-
-    def exact(self, release):
-        """Evaluate the ideal view at the actual finite release values."""
-        z = self._release_coordinates(release)
-        if not all(map(math.isfinite, z)):
-            raise ValueError("Encoded moments must be finite binary64 values")
-        z = tuple(map(Fraction, z))
-        return [sum((q * z[j] for j, q in row), Fraction(0)) for row in self.rows]
-
-    def __call__(self, release):
-        """Evaluate and round once using the native checked decoder."""
-        z = _encode(_Code.F64_ARRAY, self._release_coordinates(release))
-        rows = tuple(map(_encode_sparse_moment_row, self.rows))
-        packed = _moment_tuple((_encode(_Code.NAT, len(rows)), *rows))
-        return _decode(_Value(_call("decode_sparse_moment_view", z._h, packed._h)))
-
-    def rounding_error_bounds(self, release):
-        """Per-coordinate absolute error bounds for one native rounding."""
-        return [abs(v) / 2**53 + Fraction(1, 2**1075) for v in self.exact(release)]
-
-    def adjoint(self, coefficients):
-        u = tuple(map(Fraction, coefficients))
-        if len(u) != len(self.rows):
-            raise ValueError("Incorrect moment contrast width")
-        result = [Fraction(0)] * self.size
-        for ui, row in zip(u, self.rows, strict=True):
-            for j, q in row:
-                result[j] += ui * q
-        return result
-
-    def ideal_covariance(self, coefficients, other, other_coefficients, *, scale):
-        """Exact contrast covariance for common isotropic Gaussian noise.
-
-        Both views must come from the same compilation and refer to one
-        common draw. `scale` is the binary64 noise standard deviation.
-        The result describes ideal noise on the encoded vector.
-        """
-        if not isinstance(other, MomentView) or self._plan is None or self._plan is not other._plan:
-            raise ValueError("Moment views must come from the same compiled plan")
-        sigma = float(scale)
-        if not math.isfinite(sigma) or sigma < 0:
-            raise ValueError("Gaussian scale must be finite and nonnegative")
-        u = self.adjoint(coefficients)
-        v = other.adjoint(other_coefficients)
-        return Fraction(sigma)**2 * sum((x*y for x, y in zip(u, v, strict=True)), Fraction(0))
-
-
-_SparseMomentView = MomentView
-
-
-def _encode_sparse_moment_row(row):
-    entries = []
-    for j, q in row:
-        q = Fraction(q)
-        if not q:
-            continue
-        i = _encode(_Code.NAT, j)
-        sign = _encode(_Code.BOOL, q < 0)
-        magnitude = _encode(_Code.RADIUS, abs(q))
-        scale = _Value(_call("value_pair", sign._h, magnitude._h))
-        entries.append(_Value(_call("value_pair", i._h, scale._h)))
-    return _moment_tuple((_encode(_Code.NAT, len(entries)), *entries))
-
-
-def _moment_view_proposal(*args):
-    header, payload = _encode(_Code.NAT_LIST, [1]), _moment_tuple(args)
-    return _Value(_call("value_pair", header._h, payload._h))
-
-
-def _compile_sparse_row_moment_views(input_domain, input_metric=None, *, physical, consumers):
-    """Check a caller-proposed sparse quotient of a row workload.
-
-    Each consumer is a sequence of (original request, sparse rows). A row
-    is a sequence of (global physical index, exact rational coefficient).
-    Native compilation checks the original ordered logical terms, not a
-    host-rewritten equivalent. Selection of an encoding remains separate.
-    """
-    space = _space(input_domain, input_metric)
-    logical = []
-    proposals = []
-    uses = {name: tuple(requests) for name, requests in consumers.items()}
-    for requests in uses.values():
-        for request, rows in requests:
-            logical.append(_moment_request_args(request))
-            proposals.append(_moment_tuple(tuple(map(_encode_sparse_moment_row, rows))))
-
-    packed = _pack_moment_requests(map(_moment_request_args, physical))
-    original = _pack_moment_requests(logical, prune_channels=False)
-    proposed = _moment_tuple(proposals)
-    envelope = _moment_view_proposal(packed, original, proposed)
-    transform = _construct(Transformation, "compile_row_moment_views", space, None, envelope._h)
-    checked = iter(_decode(_Value(_call("moment_views", transform._h))))
-    size = transform.output_domain.size
-
-    def view_rows(requests):
-        for _ in requests:
-            for row in next(checked):
-                yield tuple((j, -q if negative else q) for j, (negative, q) in row)
-
-    return transform, {name: _SparseMomentView(tuple(view_rows(requests)), size)
-                       for name, requests in uses.items()}
-
-
-def _signed_calendar_lag_args(request):
-    left, right, lag = request["lag"]
-    lag = index(lag)
-    return (5, _encode(_Code.NAT_LIST, [left, right, abs(lag), int(lag < 0)]))
-
-
-def _moment_args_key(args):
-    return (args[0], *(tuple(_bits(v) if isinstance(v, float) else v for v in _decode(a))
-                       for a in args[1:]))
-
-
-def _compile_checked_calendar_views(space, consumers):
-    """Propose physical blocks; Lean checks each original logical row."""
-    lags, centered = set(), {}
-    logical, literals, uses = [], {}, {}
-    for name, requests in consumers.items():
-        keys = uses[name] = []
-        for r in requests:
-            keys.append(len(logical))
-            if set(r) == {"lag"}:
-                logical.append(_signed_calendar_lag_args(r))
-                left, right, lag = map(index, r["lag"])
-                lags.add((right, left, -lag) if lag < 0 else (left, right, lag))
-            elif set(r) in ({"centered"}, {"centered", "view"}):
-                fields = r["centered"]
-                fields = (fields,) if isinstance(fields, int) else tuple(fields)
-                mode = {None: 0, "within": 1, "between": 2, "total": 3}.get(r.get("view"))
-                if mode is None:
-                    raise ValueError("Unsupported centered moment view")
-                logical.append((12, _encode(_Code.NAT_LIST, [mode, *fields])))
-                centered.setdefault(fields, set()).update({0: (0, 1), 1: (0,), 2: (1,), 3: ()}[mode])
-            elif set(r) in ({"reduce"}, {"lag_reduce"}, {"covariance"}):
-                logical.append(_moment_request_args(r))
-            else:
-                args = _moment_request_args(r)
-                key = _moment_args_key(args)
-                literals.setdefault(key, args)
-                keys[-1] = key
-    literal_ids = {}
-    for key, args in sorted(literals.items()):
-        literal_ids[key] = len(logical)
-        logical.append(args)
-    off = math.nextafter(math.sqrt(2.), 0.)
-    physical = [{"lag": lag} for lag in sorted(lags)]
-    physical.extend({"centered": fields, "scales": tuple((1., off) if m in modes else (0., 0.)
-                                                        for m in (0, 1))}
-                    for fields, modes in sorted(centered.items()) if modes)
-    requests = _pack_moment_requests(map(_moment_request_args, physical))
-    original = _pack_moment_requests(logical)
-    envelope = _moment_view_proposal(requests, original)
-    tx = _construct(Transformation, "make_moments", space, None, envelope._h)
-    groups = _decode(_Value(_call("moment_views", tx._h)))
-    size = tx.output_domain.size
-    return tx, {name: _SparseMomentView(tuple(tuple((j, -q if neg else q) for j, (neg, q) in row)
-                                             for key in keys for row in groups[literal_ids.get(key, key)]), size)
-                for name, keys in uses.items()}
-
-
-def compile_moment_views(input_domain, input_metric=None, *, consumers):
-    """Compile one deterministic transformation and checked consumer views.
-
-    Supply a mapping of names to ordered moment request sequences. On
-    bounded row domains, requests use the row syntax of `make_moments`.
-    Calendar domains support signed lags and occupied scatter, including
-    `view="within"`, `"between"` and `"total"` aliases. Grouped domains
-    support products and reductions. Timed shared-person domains also
-    support calendar, lag reduction and covariance requests in one plan.
-    A separate complete-window workload uses `{"window": (lags, factors)}`
-    for one sum of products: `lags` are required positive offsets in
-    addition to zero, and each factor is `(field, component, offset)`.
-    Empty factors request the (private) complete-window mass.
-
-    Width is `tx.output_domain.size`. A view returns logical scalars in
-    its request order, using each request's ordinary output order. Names
-    and registration order are retained in the returned mapping. Invalid
-    syntax or unsupported domains raise ValueError, and a rejected native
-    certificate raises OpenDPException before any data is evaluated.
-
-    Compose the transformation with a checked noise measurement, then
-    apply views to the same finite release. `tx.map(0) / 2` is the
-    certified encoded L2 evaluation error. The view's adjoint and rounding
-    bounds describe postprocessing of that vector separately.
-    """
-    uses = {name: tuple(requests) for name, requests in consumers.items()}
-    if not any(uses.values()):
-        raise ValueError("At least one moment request is required")
-    tx, views = _plan_moment_views(_space(input_domain, input_metric), uses)
-    plan = object()
-    return tx, {name: replace(view, _plan=plan) for name, view in views.items()}
-
-
-_compile_moment_views = compile_moment_views
-
-
-def _compile_shared_pair_views(domain, requests, *, metric=None, priority=None, gains=None, profile=False):
-    """Checked low-level equality/lag workload with optional equality-basis gains.
-
-    Priority is (equality logical row indices, gain), or pass one gain per
-    physical equality coordinate. Lag coordinates and calendar seeds are not
-    rescaled. Used to compare encodings without changing the statistical fit.
-    """
-    if priority is not None and gains is not None:
-        raise ValueError("Specify either priority rows or physical equality gains")
-    scale = _encode(_Code.NAT, 0)
-    if priority is not None:
-        indices, gain = priority
-        a, b = _encode(_Code.NAT_LIST, indices), _encode(_Code.FLOAT, gain)
-        scale = _Value(_call("value_pair", a._h, b._h))
-    elif gains is not None:
-        scale = _encode(_Code.F64_ARRAY, gains)
-    wire = _pack_moment_requests(_moment_request_args(r) for r in requests)
-    space = _space(domain, symmetric_distance() if metric is None else metric)
-    tx = _construct(Transformation, "compile_shared_pair_views", space, None, wire._h, scale._h, int(profile))
-    groups, audit = _decode(_Value(_call("moment_views", tx._h)))
-    views = tuple(_SparseMomentView(tuple(tuple((i, -q if neg else q) for i, (neg, q) in row)
-                                          for row in group), tx.output_domain.size) for group in groups)
-    return tx, views, audit
-
-
-def _compile_window_moment_views(space, consumers):
-    domain = space.domain
-    if not isinstance(domain, MomentGroupedDomain) or domain.time_key is None:
-        raise ValueError('Complete windows require timed protected-person records')
-    groups = {}
-    uses = {}
-    for name, requests in consumers.items():
-        uses[name] = []
-        for request in requests:
-            if set(request) != {'window'}:
-                raise ValueError('Compile complete-window views separately from raw calendar or grouped views')
-            lags, factors = request['window']
-            lags = tuple(sorted({_word(h) for h in lags}))
-            if any(not 0 < h < domain.slots for h in lags):
-                raise ValueError('Window horizons must be positive and smaller than the public calendar')
-            factors = tuple(sorted(tuple(map(_word, ref)) for ref in factors))
-            if any(h and h not in lags for _, _, h in factors):
-                raise ValueError('A factor must use a required window offset')
-            groups.setdefault(lags, set()).add(factors)
-            uses[name].append((lags, factors))
-
-    def pair(a, b):
-        return _Value(_call('value_pair', a._h, b._h))
-
-    def nats(xs):
-        return _encode(_Code.NAT_LIST, xs)
-
-    parts, keys = [], []
-    for lags, terms in sorted(groups.items()):
-        refs = sorted({(i,h) for term in terms for i,_,h in term})
-        def mapped(term):
-            return tuple(sorted((refs.index((i,h)),j) for i,j,h in term))
-        terms = sorted(terms, key=mapped)
-        keys.extend((lags,term) for term in terms)
-        header = pair(nats(lags), nats([x for ref in refs for x in ref]))
-        parts.append(pair(header, _moment_list(nats([x for ref in mapped(term) for x in ref]) for term in terms)))
-    args = _moment_list(parts)
-    tx = _construct(Transformation, 'make_temporal_moment_views', space, None, args._h)
-    _, rows = _decode(_Value(_call('moment_views', tx._h)))
-    rows = {key: tuple((j, -q if neg else q) for j, (neg, q) in row)
-            for key, row in zip(keys, rows, strict=True)}
-    return tx, {name: _SparseMomentView(tuple(rows[key] for key in used), tx.output_domain.size)
-                for name, used in uses.items()}
-
-
-def _plan_moment_views(space, consumers):
-    domain = space.domain
-    if any('window' in r for requests in consumers.values() for r in requests):
-        return _compile_window_moment_views(space, consumers)
-    if isinstance(domain, MomentGroupedDomain):
-        uses = {name: tuple(_lower_grouped_moment_requests(domain, requests))
-                for name, requests in consumers.items()}
-        if any(set(r) != {"reduce"} for requests in uses.values() for r in requests):
-            return _compile_checked_calendar_views(space, uses)
-        packed = _pack_moment_requests(_moment_request_args(r)
-                                      for requests in uses.values() for r in requests)
-        transform = _construct(Transformation, "compile_reduction_views", space, None, packed._h)
-        rows = iter(_decode(_Value(_call("moment_views", transform._h))))
-        return transform, {
-            name: _SparseMomentView(tuple(tuple((j, -q if negative else q)
-                                                for j, (negative, q) in next(rows))
-                                          for _ in requests), transform.output_domain.size)
-            for name, requests in uses.items()}
-    if isinstance(domain, MomentCalendarDomain):
-        return _compile_checked_calendar_views(space, consumers)
-    if not isinstance(domain, MomentDatasetDomain):
-        raise ValueError("Moment views require a bounded moment domain")
-    def row_args(request):
-        if set(request) in ({"centered", "view"}, {"lag"}):
-            raise ValueError("Calendar views require a calendar domain")
-        return _moment_request_args(request)
-
-    packed = _pack_moment_requests((row_args(request) for requests in consumers.values()
-                                    for request in requests), prune_channels=False)
-    tx = _construct(Transformation, "compile_row_moment_views", space, None, packed._h)
-    occurrence_ids, packed_views = _decode(_Value(_call("moment_views", tx._h)))
-    size = tx.output_domain.size
-    unique_rows = []
-    for sparse, view in packed_views:
-        if sparse:
-            unique_rows.append(tuple(tuple((j, -q if negative else q)
-                                           for j, (negative, q) in row) for row in view))
-        else:
-            unique_rows.append(_SparseMomentView.from_segments(
-                (((slice(start, stop),), -magnitude if negative else magnitude)
-                 for (start, stop), (negative, magnitude) in view), size).rows)
-    occurrences = iter(occurrence_ids)
-    views = {}
-    for name, requests in consumers.items():
-        used = tuple(unique_rows[next(occurrences)] for _ in requests)
-        rows = used[0] if len(used) == 1 else tuple(row for group in used for row in group)
-        views[name] = _SparseMomentView(rows, size)
-    return tx, views
-
-
-def _lower_grouped_moment_requests(domain, requests):
-    """Lower product contractions to the common sparse grouped requests."""
-    widths = [w for w, _, _ in domain.row_domain.fields]
-    offsets = [sum(widths[:i]) for i in range(len(widths))]
-
-    def field(i):
-        if not 0 <= i < len(widths):
-            raise ValueError("invalid field index")
-        return range(offsets[i], offsets[i] + widths[i])
-
-    def feature(i, j):
-        if not 0 <= i < len(widths) or j not in range(widths[i]):
-            raise ValueError("invalid feature index")
-        return offsets[i] + j
-
-    for request in requests:
-        if set(request) == {"reduce"}:
-            yield request
-        elif set(request) in ({"lag_reduce"}, {"covariance"}):
-            if domain.time_key is None or not domain.shared_inner:
-                raise ValueError("covariance lag operations require timed shared person records")
-            yield request
-        elif ("centered" in request or set(request) == {"lag"}) and domain.time_key is not None:
-            yield request
-        elif set(request) == {"coordinates"}:
-            for poly in request["coordinates"]:
-                yield {"reduce": [("row", "all", [feature(i, j) for i, j in factors], (), float(q))
-                                  for q, factors in poly]}
-        elif set(request) == {"blocks"}:
-            for q, fields in _moment_blocks(request["blocks"]):
-                for factors in product(*(field(i) for i in fields)):
-                    yield {"reduce": [("row", "all", factors, (), float(q))]}
-        elif "grouped" in request and set(request) <= {"grouped", "selected", "contractions", "scale", "grouping"}:
-            outer, inner = request.get("grouping", (0, 1 if domain.shared_inner else "unit"))
-            axes = tuple(field(i) for i in request["grouped"])
-            p = math.prod(map(len, axes))
-
-            def feature_at(index):
-                # Match itertools.product ordering without materializing
-                # the full product when only a few entries are requested.
-                factors = []
-                for axis in reversed(axes):
-                    index, offset = divmod(index, len(axis))
-                    factors.append(axis[offset])
-                return tuple(reversed(factors))
-            selected, contractions = request.get("selected"), request.get("contractions")
-            if selected is not None and contractions is not None:
-                raise ValueError("select coordinates or contractions, not both")
-            if contractions is None:
-                pairs = list(product(range(p), repeat=2) if selected is None else map(tuple, selected))
-                if not pairs or len(set(pairs)) != len(pairs) or any(
-                    not (0 <= i < p and 0 <= j < p) for i, j in pairs):
-                    raise ValueError("invalid selected coordinates")
-                contractions = [[(i*p+j, 1)] for i, j in pairs]
-            scale = Fraction(float(request.get("scale", 1.)))**2
-            for row in contractions:
-                row = tuple(row)
-                if any(not 0 <= j < p*p for j, _ in row):
-                    raise ValueError("invalid contraction index")
-                yield {"reduce": [(outer, inner,
-                                   feature_at(j//p), feature_at(j%p), Fraction(q)*scale) for j, q in row]}
-        else:
-            raise ValueError("Unsupported nested moment request")
-
-
-def then_moments(*, requests):
-    from copy import deepcopy
-    return _Partial(make_moments, requests=tuple(deepcopy(r) for r in requests))
-
-
-def make_field_moments(input_domain, input_metric=None, *, blocks):
-    return make_moments(input_domain, input_metric, requests=[{"blocks": blocks}])
-
-
-def then_field_moments(*, blocks):
-    return then_moments(requests=[{"blocks": _moment_blocks(blocks)}])
-
-
-def make_polynomial_moments(input_domain, input_metric=None, *, coordinates):
-    return make_moments(input_domain, input_metric, requests=[{"coordinates": coordinates}])
-
-
-def then_polynomial_moments(*, coordinates):
-    return then_moments(requests=[{"coordinates": tuple(tuple((s, tuple(fs)) for s, fs in p)
-                                                        for p in coordinates)}])
-
-
-def make_calendar_pack(input_domain, input_metric=None, *, occupancy=False):
-    """Pack bounded calendars, optionally appending one indicator per slot.
-
-    Indicators distinguish uniquely occupied zero-valued records from
-    missing and duplicate slots; the original slot-major layout is unchanged.
-    """
-    if type(occupancy) is not bool:
-        raise TypeError("occupancy must be Boolean")
-    return _construct(Transformation, "make_calendar_pack", input_domain, input_metric, int(occupancy))
-
-
-def then_calendar_pack(*, occupancy=False):
-    return _Partial(make_calendar_pack, occupancy=occupancy)
 
 
 def _make_threshold(name, input_domain, input_metric, scale, threshold):

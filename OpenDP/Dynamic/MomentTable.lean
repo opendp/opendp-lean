@@ -12,8 +12,8 @@ namespace OpenDP.Dynamic
 
 `odp_lean_domain_moment_table` declares the table domain and
 `odp_lean_value_moment_bounds` encodes a bounds distance. Rows pack through
-the existing unsegmented batch encoder (`odp_lean_value_moment_batch` with no
-offsets); `odp_lean_space_moment_table_schema` gives the hosts its layout. -/
+the batch encoder (`odp_lean_value_moment_batch`);
+`odp_lean_space_moment_table_schema` gives the hosts its layout. -/
 
 abbrev MomentWordReader := StateT (List Nat) Option
 
@@ -83,22 +83,31 @@ def momentInvariantDecodeKeys? (s : MomentInputSchema) (v : MomentInvariant) : O
     return (← (ks.zip kinds).mapM fun (w,k) => momentKeyWord? k w, len)
   return {v with lengths}
 
-/-- A table over the fields of a row domain: its `maxRows` is the row cap and
-    its fixed size, if any, becomes the length invariant on `[]`. Further
-    invariants follow; roles and factor fields are as in
-    `odp_lean_domain_moment_batch`. -/
+/-- A table domain: field widths, L2 radii and nonnegative flags (one per
+    field), the row cap, whether the row count is fixed at the cap (it becomes
+    the length invariant on `[]`), key roles and factor fields as in
+    `odp_lean_value_moment_batch`, and further invariants. -/
 @[export odp_lean_domain_moment_table]
-def ffiDomainMomentTable (domain : PackedDomain) (roles invariants : Value) : Option PackedDomain := do
-  let ⟨.momentRows,d⟩ := domain | none
+def ffiDomainMomentTable (widths radii nonnegative : Value) (maxRows : UInt64) (fixed : UInt8)
+    (roles invariants : Value) : Option PackedDomain := do
+  let ws ← widths.as .natList
+  let rs ← radii.as .f64Array
+  let ns ← nonnegative.as .natList
+  if fixed > 1 || ws.length != rs.size || ws.length != ns.length then none else
+  let fields ← ((ws.zip rs.data.toList).zip ns).mapM fun ((w,r),n) => do
+    let q ← decodeFloat r
+    if 0 ≤ q && n ≤ 1 then
+      some ({width := w, radius := q, nonnegative := n == 1} : L2FloatRowDomain)
+    else none
   let (kinds,factors) ← momentBatchRoles? roles
-  let fields := d.vector.elementDomain.fields
+  let fields := fields.toArray
   if factors.eraseDups != factors || !factors.all (fun i => fields[i]?.any (·.width == 1)) ||
       (!factors.isEmpty && factors.length != (kinds.filter (· == 2)).length) then none else
   let row : MomentFieldDomain := ⟨factors.foldl (fun fields i => fields.set! i ⟨0,0,false⟩) fields⟩
   let schema ← MomentInputSchema.ofCodes? (row.fields.toList.map (·.width)) kinds factors
   let extra ← (← momentReadAll? MomentWordReader.invariant (← invariants.as .natList)).mapM
     (momentInvariantDecodeKeys? schema)
-  let base := MomentTableDomain.ofRows schema ⟨⟨row, d.vector.size⟩, d.maxRows⟩
+  let base := MomentTableDomain.ofRows schema (momentDatasetDomain row maxRows.toNat (fixed == 1))
   let t ← ({base with invariants := base.invariants ++ extra} : MomentTableDomain).check?
   return ⟨.momentTable,t⟩
 
@@ -112,21 +121,27 @@ def ffiValueMomentBounds (space : PackedSpace) (words : Value) : Option Value :=
   if !bs.all (fun q => q.lanes.all (· < d.schema.discrete.length)) then none else
   return .mk .momentBounds bs
 
-/-- The packing layout of a table space, in the shape of
-    `odp_lean_space_moment_batch_schema` (a table is never segmented). -/
+/-- The packing layout of a table space: field widths, key roles and factor fields. -/
 @[export odp_lean_space_moment_table_schema]
 def ffiSpaceMomentTableSchema (space : PackedSpace) : Option Value := do
   let ⟨⟨.momentTable,_⟩,d,_,_⟩ := space | none
   let roles := d.schema.discrete.map fun | .equality => 0 | .index => 1 | .factor => 2
-  return .product (.mk .bool false)
-    (.product (.mk .natList d.schema.fields) (.product (.mk .natList roles) (.mk .natList d.schema.factorFields)))
+  return .product (.mk .natList d.schema.fields) (.product (.mk .natList roles) (.mk .natList d.schema.factorFields))
 
-/-- The table as row data, mapping a bound set to its total row change.
-    An oracle bridge to the old row stack, deleted with `MomentBatchDomain.rows`. -/
-@[export odp_lean_make_moment_table_rows]
-def ffiMakeMomentTableRows (s : PackedSpace) : Option Packed := do
-  let ⟨⟨.momentTable,.momentBounds⟩,d,_,_⟩ := s | none
-  let t := d.toRows
-  some (packTransformation ⟨.momentTable,.momentBounds⟩ ⟨.momentBatch,.symmetric⟩ t)
+/-- A moment batch as host data: field widths, the row-major numeric buffer,
+    and the key columns (one word list per discrete lane). -/
+@[export odp_lean_value_as_moment_batch]
+def ffiAsMomentBatch (v : Value) : Option Value := do
+  let b ← v.as .momentBatch
+  return .product (.mk .natList b.schema.fields)
+    (.product (.mk .f64Array b.numeric.buffer) (.list (b.discrete.map fun col => .mk .natList col.toList)))
+
+/-- A bounds distance as host words, in the format `odp_lean_value_moment_bounds` reads. -/
+@[export odp_lean_value_as_moment_bounds]
+def ffiAsMomentBounds (v : Value) : Option Value := do
+  let bs ← v.as .momentBounds
+  return .mk .natList (bs.length :: bs.flatMap fun q =>
+    q.lanes.length :: q.lanes ++ q.groups.elim [0] ([1,·]) ++ q.perGroup.elim [0] ([1,·]) ++
+      [if q.exclusive then 1 else 0])
 
 end OpenDP.Dynamic

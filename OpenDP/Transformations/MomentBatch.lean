@@ -41,21 +41,14 @@ def MomentInputSchema.factorLanesFor? (s : MomentInputSchema) (fields : List Nat
   if s.factorFields.isEmpty then some lanes else
   fields.mapM fun i => ((s.factorFields.zip lanes).find? (·.1 == i)).map Prod.snd
 
-def momentOffsetsValid (n : Nat) (os : Array Nat) : Bool :=
-  os[0]? == some 0 && os.back? == some n &&
-    (Array.range (os.size - 1)).all (fun i => os[i]! ≤ os[i+1]!)
-
-/-- One packed float buffer and one already-decoded column per discrete role.
-    Offsets segment whole units; no offsets denotes row adjacency. -/
+/-- One packed float buffer and one already-decoded column per discrete role. -/
 structure MomentBatch where
   n : Nat
   schema : MomentInputSchema
   numeric : TorchLean.Tensor Float [n,schema.numericWidth]
   discrete : Array (Array Nat)
-  offsets : Option (Array Nat)
   aligned : ∀ col ∈ discrete, col.size = n
   roles : discrete.size = schema.discrete.length
-  segmented : ∀ os ∈ offsets, momentOffsetsValid n os = true
 
 /-- Read one complete little-endian word. `decode?` checks all lengths first. -/
 @[inline] def momentWordLE (bytes : ByteArray) (word : Nat) : UInt64 :=
@@ -90,7 +83,7 @@ def momentWords? (bytes : ByteArray) (start count : Nat)
   if h : col.size = count then some ⟨col,h⟩ else none
 
 def MomentBatch.decode? (s : MomentInputSchema) (n : Nat) (numeric : FloatArray)
-    (keys : ByteArray) (offsetBytes : Option ByteArray) : Option MomentBatch := do
+    (keys : ByteArray) : Option MomentBatch := do
   if keys.size != 8 * (n * s.discrete.length) then none else
   if hn : numeric.size = n * s.numericWidth then
     let cols ← s.discrete.toArray.mapIdxM fun j kind =>
@@ -100,18 +93,13 @@ def MomentBatch.decode? (s : MomentInputSchema) (n : Nat) (numeric : FloatArray)
         -- Unlike a time slot, an invalid position is data for the factor's
         -- declared fallback. Negative words are above every valid level.
         | .factor => some ∘ UInt64.toNat)
-    let offsets ← offsetBytes.mapM fun bytes => do
-      if bytes.size == 0 || bytes.size % 8 != 0 then none else
-      return (← momentWords? bytes 0 (bytes.size / 8) momentIndex?).val
-    if ho : ∀ os ∈ offsets, momentOffsetsValid n os = true then
-      let cs := cols.map Subtype.val
-      if hc : cs.size = s.discrete.length then
-        return ⟨n,s,⟨numeric,by change numeric.size = _; simpa [TorchLean.Shape.size] using hn⟩,cs,offsets,
-          by
-            intro col h
-            obtain ⟨c,_,rfl⟩ := Array.mem_map.mp h
-            exact c.property,hc,ho⟩
-      else none
+    let cs := cols.map Subtype.val
+    if hc : cs.size = s.discrete.length then
+      return ⟨n,s,⟨numeric,by change numeric.size = _; simpa [TorchLean.Shape.size] using hn⟩,cs,
+        by
+          intro col h
+          obtain ⟨c,_,rfl⟩ := Array.mem_map.mp h
+          exact c.property,hc⟩
     else none
   else none
 

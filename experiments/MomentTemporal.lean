@@ -22,6 +22,63 @@ open scoped BigOperators
 
 namespace MomentTemporalExperiment
 
+/-! ## Frozen oracle: values computed by the old modules on 2026-12-23 before stage 7 deleted them
+
+K2's old mixed layout (`ffiMakeMixedFitLayout` of `y ~ x + (1 | site)`, one
+site key, max_rows_per_unit 5, max_units 16, shared person space): its logical
+statistics (`mixedEqualityRequests` of `MixedFitLayout.workload? 2`), its
+physical width (`fitPlanRows?`), its release (Lean, as printed) invoked on
+the Python-aligned rows `lagAligned lagGroups`, decoded by the old decoder
+rows, the first three released coordinates, and its map at d = 0, 1, 2. -/
+
+def k2Requests : List MomentPairRequest :=
+  [[⟨(.key 0),.all,[],[],(1 : Rat)⟩],
+    [⟨(.key 0),.all,[],[0],(1 : Rat)⟩],
+    [⟨(.key 0),.all,[],[1],(1 : Rat)⟩],
+    [⟨(.key 0),.all,[0],[0],(1 : Rat)⟩],
+    [⟨(.key 0),.all,[0],[1],(1 : Rat)⟩],
+    [⟨(.key 0),.all,[1],[1],(1 : Rat)⟩],
+    [⟨.singleton,.all,[],[],(1 : Rat)⟩],
+    [⟨.singleton,.all,[],[0],(1 : Rat)⟩],
+    [⟨.singleton,.all,[],[1],(1 : Rat)⟩],
+    [⟨.singleton,.all,[0],[0],(1 : Rat)⟩],
+    [⟨.singleton,.all,[0],[1],(1 : Rat)⟩],
+    [⟨.singleton,.all,[1],[1],(1 : Rat)⟩],
+    [⟨(.key 0),(.key 0),[],[],(1 : Rat)⟩],
+    [⟨(.key 0),.singleton,[],[],(1 : Rat)⟩],
+    [⟨.singleton,(.key 0),[],[],(1 : Rat)⟩],
+    [⟨.singleton,.singleton,[],[],(1 : Rat)⟩]]
+
+def k2OldWidth : Nat :=
+  10
+
+def k2OldDecoded : List Rat :=
+  [(57 : Rat),
+    (4 : Rat),
+    (-2 : Rat),
+    (7326322664568333/562949953421312 : Rat),
+    (-6534094839801351/70368744177664 : Rat),
+    (6274737575255233/8796093022208 : Rat),
+    (57 : Rat),
+    (4 : Rat),
+    (-2 : Rat),
+    (566 : Rat),
+    (1036 : Rat),
+    (3130 : Rat),
+    (57 : Rat),
+    (3 : Rat),
+    (57 : Rat),
+    (57 : Rat)]
+
+def k2OldReleaseHead : List Float :=
+  [Float.ofBits 0x402a07406bee760d, Float.ofBits 0xc05736b981dae607, Float.ofBits 0x40864ad7303b5cc1]
+
+def k2OldMaps : List (Option Rat) :=
+  [some (486275981311180274781926159962774966617041421445160861767854798363450685847585961447936823945018874463805315124956628545161059693933189276946261118610190818324173129474030907170467412839769093222749279053986452551129847596935123956980228475884999551171929727379401649691912710569126373195197479217541449408961079190004030853705035/1823077425147505684853565505719355547700399569971585245436292814341774517181276032977904794757305735120649472083851964668764442454428558070967603233164865544023051052435655059013062214762447905528904581431800959172490768971289208489330057268032432283309097348745905276287341195449699521008522680657205797358231134211088256337186042022985728 : Rat),
+    some (29885490034203345611613842135481227322344261129990856486133729371692359741695583335460041147166811380531305512008299073185664192671767316744098365082794900560875686416861331945329640816642828624388338428039315812790847541360156738389543442949747709981331198715302551621709230999231814305436987905125907793412184661610600579197301208191865548107/1823077425147505684853565505719355547700399569971585245436292814341774517181276032977904794757305735120649472083851964668764442454428558070967603233164865544023051052435655059013062214762447905528904581431800959172490768971289208489330057268032432283309097348745905276287341195449699521008522680657205797358231134211088256337186042022985728 : Rat),
+    some (59770980068406204947246373090687672718528559485015095930846013582522951628592803220234234708372174824238666005142134341056203428714989472428502796976312854860632762642904339717529807602378486781363837086985408876302641096267762346931489950775538439734186512431053931313691082596813936698163406683878620389345151781771792197315412412352877391179/1823077425147505684853565505719355547700399569971585245436292814341774517181276032977904794757305735120649472083851964668764442454428558070967603233164865544023051052435655059013062214762447905528904581431800959172490768971289208489330057268032432283309097348745905276287341195449699521008522680657205797358231134211088256337186042022985728 : Rat)]
+
+
 def toF (q : Rat) : Float := momentDecodeRat q
 
 def fmt (q : Rat) : String :=
@@ -77,7 +134,7 @@ def tOpen : MomentTableDomain := ⟨tSchema,tFields,24,[{lanes := [0], maxLength
 
 def tBatch (rows : List TRow) : Option MomentBatch :=
   MomentBatch.decode? tSchema rows.length ⟨(rows.map fun r => toF r.2.2).toArray⟩
-    (keyBytes [rows.map (fun r => (r.1 : Int)),rows.map (fun r => (r.2.1 : Int))]) none
+    (keyBytes [rows.map (fun r => (r.1 : Int)),rows.map (fun r => (r.2.1 : Int))])
 
 def tTermRows (rows : List TRow) : MomentTermRows :=
   rows.map fun r => ([r.1,r.2.1],fun j => if j = 0 then (r.2.2 : Rat) else 0)
@@ -161,7 +218,7 @@ def k1 : IO Unit := do
 
 /-! ## K2: `check_lagged_covariance`: y ~ lag(x,1) + (1 | site)
 
-The mixed model's statistics are read from the old mixed layout of the
+The mixed model's statistics are those of the old mixed layout (frozen above) of the
 aligned reference `y ~ x + (1 | site)` (one site key, max_rows_per_unit 5),
 translated to terms, then put on person windows with lags {1}: x read one
 step back, y and the site key at the current row. Python's own constants:
@@ -199,7 +256,7 @@ def lagFlat (groups : List (List (Nat × Nat × Int × Int))) : List (Nat × Nat
 def lagBatch (groups : List (List (Nat × Nat × Int × Int))) : Option MomentBatch :=
   let rows := lagFlat groups
   MomentBatch.decode? lagSchema rows.length ⟨(rows.flatMap fun (_,_,_,x,y) => [toF x,toF y]).toArray⟩
-    (keyBytes [rows.map (fun r => (r.1 : Int)),rows.map (fun r => (r.2.2.1 : Int)),rows.map (fun r => (r.2.1 : Int))]) none
+    (keyBytes [rows.map (fun r => (r.1 : Int)),rows.map (fun r => (r.2.2.1 : Int)),rows.map (fun r => (r.2.1 : Int))])
 
 def lagTermRows (groups : List (List (Nat × Nat × Int × Int))) : MomentTermRows :=
   (lagFlat groups).map fun (p,t,s,x,y) => ([p,s,t],fun j => if j = 0 then (x : Rat) else if j = 1 then (y : Rat) else 0)
@@ -220,34 +277,23 @@ def onWindows (t : MomentStatTerm) : MomentStatTerm :=
 def k2 : IO Unit := do
   IO.println ""
   IO.println "K2: lagged covariance, y ~ lag(x,1) + (1 | site) (Python check_lagged_covariance)."
-  let row : MomentKeyedRowDomain (List Nat) := {row := lagFields}
-  let d := momentDatasetDomain (momentDatasetDomain row 5 false) 16 false
-  let some sp := makeSpace .momentShared d 7 | throw (IO.userError "space")
-  let design : LinearFitDesign := ⟨[(1,0)],[[(0,0)]],true,none,true⟩
-  let spec : Value := .list #[.list #[.product (.mk .nat 1) (linearTermsValue [[]])],.list #[.mk .natList [0]]]
-  let some old := ffiMakeMixedFitLayout sp (linearDesignValue design) spec (.mk .float 1) 0 | throw (IO.userError "old layout")
-  let some (tag,width,rows) := fitPlanRows? old | throw (IO.userError "rows")
-  let some layout := readMixedFitLayout? tag | throw (IO.userError "layout")
-  let some w := layout.workload? 2 | throw (IO.userError "workload")
-  let requests := mixedEqualityRequests w
+  let width := k2OldWidth
+  let requests := k2Requests.toArray
   let logical := requests.map fun r => r.toTerms.map onWindows
   let some p := compile? lagTable logical | throw (IO.userError "refused")
   let some b := lagBatch lagGroups | throw (IO.userError "batch")
   let reference := logical.map fun r => r.value (MomentTermData.ofRows (lagTermRows lagGroups))
-  let some z := (old.invoke (.mk .momentSharedGroups (lagAligned lagGroups))).toOption.bind (·.as .f64Array)
-    | throw (IO.userError "old invoke")
-  let some zs := z.data.toList.mapM decodeFloat | throw (IO.userError "decode")
-  let oldDecoded := (rows.map fun r => (r.map fun (j,q) => q*zs.toArray[j]!).sum).toArray
+  let oldDecoded := k2OldDecoded.toArray
   let released := (decodeReleased p b).getD #[]
   IO.println s!"  {logical.size} statistics; width old {width} (Python draw 10), new {p.layout.physical.size}"
   IO.println s!"  member {@decide _ (lagTable.memberDecidable b)}, exact decode = term reference {decodeExact p b == reference}, released near reference {near released reference}, old decode on Python-aligned rows near reference {near oldDecoded reference}"
-  IO.println s!"  old release (Lean) {z.data.toList.take 3} (Python 13.014163372859025, -92.85507246376811, 713.3550724637681)"
+  IO.println s!"  old release (Lean) {k2OldReleaseHead} (Python 13.014163372859025, -92.85507246376811, 713.3550724637681)"
   IO.println "| bounds | old d=k (Python) | old (Lean) | new | ratio |"
   IO.println "|---|---|---|---|---|"
   let py : List Float := [2.667335871770973e-10, 16392.88031433185, 32785.76062866344]
   for k in [0,1,2] do
     let n := toF (p.transformation.map [{lanes := [0], groups := some k, perGroup := some 6, exclusive := true}])
-    let o : Float := match (old.map (.mk .nat k)).toOption.bind (·.as .radius) with | some q => toF q | none => 0
+    let o : Float := match k2OldMaps[k]! with | some q => toF q | none => 0
     IO.println s!"| person exclusive, num_groups {k}, per_group 6 | {py[k]!} | {o} | {n} | {n/py[k]!} |"
 
 /-! ## K3: a factor read at a lagged row (`windowFactorReaderParity`)
@@ -271,7 +317,7 @@ def k3 : IO Unit := do
   let codes : List Nat := [0,99,0,1,1,0]
   let some b := MomentBatch.decode? facSchema 6
       ⟨((slots.zip codes).flatMap fun (t,c) => [toF t,toF c]).toArray⟩
-      (keyBytes [slots.map (fun _ => (0 : Int)),slots.map (fun t => (t : Int))]) none
+      (keyBytes [slots.map (fun _ => (0 : Int)),slots.map (fun t => (t : Int))])
     | throw (IO.userError "batch")
   let ident := MomentBatchRowMap.identity facTable.schema facTable.row
   let some ⟨m,ind⟩ := facFactor.appendIndicators? ident (MomentIndicators.empty _) | throw (IO.userError "factor map")

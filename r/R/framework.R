@@ -205,14 +205,29 @@ space_metric <- function(space) {
         bool = as.logical(.status("value_as_bool", v)),
         host = .odp("decode_host", v),
         hostQueryable = .wrap(v, "odp_user_queryable"),
-        momentRows = .decode(.call("value_as_moment_rows", v)),
-        momentSharedGroups = .decode(.call("value_as_moment_shared_groups", v)),
+        momentBatch = .decode_moment_batch(v),
+        momentBounds = .decode_moment_bounds(.call("decode_array", .call("value_as_moment_bounds", v), 0L)),
         f64Array = .call("decode_array", v, 2L),
         natList = .call("decode_array", v, 0L),
         intList = .call("decode_array", v, 1L),
         guarantee = .guarantee(v),
         pair = list(.decode(.call("value_first", v)), .decode(.call("value_second", v))),
-        radius = .unword(.call("value_as_radius", v), 2L),
+        radius = {
+            # A rational radius that is not a float: the nearest double of its parts.
+            bits <- tryCatch(.odp("value_as_radius", v), error = function(e) NULL)
+            if (!is.null(bits)) .unword(bits, 2L) else {
+                parts <- .decode(.call("value_radius_parts", v))
+                # Leading two limbs and a binary exponent, so huge parts do not overflow.
+                lead <- function(w) {
+                    w <- as.numeric(w)
+                    k <- max(c(0L, which(w != 0)))
+                    if (k == 0L) return(c(0, 0))
+                    c(w[[k]] + if (k > 1L) w[[k - 1L]] / 2^64 else 0, 64 * (k - 1L))
+                }
+                a <- lead(parts[[1L]]); b <- lead(parts[[2L]])
+                if (a[[1L]] == 0) 0 else a[[1L]] / b[[1L]] * 2^(a[[2L]] - b[[2L]])
+            }
+        },
         float = .unword(.call("value_as_float_bits", v), 2L),
         float32 = .unword(.call("value_as_float32_bits", v), 3L),
         f32List = .call("decode_array", v, 3L),
@@ -231,15 +246,8 @@ member <- function(domain, value) {
     d <- .h(domain, "odp_domain")
     code <- .domain_code(d)
     v <- tryCatch({
-        if (code[[1L]] == odp_tags[["momentRows"]]) {
-            if (is.data.frame(value) && !is.null(domain$columns)) value <- value[domain$columns]
-            value <- .lm_factor_records(value, domain)
-            .encode_in_space(make_space(domain, symmetric_distance())$handle, value)
-        } else if (code[[1L]] == odp_tags[["momentBatch"]]) {
-            .encode_in_space(make_space(domain, symmetric_distance())$handle,
-                             .lm_factor_records(value, domain), domain)
-        } else if (code[[1L]] == odp_tags[["momentSharedGroups"]]) {
-            .encode_in_space(make_space(domain, symmetric_distance())$handle, value)
+        if (code[[1L]] == odp_tags[["momentBatch"]]) {
+            .encode_in_space(make_space(domain, .metric("MOMENT_BOUNDS"))$handle, value)
         } else .encode(code, value)
     }, error = function(e) NULL)
     if (is.null(v)) return(FALSE)
@@ -261,12 +269,7 @@ input_space <- function(x) {
 output_space <- function(x) .space(.call("dyn_output_space", .h(x, "odp_transformation")))
 input_domain <- function(x) {
     space <- input_space(x)
-    domain <- space_domain(space)
-    if (!is.null(x$factor_domain) && .carrier(space$handle)[[1L]] == odp_tags[["momentBatch"]]) {
-        domain$factor <- x$factor_domain$factor
-        domain$columns <- x$factor_domain$columns
-    }
-    domain
+    space_domain(space)
 }
 input_metric <- function(x) space_metric(input_space(x))
 output_domain <- function(x) space_domain(output_space(x))
@@ -275,96 +278,60 @@ output_metric <- function(x) space_metric(output_space(x))
     force(release)
     if (is.null(fun)) release else fun(release)
 }
-.encode_in_space <- function(s, data, domain = NULL) {
+.encode_in_space <- function(s, data) {
     code <- .carrier(s)
-    if (code[[1L]] == odp_tags[["momentBatch"]]) return(.encode_moment_batch(s, data, domain))
-    if (code[[1L]] == odp_tags[["momentSharedGroups"]]) {
-        if (!is.list(data) || is.data.frame(data) || !all(vapply(data, is.list, TRUE)))
-            stop("expected a list of complete person records")
-        rows <- unlist(data, recursive = FALSE)
-        if (!all(vapply(rows, function(row) is.list(row) && length(row) == 2L, TRUE)))
-            stop("expected key vectors and bounded fields in each row")
-        keys <- lapply(rows, `[[`, 1L)
-        return(.call("value_moment_shared_groups", .fit_encode("natList", lengths(data)),
-                     .fit_encode("natList", lengths(keys)),
-                     .fit_encode("natList", as.numeric(unlist(keys, use.names = FALSE))),
-                     .encode_moment_rows(s, lapply(rows, `[[`, 2L))))
-    }
-    if (code[[1L]] != odp_tags[["momentRows"]]) return(.encode(code, data))
-    .encode_moment_rows(s, data)
+    if (code[[1L]] == odp_tags[["momentBatch"]]) return(.encode_moment_batch(s, data))
+    .encode(code, data)
 }
-.encode_moment_batch <- function(s, data, domain) {
-    schema <- .odp("space_moment_batch_schema", s)
-    # A moment table packs as an unsegmented batch.
-    schema <- .decode(if (is.null(schema)) .call("space_moment_table_schema", s) else schema)
-    widths <- schema[[2L]][[1L]]
-    roles <- schema[[2L]][[2L]][[1L]]
-    factor_slots <- schema[[2L]][[2L]][[2L]]
-    pack <- function(words) .odp("pack_signed_words", if (!length(words)) integer() else words)
-    factor_fields <- factor_slots + 1L
-    if (length(factor_fields) != sum(roles == 2L)) stop("missing bounded factor fields")
-    columns <- rep(list(raw()), length(roles))
-    offsets <- NULL
-    if (schema[[1L]]) {
-        if (!is.list(data) || is.data.frame(data) || !all(vapply(data, is.list, TRUE)))
-            stop("expected a list of complete person records")
-        offsets <- pack(c(0, cumsum(as.double(lengths(data)))))
-        rows <- unlist(data, recursive = FALSE)
-        if (!all(vapply(rows, function(row) is.list(row) && length(row) == 2L &&
-                        (!sum(roles != 2L) || length(row[[1L]]) == sum(roles != 2L)), TRUE)))
-            stop("expected one key per declared discrete column and bounded fields in each row")
-        key_rows <- lapply(rows, `[[`, 1L)
-        columns[roles != 2L] <- lapply(seq_len(sum(roles != 2L)), function(j)
-            pack(unlist(lapply(key_rows, `[[`, j), use.names = FALSE)))
-        data <- lapply(rows, `[[`, 2L)
-    }
-    pack_factor <- function(levels) {
-        levels[!is.finite(levels) | levels != trunc(levels) | abs(levels) > 2^53 - 1] <- -1
-        pack(levels)
-    }
-    if (is.data.frame(data)) {
-        if (ncol(data) != length(widths) || any(widths[setdiff(seq_along(widths), factor_fields)] != 1L) ||
-            !all(vapply(data, is.numeric, TRUE)))
-            stop("expected numeric data frame columns in the declared field order")
-        n <- nrow(data)
-        columns[roles == 2L] <- lapply(data[factor_fields], pack_factor)
-        if (length(factor_fields)) data <- data[-factor_fields]
-        numbers <- as.vector(t(as.matrix(data)))
-    } else {
-        logical_widths <- widths
-        logical_widths[factor_fields] <- 1L
-        if (!is.list(data) || !all(vapply(data, function(row)
-            is.list(row) && length(row) == length(widths) && all(lengths(row) == logical_widths) &&
-            all(vapply(row, is.numeric, TRUE)), TRUE))) stop("invalid bounded row layout")
-        n <- length(data)
-        columns[roles == 2L] <- lapply(factor_fields, function(j)
-            pack_factor(unlist(lapply(data, `[[`, j), use.names = FALSE)))
-        if (length(factor_fields)) data <- lapply(data, function(row) row[-factor_fields])
-        numbers <- as.numeric(unlist(data, use.names = FALSE))
-    }
-    .moment_batch_value(n, widths, roles, numbers, do.call(c, c(list(raw()), columns)), offsets, factor_slots)
-}
-.encode_moment_rows <- function(s, data) {
-    widths <- .decode(.call("space_moment_widths", s))
+# Rows of a table without key columns: a data frame or a list of rows of
+# fields. Tables with key columns pack through their model.
+.encode_moment_batch <- function(s, data) {
+    schema <- .decode(.call("space_moment_table_schema", s))
+    widths <- schema[[1L]]
+    if (length(schema[[2L]][[1L]])) stop("a table with key columns packs through its model")
     if (is.data.frame(data)) {
         if (ncol(data) != length(widths) || any(widths != 1L) || !all(vapply(data, is.numeric, TRUE)))
             stop("expected numeric data frame columns in the declared field order")
-        return(.call("value_moment_rows", .encode(odp_tags[["natList"]], widths),
-                     .encode(odp_tags[["f64Array"]], as.vector(t(as.matrix(data)))), .word(nrow(data))))
+        n <- nrow(data)
+        numbers <- as.vector(t(as.matrix(data)))
+    } else {
+        if (!is.list(data) || !all(vapply(data, function(row)
+            is.list(row) && length(row) == length(widths) && all(lengths(row) == widths) &&
+            all(vapply(row, is.numeric, TRUE)), TRUE))) stop("invalid bounded row layout")
+        n <- length(data)
+        numbers <- as.numeric(unlist(data, use.names = FALSE))
     }
-    if (!is.list(data) || !all(vapply(data, function(row)
-        is.list(row) && length(row) == length(widths) && all(lengths(row) == widths) &&
-        all(vapply(row, is.numeric, TRUE)), TRUE))) stop("invalid bounded row layout")
-    .call("value_moment_rows", .encode(odp_tags[["natList"]], widths),
-          .encode(odp_tags[["f64Array"]], as.numeric(unlist(data, use.names = FALSE))), .word(length(data)))
+    .moment_batch_value(n, widths, integer(), numbers, raw())
+}
+# A moment batch as rows of fields.
+.decode_moment_batch <- function(v) {
+    batch <- .decode(.call("value_as_moment_batch", v))
+    widths <- batch[[1L]]
+    numeric <- batch[[2L]][[1L]]
+    width <- sum(widths)
+    if (!width || !length(numeric)) return(list())
+    ends <- cumsum(widths)
+    lapply(seq(0, length(numeric) - 1, by = width), function(start)
+        lapply(seq_along(widths), function(k) numeric[start + (ends[[k]] - widths[[k]] + 1):ends[[k]]]))
+}
+# The inverse of `.moment_bound_words`.
+.decode_moment_bounds <- function(words) {
+    pos <- 1L
+    take <- function() { value <- words[[pos]]; pos <<- pos + 1L; value }
+    lapply(seq_len(take()), function(i) {
+        bound <- list(by = vapply(seq_len(take()), function(j) take(), 0))
+        for (key in c("num_groups", "per_group")) if (take()) bound[[key]] <- take()
+        if (take()) bound$exclusive <- TRUE
+        bound
+    })
 }
 invoke <- function(x, data) {
     if (inherits(x, "odp_odometer")) {
-        v <- .encode_in_space(x$space$handle, .lm_factor_records(data, x$factor_domain), x$factor_domain)
+        v <- .encode_in_space(x$space$handle, data)
         return(.wrap(.call("odometer_invoke", x$handle, v), "odp_queryable", space = x$space))
     }
     s <- input_space(x)$handle
-    v <- .encode_in_space(s, .lm_factor_records(data, x$factor_domain), x$factor_domain)
+    v <- .encode_in_space(s, data)
     .finish(x$finish, .decode(.call(paste0(.prefix(x), "_invoke"), x$handle, v)))
 }
 map <- function(x, distance) {
@@ -419,16 +386,15 @@ chain <- function(left, right) {
     a <- .h(left, "odp_transformation")
     if (inherits(right, "odp_partial")) right <- right(output_space(left))
     if (inherits(right, "odp_transformation"))
-        return(.lm_with_domain(.trans(.call("dyn_chain", a, right$handle)), left$factor_domain))
-    .lm_with_domain(.measure(.call("then_measurement", a, .h(right, "odp_measurement")), right$finish),
-                    left$factor_domain)
+        return(.trans(.call("dyn_chain", a, right$handle)))
+    .measure(.call("then_measurement", a, .h(right, "odp_measurement")), right$finish)
 }
 make_chain_tt <- function(transformation1, transformation0) chain(transformation0, transformation1)
 make_chain_mt <- function(measurement1, transformation0) chain(transformation0, measurement1)
 postprocess <- function(measurement, fun) {
     if (!is.function(fun)) stop("expected function")
     h <- .h(measurement, "odp_measurement")
-    .lm_with_domain(.measure(h, .chain_finish(measurement$finish, fun)), measurement$factor_domain)
+    .measure(h, .chain_finish(measurement$finish, fun))
 }
 .chain_finish <- function(previous, fun) {
     force(previous)

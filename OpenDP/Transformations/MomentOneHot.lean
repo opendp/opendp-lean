@@ -1,7 +1,11 @@
 module
 
 public import OpenDP.Transformations.MomentRowBound
-public import OpenDP.Transformations.MomentBatchFactors
+public import OpenDP.Measurements.MultipleFactorRows
+public import OpenDP.Measurements.FactorRows
+public import OpenDP.Transformations.MomentBatchReference
+public import OpenDP.Transformations.MomentDatasetProgram
+public import Mathlib.Data.Nat.Pairing
 
 @[expose] public section
 

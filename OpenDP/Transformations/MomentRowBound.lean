@@ -199,26 +199,35 @@ def MomentStatTerm.rowsCoveredOn (t : MomentStatTerm) (d : MomentFieldDomain) : 
     | some wf => t.weightedBy wf && momentCoordinateNonneg d wf
     | none => false
 
-/-- A window term whose term on the derived table is a raw-row term. -/
-def MomentStatTerm.windowCovered (t : MomentStatTerm) : Bool :=
+/-- A window term whose term on the derived table is a raw-row term: an
+    unweighted one, one weighted by the flag, or one weighted by the derived
+    column of a weight in a nonnegative field. -/
+def MomentStatTerm.windowCovered (t : MomentStatTerm) (d : MomentFieldDomain) : Bool :=
   match t.derived? with
-  | some t' => t'.supported || t'.weightedBy 0
+  | some t' => t'.supported || t'.weightedBy 0 || match t.mass.weight with
+    | some wf => t'.weightedBy (momentLagCoordinate wf 0) && momentCoordinateNonneg d wf
+    | none => false
   | none => false
 
 /-- The terms the compiler bounds on a target domain. -/
 def MomentStatTerm.coveredOn (t : MomentStatTerm) (d : MomentFieldDomain) : Bool :=
-  t.rowsCoveredOn d || t.windowCovered
+  t.rowsCoveredOn d || t.windowCovered d
 
 theorem MomentStatTerm.derived_sample {t t' : MomentStatTerm} (h : t.derived? = some t') :
-    ∃ S τ Λ, t.sample = .windows S τ Λ := by
+    ∃ S τ Λ Ag, t.sample = .windows S τ Λ Ag := by
   unfold MomentStatTerm.derived? at h
   split at h
   · simp at h
-  · next S τ Λ hs => exact ⟨S,τ,Λ,hs⟩
+  · next S τ Λ Ag hs => exact ⟨S,τ,Λ,Ag,hs⟩
+
+/-- How a derived window term is covered. -/
+def MomentStatTerm.DerivedCovered (t' : MomentStatTerm) (d : MomentFieldDomain) : Prop :=
+  t'.supported = true ∨ t'.weightedBy 0 = true ∨
+    ∃ wf, t'.weightedBy (momentLagCoordinate wf 0) = true ∧ momentCoordinateNonneg d wf = true
 
 theorem MomentStatTerm.coveredOn_cases {t : MomentStatTerm} {d : MomentFieldDomain} (h : t.coveredOn d = true) :
     t.supported = true ∨ (∃ wf, t.mass.weight = some wf ∧ t.weightedBy wf = true ∧ momentCoordinateNonneg d wf = true) ∨
-      ∃ t' S τ Λ, t.sample = .windows S τ Λ ∧ t.derived? = some t' ∧ (t'.supported = true ∨ t'.weightedBy 0 = true) := by
+      ∃ t' S τ Λ Ag, t.sample = .windows S τ Λ Ag ∧ t.derived? = some t' ∧ t'.DerivedCovered d := by
   unfold MomentStatTerm.coveredOn MomentStatTerm.rowsCoveredOn at h
   rcases Bool.or_eq_true_iff.mp h with h | h
   · rcases Bool.or_eq_true_iff.mp h with h | h
@@ -231,8 +240,14 @@ theorem MomentStatTerm.coveredOn_cases {t : MomentStatTerm} {d : MomentFieldDoma
     unfold MomentStatTerm.windowCovered at h
     split at h
     · next t' hd =>
-      obtain ⟨S,τ,Λ,hs⟩ := MomentStatTerm.derived_sample hd
-      exact ⟨t',S,τ,Λ,hs,hd,Bool.or_eq_true_iff.mp h⟩
+      obtain ⟨S,τ,Λ,Ag,hs⟩ := MomentStatTerm.derived_sample hd
+      refine ⟨t',S,τ,Λ,Ag,hs,hd,?_⟩
+      rcases Bool.or_eq_true_iff.mp h with h | h
+      · exact (Bool.or_eq_true_iff.mp h).imp id Or.inl
+      · right; right
+        split at h
+        · next wf _ => exact ⟨wf,(Bool.and_eq_true_iff.mp h).1,(Bool.and_eq_true_iff.mp h).2⟩
+        · simp at h
     · simp at h
 
 theorem MomentStatTerm.weightedBy_keys {t : MomentStatTerm} {wf : Nat} (h : t.weightedBy wf = true) :
@@ -282,7 +297,7 @@ theorem MomentStatRequest.supported_of_rowOnly {r : MomentStatRequest} {d : Mome
   intro t ht
   have ho' : t.outer = .singleton ∧ t.sample = .rows := by
     simpa using (List.all_eq_true.mp ho) t ht
-  rcases MomentStatTerm.coveredOn_cases (hs t ht) with h | ⟨wf,_,hw,_⟩ | ⟨_,S,τ,Λ,hsw,_,_⟩
+  rcases MomentStatTerm.coveredOn_cases (hs t ht) with h | ⟨wf,_,hw,_⟩ | ⟨_,S,τ,Λ,_,hsw,_,_⟩
   · exact h
   · exact absurd ho'.1 (MomentStatTerm.weightedBy_keys hw)
   · rw [ho'.2] at hsw; cases hsw

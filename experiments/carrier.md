@@ -1,5 +1,7 @@
 # Stage 1: the table carrier
 
+> Stage 7 retired the scripts this record runs: they compare against the deleted moment path. The results below are the record of those runs.
+
 MOMENT_MODEL_DESIGN.md, stage 1. **Work:** a table domain with invariants per
 grouping, a bounds distance of (grouping, L0, L∞) pairs, and one packing path
 per host. **Done when:** row fixtures pack with no offsets; membership and

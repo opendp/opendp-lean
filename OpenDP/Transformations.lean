@@ -45,7 +45,6 @@ public import OpenDP.Transformations.MomentCalendar
 
 public import OpenDP.Transformations.MomentGrouping
 
-public import OpenDP.Transformations.MomentGroupedCalendar
 
 public import OpenDP.Transformations.TorchCenter
 

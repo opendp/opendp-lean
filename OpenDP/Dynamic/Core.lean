@@ -426,20 +426,8 @@ private theorem lowerTransformation_rekey (i : SpaceKey) {k l : SpaceKey} (h : k
     (t : i.PureTrans k) (p : Prop) : (show i.Trans l from h ▸ lowerTransformation i k t p) =
       lowerTransformation i l (h ▸ t) p := by cases h; rfl
 
-@[no_expose] def packTransformation (i o : SpaceKey) (t : i.PureTrans o)
-    (momentViews : Option Value := none)
-    (rowMomentTerms : Option ((d : MomentFieldDomain) ×
-    Array (MomentCoordinate (MomentFieldIndex d)) × Std.HashMap (List Nat) (List (Nat × Rat))) :=
-      none) (execution : Option (RowExecution i o t) := none) : Packed :=
-  ⟨i,o,lowerTransformation i o t,momentViews,rowMomentTerms,
-    execution.map (fun plan => ⟨t,plan,rfl⟩),i.Builtin ∧ o.Builtin,
-    fun h => ⟨h.1,h.2,t,True,rfl⟩⟩
-
-@[no_expose] def Packed.withMomentViews (p : Packed) (views : Value) : Packed :=
-  { p with momentViews := some views }
-
-@[no_expose] def Packed.withRowMomentTerms (p source : Packed) : Packed :=
-  { p with rowMomentTerms := source.rowMomentTerms }
+@[no_expose] def packTransformation (i o : SpaceKey) (t : i.PureTrans o) : Packed :=
+  ⟨i,o,lowerTransformation i o t,i.Builtin ∧ o.Builtin,fun h => ⟨h.1,h.2,t,True,rfl⟩⟩
 
 theorem packTransformation_certified (i o : SpaceKey) (t : i.PureTrans o)
     (hi : i.Builtin) (ho : o.Builtin) : (packTransformation i o t).certified := ⟨hi,ho⟩
@@ -495,7 +483,7 @@ private theorem transform_assumptions_rekey {i k l : SpaceKey} (h : k = l) (t : 
         f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric
       let z := f.chainWith q.value premise (fun ⟨hp,hq,he⟩ =>
         ⟨hp,hq,checkDescriptors_eq hc he⟩)
-      .ok ⟨p.input,q.output,z,none,none,none,p.certified ∧ q.certified,by
+      .ok ⟨p.input,q.output,z,p.certified ∧ q.certified,by
         intro ⟨hp,hq⟩
         obtain ⟨hi,_,t,pt,ht⟩ := p.sound hp
         obtain ⟨hk,ho,u,pu,hu⟩ := q.sound hq
@@ -1565,7 +1553,7 @@ def ffiMakeExtrinsicTransformation (input output : PackedSpace)
       let y ← r.readDistance output.kind
       return cast output.kind.distance_eq.symm y)
     input.compatible output.compatible
-  ⟨input.kind,output.kind,t,none,none,none,False,False.elim⟩
+  ⟨input.kind,output.kind,t,False,False.elim⟩
 
 theorem extrinsicTransformation_assumptions (i o : PackedSpace) (f g : ForeignCallback) :
     (ffiMakeExtrinsicTransformation i o f g).assumptions ↔

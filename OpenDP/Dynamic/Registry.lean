@@ -3,7 +3,6 @@ module
 public import OpenDP.Metrics
 public import OpenDP.Accounting
 public import OpenDP.Transformations.MomentBlocks
-public import OpenDP.Transformations.MomentGroupedCalendar
 public import OpenDP.Transformations.MomentGroupedProgram
 public import OpenDP.Transformations.MomentBatchReference
 public import OpenDP.Transformations.MomentTable
@@ -101,10 +100,6 @@ inductive Code where
   | host
   | hostQueryable
   | hostMetric
-  | momentRows
-  | momentCalendar
-  | momentGroupedCalendar
-  | momentSharedGroups
   | momentBatch
   | bytes
   | momentBounds
@@ -130,10 +125,6 @@ abbrev Code.denote : Code → Type
   | .host => HostObject
   | .hostQueryable => HostObject → IO (Option HostObject)
   | .hostMetric => HostMetric
-  | .momentRows => List (Array FloatArray)
-  | .momentCalendar => List (List (Nat × Array FloatArray))
-  | .momentGroupedCalendar => List (Nat × (Nat × Array FloatArray))
-  | .momentSharedGroups => List (List (List Nat × Array FloatArray))
   | .momentBatch => MomentBatch
   | .bytes => ByteArray
   | .momentBounds => List MomentBound
@@ -159,10 +150,6 @@ def Code.tag : Code → UInt64
   | .host => 20
   | .hostQueryable => 21
   | .hostMetric => 22
-  | .momentRows => 24
-  | .momentCalendar => 25
-  | .momentGroupedCalendar => 26
-  | .momentSharedGroups => 27
   | .momentBatch => 28
   | .bytes => 29
   | .momentBounds => 30
@@ -188,12 +175,6 @@ inductive DomainKey where
   | intFloatMap
   | intFloat32Map
   | host
-  | momentRows
-  | momentCalendar
-  | momentGroupedCalendar
-  | momentGrouped
-  | momentShared
-  | momentBatch
   | momentTable
   deriving DecidableEq
 
@@ -412,27 +393,6 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
         d.memberDecidable (IntDomain.memberDecidable d.keyDomain)
           (FloatDomain.memberDecidable Float32.isNaN d.valueDomain) xs) (fun _ => {})
 
-  | .momentRows => registerDomain (MomentDatasetDomain MomentFieldDomain) .momentRows rfl
-      (fun d xs => d.memberDecidable d.vector.elementDomain.memberDecidable xs)
-      (fun d => {size := d.vector.size})
-  | .momentCalendar => registerDomain (MomentDatasetDomain MomentCalendarDomain) .momentCalendar rfl
-      (fun d xs => d.memberDecidable d.vector.elementDomain.memberDecidable xs)
-      (fun d => {size := d.vector.size})
-  | .momentGroupedCalendar => registerDomain (MomentDatasetDomain MomentGroupedCalendarDomain) .momentGroupedCalendar rfl
-      (fun d xs => d.memberDecidable d.vector.elementDomain.memberDecidable xs)
-      (fun d => {size := d.vector.size})
-  | .momentGrouped => registerDomain MomentGroupedDomain .momentCalendar rfl
-      (fun d xs => d.memberDecidable
-        (d.vector.elementDomain.memberDecidable d.vector.elementDomain.vector.elementDomain.memberDecidable) xs)
-      (fun d => {size := d.vector.size})
-  | .momentShared => registerDomain (MomentGroupedDomain (List Nat)) .momentSharedGroups rfl
-      (fun d xs => d.memberDecidable
-        (d.vector.elementDomain.memberDecidable d.vector.elementDomain.vector.elementDomain.memberDecidable) xs)
-      (fun d => {size := d.vector.size})
-  | .momentBatch => registerDomain MomentBatchDomain .momentBatch rfl
-      MomentBatchDomain.memberDecidable (fun
-        | .rows d _ => {size := d.vector.size}
-        | .units d _ => {size := d.vector.size})
   | .momentTable => registerDomain MomentTableDomain .momentBatch rfl
       MomentTableDomain.memberDecidable (fun d => {size := d.rowCount})
 

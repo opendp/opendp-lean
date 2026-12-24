@@ -6,13 +6,13 @@ import sys
 from operator import index
 from numbers import Real
 
-from ._backend import (Measurement, OpenDPException, PrivacyBudget, _bits, _budget_float, _call, _with_domain,
+from ._backend import (Measurement, Metric, OpenDPException, PrivacyBudget, _bits, _budget_float, _call, _with_domain,
                        absolute_distance, discrete_distance, l1_distance, l2_distance,
                        symmetric_distance)
 
 
 def unit_of(*, contributions=None, changes=None, absolute=None, l1=None, l2=None,
-            local=None, identifier=None, ordered=False, U=None):
+            local=None, identifier=None, ordered=False, U=None, bounds=None):
     """Declare a metric and maximum influence of one privacy unit.
 
     Contributions are insertions or removals. Changes are represented as two
@@ -20,9 +20,14 @@ def unit_of(*, contributions=None, changes=None, absolute=None, l1=None, l2=None
     privacy are also supported. Identifier and ordered row metrics are not yet
     supported by this backend.
     """
-    values = (contributions, changes, absolute, l1, l2, local)
+    values = (contributions, changes, absolute, l1, l2, local, bounds)
     if sum(value is not None for value in values) != 1:
         raise ValueError("Specify exactly one distance")
+    if bounds is not None:
+        # Contribution bounds of a moment table: (grouping, L0, L∞) pairs by key lane.
+        if U is not None or identifier is not None or ordered:
+            raise ValueError("bounds must be the only parameter")
+        return Metric.MOMENT_BOUNDS, [dict(bound) for bound in bounds]
     if identifier is not None or ordered:
         raise NotImplementedError("Identifier and ordered metrics are not supported")
     if contributions is not None or changes is not None:
@@ -74,6 +79,9 @@ def privacy_budget(measure, allowance):
 
 
 def input_distance(domain, metric, distance):
+    if metric == Metric.MOMENT_BOUNDS:
+        # Contribution bounds of a moment table, checked natively when read.
+        return [dict(bound) for bound in distance]
     if isinstance(distance, bool) or not math.isfinite(distance) or distance < 0:
         raise ValueError("Expected a finite nonnegative input distance")
     if metric == symmetric_distance():

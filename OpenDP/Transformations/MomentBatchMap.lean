@@ -128,7 +128,7 @@ def MomentBatchDomain.mapRowsWith (s : MomentInputSchema) (source target : Momen
   let dst := momentDatasetDomain target n fixed
   have design (b : MomentBatch) (hb : Domain.member (MomentBatchDomain.rows src s) b) :
       (b.mapFields f).designRows s = (b.designRows s).map (fun x => (x.1,f x.2)) := by
-    have members := (momentIndexedMember_iff src b.n b.fieldsAt).mpr hb.2.2
+    have members := (momentIndexedMember_iff src b.n b.fieldsAt).mpr hb.2
     have shape' : b.schema.fields = target.fields.toList.map (·.width) :=
       (congrArg MomentInputSchema.fields hb.1).trans shape
     simp only [MomentBatch.designRows,List.map_map,Function.comp_def]
@@ -148,8 +148,8 @@ def MomentBatchDomain.mapRowsWith (s : MomentInputSchema) (source target : Momen
     rw [hrow]
   exact .ofPure (.rows src s) .unit (.rows dst s) .unit (fun b => b.mapFields f)
     id trivial trivial (fun b hb => by
-      refine ⟨hb.1,hb.2.1,?_⟩
-      have m := (momentIndexedMember_iff src b.n b.fieldsAt).mpr hb.2.2
+      refine ⟨hb.1,?_⟩
+      have m := (momentIndexedMember_iff src b.n b.fieldsAt).mpr hb.2
       change Domain.member dst ((b.mapFields f).rows)
       rw [← MomentBatch.designRows_fields s,design b hb,List.map_map]
       change Domain.member dst ((b.designRows s).map (f ∘ Prod.snd))

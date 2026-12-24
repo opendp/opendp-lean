@@ -111,7 +111,6 @@ theorem momentCalendarCount_le (slots : Nat) (xs : List (Nat × Array FloatArray
   unfold momentCalendarCount
   exact (List.length_filter_le _ _).trans (by simp [momentCalendarSlots])
 
-
 /-- Membership of uniquely selected rows is shared by zero padding,
     occupied reductions and grouping. -/
 theorem momentCalendarSelect_member (d : MomentCalendarDomain)
@@ -493,32 +492,6 @@ theorem momentCalendarSource_coordinate (d : MomentCalendarDomain) (zero : Array
   unfold momentField
   rw [Array.getElem?_eq_getElem (by simpa [momentCalendarLayout] using i.1.isLt)]
   simp
-
-/-- Lower ordinary polynomial requests without allocating slot-major field arrays
-in the packed path. The same program runs over the same sequence of persons. -/
-def certifyCalendarSlotMajor? (d : MomentCalendarDomain)
-    (hz : Domain.member d.row (momentCalendarZero d))
-    (b : CertifiedMomentBlock (momentCalendarLayout d))
-    (hr : ∀ i : Fin (momentCalendarLayout d).fields.size,
-      0 ≤ ((momentCalendarLayout d).fields[i.val]'i.isLt).radius) : Option (CertifiedCalendarBlock d) := do
-  let l ← b.lowerWithRun? hr
-  let unit := l.val.pullback (momentCalendarPack d (momentCalendarZero d))
-    (fun xs hx => momentCalendarPack_member d _ hz xs hx)
-  let run : CalendarSlotRun d := fun read => b.program.run (fun ref i =>
-    let (slot,f) := momentCalendarSource d i
-    read (ref slot) f)
-  return { CertifiedCalendarBlock.ofUnit unit with nativeSlot := some ⟨run,by
-    intro fields lookup h xs
-    dsimp only [CertifiedCalendarBlock.ofUnit,unit,CertifiedUnitBlock.pullback]
-    rw [l.property]
-    simp only [run,MomentProgram.sound,List.map_map,nativeMomentCoordinate_map,Function.comp_def]
-    apply List.map_congr_left
-    intro t _
-    congr 1
-    funext a
-    congr 1
-    funext i
-    rw [h, momentCalendarSource_coordinate]⟩ }
 
 /-- Concatenation preserves the componentwise field-domain contract. -/
 theorem momentFieldAppend_member (d e : MomentFieldDomain)

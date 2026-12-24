@@ -42,6 +42,7 @@ fi
 # The ABI test resolves and invokes odp_init; no separate symbol scan is needed.
 python3 tests/ffi.py "$(pwd)/build/libopendp.$suffix"
 python3 tests/python_api.py "$(pwd)/build/libopendp.$suffix"
+OPENDP_LEAN_LIBRARY="$(pwd)/build/libopendp.$suffix" PYTHONPATH=python python3 tests/python_model.py
 python3 tests/python_search.py
 if [ "$suffix" = so ]; then
     cargo check --no-default-features --manifest-path rust/Cargo.toml
