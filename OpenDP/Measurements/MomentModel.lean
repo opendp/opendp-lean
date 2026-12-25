@@ -72,7 +72,60 @@ inductive MomentPenalty
   | elasticNet (alpha l1Ratio : Rat)
   /-- The adaptive lasso: coefficient j's l1 weight is `alpha` times its factor. -/
   | adaptive (alpha : Rat) (factors : List Rat)
+  /-- A Gaussian prior on the coefficients: independent normals with these
+      means and standard deviations (one each, or one for all), a flat prior
+      on the intercept, and the residual standard deviation `sigma` (estimated
+      from the release when absent). -/
+  | prior (mean sd : List Rat) (sigma : Option Rat)
   deriving DecidableEq, Repr
+
+/-- A column measured with independent Gaussian error (`me(x, sd)`): at a
+    row the error's standard deviation is `scale` times the monomial `sd` (a
+    column, or `[]` for the constant `scale`), read at the row of `x`. -/
+structure MomentError where
+  column : Nat
+  sd : MomentModelTerm
+  scale : Rat
+  deriving DecidableEq, Repr
+
+/-- (j − 1)!! for even j: E[u^j] / sd^j of a centered normal. -/
+def momentNormalMoment (j : Nat) : Rat :=
+  ((List.range (j / 2)).map fun i => ((2 * i + 1 : Nat) : Rat)).prod
+
+/-- One step of the measurement-error expansion of an observed monomial: with
+    x_obs = x + u, E[x_obs^k r] = Σ_{j even} C(k, j) (j − 1)!! E[x^(k−j) sd^j r]
+    for every error column (and lag) read at least twice. The terms with some
+    j > 0, each with its coefficient. -/
+def momentErrorTerms (errs : List MomentError) (m : MomentModelTerm) : List (Rat × MomentModelTerm) :=
+  let groups := errs.flatMap fun er =>
+    let offsets := ((m.filter (·.field == er.column)).map (·.offset)).dedup
+    offsets.filterMap fun o =>
+      let f : MomentFactor := ⟨er.column,o⟩
+      let k := m.count f
+      if k < 2 then none else some (f,er.sd.map (fun g => (⟨g.field,g.offset + o⟩ : MomentFactor)),er.scale,k)
+  let picks := groups.foldl (init := [((1 : Rat),([] : List (MomentFactor × MomentModelTerm × Nat)))])
+    fun acc (f,sd,sc,k) => acc.flatMap fun (c,ps) => (List.range (k / 2 + 1)).map fun h =>
+      let j := 2 * h
+      (c * (k.choose j : Rat) * momentNormalMoment j * sc ^ j,ps ++ [(f,sd,j)])
+  (picks.drop 1).map fun (c,ps) =>
+    (c,ps.foldl (fun m (f,sd,j) => (List.replicate j sd).flatten ++ (List.range j).foldl (fun m _ => m.erase f) m) m)
+
+/-- The latent moment of a monomial from observed ones (`obs`): the observed
+    moment less its error terms' latent moments. Each step lowers the degree
+    in the error columns; `fuel` bounds the depth. -/
+def momentLatent? (errs : List MomentError) (obs : MomentModelTerm → Option Rat) :
+    Nat → MomentModelTerm → Option Rat
+  | 0, m => obs m
+  | fuel+1, m => do
+    let mut t ← obs m
+    for (c,m') in momentErrorTerms errs m do
+      t := t - c * (← momentLatent? errs obs fuel m')
+    return t
+
+/-- The observed monomials `momentLatent?` reads, the monomial first. -/
+def momentLatentMonomials (errs : List MomentError) : Nat → MomentModelTerm → List MomentModelTerm
+  | 0, m => [m]
+  | fuel+1, m => m :: (momentErrorTerms errs m).flatMap fun (_,m') => momentLatentMonomials errs fuel m'
 
 /-- One equation. Coordinates index the table's fields after the row map
     (factor indicators and clip fields included). -/
@@ -102,6 +155,17 @@ structure MomentEquation where
       key's is the pooled Gram less theirs. -/
   levels : List (List Nat) := []
   penalty : MomentPenalty := .none
+  /-- A quadratic penalty `β′Sβ` on the terms' coefficients (rows and columns
+      in term order; empty for none), added to the penalty's own quadratic
+      part: the difference penalties of `s()` terms. -/
+  smoothing : List (List Rat) := []
+  /-- Columns measured with error (`me()`): pooled products are corrected to
+      the latent columns' (`momentLatent?`). -/
+  errors : List MomentError := []
+  /-- `sigma ~ g`: a factor's non-reference indicator coordinates. The
+      residual variance is one per level, and the coefficients are the
+      feasible GLS under those variances. -/
+  sigmaBy : List Nat := []
   /-- Penalize the coefficients of the standardized terms (centered and
       scaled by the released scaler). -/
   standardize : Bool := false
@@ -162,7 +226,17 @@ def pairs : List (MomentModelTerm × MomentModelTerm) :=
 def pooled (m : MomentModelTerm) : MomentStatTerm :=
   {sample := e.sample, outer := .singleton, inner := .all, left := e.weightFactor ++ m, right := []}
 
-def gram : List MomentStatRequest := e.pairs.map fun (a,b) => [e.pooled (a ++ b)]
+/-- The observed monomials behind a pooled product: itself, and with columns
+    measured with error, the monomials of its correction. -/
+def observed (m : MomentModelTerm) : List MomentModelTerm :=
+  if e.errors.isEmpty then [m] else (momentLatentMonomials e.errors (m.length + 1) m).dedup
+
+def gram : List MomentStatRequest := e.pairs.flatMap fun (a,b) => (e.observed (a ++ b)).map fun m => [e.pooled m]
+
+/-- `sigma ~ g`: the Gram within each non-reference level. -/
+def sigmaGram : List MomentStatRequest :=
+  if e.sigmaBy.isEmpty then [] else [[e.pooled []]] ++ e.sigmaBy.map (fun c => [e.pooled [⟨c,0⟩]]) ++
+    e.sigmaBy.flatMap fun c => e.pairs.flatMap fun (a,b) => (e.observed (a ++ b)).map fun m => [e.pooled (⟨c,0⟩ :: m)]
 
 /-- The per-key normalized product of two endpoints, for an absorbed block. -/
 def absorbed (keys : List Nat) (a b : MomentModelTerm) : MomentStatRequest :=
@@ -261,13 +335,14 @@ def atLevel (cs : List Nat) : MomentEquation :=
     indicator as one more factor. -/
 def levelGram : List MomentStatRequest :=
   e.levels.flatMap fun cs => let f := e.atLevel cs
-    cs.flatMap fun c => f.pairs.map fun (a,b) => [f.pooled (⟨c,0⟩ :: (a ++ b))]
+    cs.flatMap fun c => f.pairs.flatMap fun (a,b) => (f.observed (a ++ b)).map fun m => [f.pooled (⟨c,0⟩ :: m)]
 
 /-- Everything the equation reads. -/
 def requests : List MomentStatRequest :=
   let absorbed := e.blocks.filter (·.kind == .absorbed)
   e.gram ++ (e.blocks.filter (·.kind != .random)).flatMap (fun b => e.absorbedTerms b.keys) ++
-    (if absorbed.length > 1 then e.absorbedTerms [] else []) ++ e.randomT ++ e.randomD ++ e.levelGram
+    (if absorbed.length > 1 then e.absorbedTerms [] else []) ++ e.randomT ++ e.randomD ++ e.levelGram ++
+    e.sigmaGram
 
 /-- The equation's fixed-effect statistics, which its priority applies to:
     the Gram without products of two outcomes. -/

@@ -32,6 +32,10 @@ target nativeLinkInfo pkg : FilePath := do
     IO.FS.writeFile path (String.intercalate "\n" (args.toList.map reprStr))
     return path
 
+lean_exe momentAcceptance where
+  root := `MomentAcceptance
+  srcDir := "experiments"
+
 lean_exe alpBench where
   root := `ALPBench
   srcDir := "experiments"

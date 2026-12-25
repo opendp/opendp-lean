@@ -1,16 +1,806 @@
 module
 
+public import OpenDP.Transformations.MomentBlocks
+public import OpenDP.Transformations.MomentFloat
 public import OpenDP.Transformations.MomentTermStability
+import Mathlib.Data.List.SplitBy
+import Mathlib.Data.List.Perm.Subperm
 public import OpenDP.Transformations.MomentWindowSample
-public import OpenDP.Transformations.MomentPairProgram
-public import OpenDP.Transformations.MomentAngular
-public import OpenDP.Transformations.MomentJoint
-public import OpenDP.Transformations.MomentQuadratic
 
 @[expose] public section
 
 /-!
-# The row bound for row moments
+# Row bounds
+
+Bounds on the change of row moments from field radii: normalized dot products of product
+blocks, quadratic minima on a box, joint pair sums and feature lifts, then the row bound.
+-/
+
+/-! ## Normalized dot products -/
+
+namespace OpenDP
+
+set_option warningAsError true
+
+private theorem momentDot_abs_le {I : Type} (is : List I) (x y : I → Rat) :
+    2*|(is.map (fun i => x i*y i)).sum| ≤
+      (is.map (fun i => (x i)^2)).sum + (is.map (fun i => (y i)^2)).sum := by
+  induction is with
+  | nil => simp
+  | cons i is ih =>
+    have hp : 2*|x i*y i| ≤ (x i)^2+(y i)^2 := by
+      rw [abs_mul]
+      nlinarith [sq_nonneg (|x i|-|y i|),sq_abs (x i),sq_abs (y i)]
+    simp only [List.map_cons,List.sum_cons]
+    have h := mul_le_mul_of_nonneg_left
+      (abs_add_le (x i*y i) (is.map (fun j => x j*y j)).sum) (by decide : (0 : Rat) ≤ 2)
+    linarith
+
+def momentFieldDot (d : MomentFieldDomain) (xs ys : Array FloatArray)
+    (i : Fin d.fields.size) : Rat :=
+  ((momentFieldChoices d i).map (fun j =>
+    (decodeFloat (momentFieldCoordinate d xs j)).getD 0 *
+    (decodeFloat (momentFieldCoordinate d ys j)).getD 0)).sum
+
+theorem momentFieldDot_abs_le (d : MomentFieldDomain) (xs ys : Array FloatArray)
+    (hx : Domain.member d xs) (hy : Domain.member d ys) (i : Fin d.fields.size) :
+    |momentFieldDot d xs ys i| ≤ (d.fields[i.val]'i.isLt).radius^2 := by
+  let x (j : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs j)).getD 0
+  let y (j : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d ys j)).getD 0
+  have h := momentDot_abs_le (momentFieldChoices d i) x y
+  have hx' : ((momentFieldChoices d i).map (fun j => (x j)^2)).sum ≤
+      (d.fields[i.val]'i.isLt).radius^2 := by
+    rw [momentFieldChoices,List.map_ofFn]
+    exact (hx.2 i).2.2.2.1
+  have hy' : ((momentFieldChoices d i).map (fun j => (y j)^2)).sum ≤
+      (d.fields[i.val]'i.isLt).radius^2 := by
+    rw [momentFieldChoices,List.map_ofFn]
+    exact (hy.2 i).2.2.2.1
+  change |((momentFieldChoices d i).map (fun j => x j*y j)).sum| ≤ _
+  linarith
+
+def momentNormalizedDot (d : MomentFieldDomain) (xs ys : Array FloatArray)
+    (i : Fin d.fields.size) : Rat :=
+  momentFieldDot d xs ys i / (d.fields[i.val]'i.isLt).radius^2
+
+/-- The angular relaxation includes zero-radius fields without division
+    by zero in any proof obligation. Their dot products vanish. -/
+theorem momentNormalizedDot_spec (d : MomentFieldDomain) (xs ys : Array FloatArray)
+    (hx : Domain.member d xs) (hy : Domain.member d ys) (i : Fin d.fields.size) :
+    |momentNormalizedDot d xs ys i| ≤ 1 ∧
+      momentFieldDot d xs ys i =
+        (d.fields[i.val]'i.isLt).radius^2 * momentNormalizedDot d xs ys i := by
+  let B := (d.fields[i.val]'i.isLt).radius^2
+  have hB : 0 ≤ B := sq_nonneg _
+  have hd : |momentFieldDot d xs ys i| ≤ B := momentFieldDot_abs_le d xs ys hx hy i
+  change |momentFieldDot d xs ys i / B| ≤ 1 ∧
+    momentFieldDot d xs ys i = B * (momentFieldDot d xs ys i / B)
+  by_cases hz : B = 0
+  · have hz' : momentFieldDot d xs ys i = 0 :=
+      abs_eq_zero.mp (le_antisymm (hd.trans_eq hz) (abs_nonneg _))
+    simp [hz,hz']
+  · have hp : 0 < B := lt_of_le_of_ne hB (Ne.symm hz)
+    constructor
+    · rw [abs_div,abs_of_nonneg hB]
+      exact (div_le_one hp).mpr hd
+    · field_simp
+
+/-- Normalized field inner products factor the inner product of any
+    complete product block. All arithmetic here is exact and proof-only. -/
+theorem MomentProductBlock.inner_normalized (b : MomentProductBlock d)
+    (xs ys : Array FloatArray) (hx : Domain.member d xs) (hy : Domain.member d ys) :
+    (b.terms.map (fun t =>
+      t.exact (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) *
+      t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))).sum =
+      b.sqBound * (b.fields.map (momentNormalizedDot d xs ys)).prod := by
+  rw [MomentProductBlock.inner_eq]
+  change ((decodeFloat b.scale).getD 0)^2 *
+    (b.fields.map (momentFieldDot d xs ys)).prod = _
+  have hprod (is : List (Fin d.fields.size)) :
+      (is.map (momentFieldDot d xs ys)).prod =
+        (is.map (fun i => (d.fields[i.val]'i.isLt).radius^2)).prod *
+        (is.map (momentNormalizedDot d xs ys)).prod := by
+    induction is with
+    | nil => simp
+    | cons i is ih =>
+      simp only [List.map_cons,List.prod_cons,ih]
+      rw [(momentNormalizedDot_spec d xs ys hx hy i).2]
+      ring
+  rw [hprod,MomentProductBlock.sqBound]
+  ring
+
+/-- Exact maximum of the scalar angular relaxation on [0,1].
+    The case split avoids division when Gram precision is zero. -/
+def momentStarDiameterSq (g b : Rat) : Rat :=
+  if 2*g ≤ b then 4*b else 2*(g+b)+b^2/(2*g)
+
+theorem momentStarDiameterSq_le (g b t : Rat) (hg : 0 ≤ g) (hb : 0 ≤ b)
+    (_ht : 0 ≤ t) (ht' : t ≤ 1) :
+    2*(g+b)+2*b*t-2*g*t^2 ≤ momentStarDiameterSq g b := by
+  unfold momentStarDiameterSq
+  split
+  next h =>
+    have hm : g*(1+t) ≤ 2*g := by
+      nlinarith [mul_nonneg hg (sub_nonneg.mpr ht')]
+    have hh := mul_nonneg (sub_nonneg.mpr ht') (sub_nonneg.mpr (hm.trans h))
+    nlinarith
+  next h =>
+    have hp : 0 < 2*g := by linarith
+    have he : (2*g)*(b^2/(2*g)) = b^2 := by
+      have hn : g ≠ 0 := by linarith
+      field_simp [hn]
+    by_contra hbad
+    have hd := mul_pos hp (sub_pos.mpr (lt_of_not_ge hbad))
+    nlinarith only [hd,he,sq_nonneg (2*g*t-b)]
+
+/-- Expand replacement energy once, retaining the common field angles. -/
+theorem MomentProductBlock.replacement_normalized_le (b : MomentProductBlock d)
+    (xs ys : Array FloatArray) (hx : Domain.member d xs) (hy : Domain.member d ys) :
+    (b.terms.map (fun t => (t.exact
+      (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) -
+      t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2)).sum ≤
+      2*b.sqBound - 2*b.sqBound*(b.fields.map (momentNormalizedDot d xs ys)).prod := by
+  let x (i : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs i)).getD 0
+  let y (i : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d ys i)).getD 0
+  have h (ts : List (MomentMonomial (MomentFieldIndex d))) :
+      (ts.map (fun t => (t.exact x-t.exact y)^2)).sum =
+        (ts.map (fun t => (t.exact x)^2)).sum +
+        (ts.map (fun t => (t.exact y)^2)).sum -
+        2*(ts.map (fun t => t.exact x*t.exact y)).sum := by
+    induction ts with
+    | nil => simp
+    | cons t ts ih =>
+      simp only [List.map_cons,List.sum_cons,ih]
+      ring
+  change (b.terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤ _
+  rw [h]
+  have hi := b.inner_normalized xs ys hx hy
+  change (b.terms.map (fun t => t.exact x*t.exact y)).sum = _ at hi
+  rw [hi]
+  have hx' : (b.terms.map (fun t => (t.exact x)^2)).sum ≤ b.sqBound := b.energy_le xs hx
+  have hy' : (b.terms.map (fun t => (t.exact y)^2)).sum ≤ b.sqBound := b.energy_le ys hy
+  linarith
+
+theorem momentBlockSq_nonneg (p : MomentProductBlock d) : 0 ≤ p.sqBound := by
+  unfold MomentProductBlock.sqBound
+  apply mul_nonneg (sq_nonneg _)
+  apply List.prod_nonneg
+  intro q hq
+  obtain ⟨i,_,rfl⟩ := List.mem_map.mp hq
+  exact sq_nonneg _
+
+private theorem starCross_lower (t u : Rat) (hu : |u| ≤ 1) : -|t| ≤ t*u := by
+  have h : |t*u| ≤ |t| := by
+    rw [abs_mul]
+    calc
+      |t| * |u| ≤ |t| * 1 := mul_le_mul_of_nonneg_left hu (abs_nonneg _)
+      _ = |t| := mul_one _
+  exact (neg_le_neg h).trans (neg_abs_le _)
+
+end OpenDP
+
+/-! ## Quadratic minima on a box -/
+
+namespace OpenDP
+
+set_option warningAsError true
+
+def momentQuadraticValue (a b c x : Rat) : Rat := a*x^2+b*x+c
+
+def quadraticIntervalMin (a b c l r : Rat) : Rat :=
+  if 0 < a then momentQuadraticValue a b c (max l (min r (-b/(2*a))))
+  else min (momentQuadraticValue a b c l) (momentQuadraticValue a b c r)
+
+private theorem quadratic_at_left_le (a b c l x : Rat)
+    (ha : 0 ≤ a) (hd : 0 ≤ 2*a*l+b) (hx : l ≤ x) :
+    momentQuadraticValue a b c l ≤ momentQuadraticValue a b c x := by
+  unfold momentQuadraticValue
+  nlinarith only [mul_nonneg ha (sq_nonneg (x-l)),
+    mul_nonneg hd (sub_nonneg.mpr hx)]
+
+private theorem quadratic_at_right_le (a b c r x : Rat)
+    (ha : 0 ≤ a) (hd : 2*a*r+b ≤ 0) (hx : x ≤ r) :
+    momentQuadraticValue a b c r ≤ momentQuadraticValue a b c x := by
+  unfold momentQuadraticValue
+  nlinarith only [mul_nonneg ha (sq_nonneg (x-r)),
+    mul_nonneg (neg_nonneg.mpr hd) (sub_nonneg.mpr hx)]
+
+private theorem quadraticIntervalMin_le (a b c l r x : Rat)
+    (hl : l ≤ x) (hr : x ≤ r) :
+    quadraticIntervalMin a b c l r ≤ momentQuadraticValue a b c x := by
+  unfold quadraticIntervalMin
+  split
+  next ha =>
+    let t := -b/(2*a)
+    have hd : 2*a*t+b = 0 := by
+      dsimp [t]
+      have hn : a ≠ 0 := ne_of_gt ha
+      field_simp [hn]
+      ring
+    change momentQuadraticValue a b c (max l (min r t)) ≤ _
+    by_cases hleft : t ≤ l
+    · rw [min_eq_right (hleft.trans (hl.trans hr)),max_eq_left hleft]
+      apply quadratic_at_left_le a b c l x ha.le _ hl
+      nlinarith only [hd,mul_nonneg (show 0 ≤ 2*a by positivity) (sub_nonneg.mpr hleft)]
+    · by_cases hright : r ≤ t
+      · rw [min_eq_left hright,max_eq_right (hl.trans hr)]
+        apply quadratic_at_right_le a b c r x ha.le _ hr
+        nlinarith only [hd,mul_nonneg (show 0 ≤ 2*a by positivity) (sub_nonneg.mpr hright)]
+      · rw [min_eq_right (le_of_not_ge hright),max_eq_right (le_of_not_ge hleft)]
+        unfold momentQuadraticValue
+        nlinarith only [mul_nonneg ha.le (sq_nonneg (x-t)),
+          show (2*a*t+b)*(x-t) = 0 by rw [hd,zero_mul]]
+  next ha =>
+    by_cases h : l = r
+    · have hx : x = l := le_antisymm (hr.trans_eq h.symm) hl
+      subst x
+      exact min_le_left _ _
+    · have hlr : 0 < r-l := sub_pos.mpr (lt_of_le_of_ne (hl.trans hr) h)
+      let m := min (momentQuadraticValue a b c l) (momentQuadraticValue a b c r)
+      have h1 := mul_nonneg (sub_nonneg.mpr hr)
+        (sub_nonneg.mpr (min_le_left (momentQuadraticValue a b c l) (momentQuadraticValue a b c r)))
+      have h2 := mul_nonneg (sub_nonneg.mpr hl)
+        (sub_nonneg.mpr (min_le_right (momentQuadraticValue a b c l) (momentQuadraticValue a b c r)))
+      have h3 := mul_nonneg (sub_nonneg.mpr (hl.trans hr))
+        (mul_nonneg (neg_nonneg.mpr (le_of_not_gt ha))
+          (mul_nonneg (sub_nonneg.mpr hl) (sub_nonneg.mpr hr)))
+      change m ≤ momentQuadraticValue a b c x
+      by_contra hbad
+      have hp := mul_pos hlr (sub_pos.mpr (lt_of_not_ge hbad))
+      change 0 ≤ (r-x)*(momentQuadraticValue a b c l-m) at h1
+      change 0 ≤ (x-l)*(momentQuadraticValue a b c r-m) at h2
+      unfold momentQuadraticValue at h1 h2 hp
+      nlinarith only [h1,h2,h3,hp]
+
+/-- A quadratic in two normalized field angles. The two diagonal
+    coefficients are nonnegative, but the quadratic need not be convex. -/
+def momentBoxQuadratic (a b c s t x y : Rat) : Rat :=
+  a*x^2+b*y^2+c*x*y+s*x+t*y
+
+def boxLeft (a b c s t : Rat) : Rat :=
+  quadraticIntervalMin b (t-c) (a-s) (-1) 1
+
+def boxRight (a b c s t : Rat) : Rat :=
+  quadraticIntervalMin b (t+c) (a+s) (-1) 1
+
+/-- Exact minimum over the box for nonnegative a,b,c. For positive
+    a and c, eliminate x using its clipped conditional minimizer.
+    The reduced function is quadratic on at most three intervals.
+    Empty intervals contribute only an already feasible boundary value. -/
+def momentBoxMinimum (a b c s t : Rat) : Rat :=
+  if a = 0 then min (boxLeft a b c s t) (boxRight a b c s t)
+  else if c = 0 then
+    quadraticIntervalMin a s 0 (-1) 1 + quadraticIntervalMin b t 0 (-1) 1
+  else
+    let lo := (-2*a-s)/c
+    let hi := (2*a-s)/c
+    let l := max (-1) lo
+    let r := min 1 hi
+    let left := quadraticIntervalMin b (t+c) (a+s) (-1) (max (-1) (min 1 lo))
+    let right := quadraticIntervalMin b (t-c) (a-s) (max (-1) (min 1 hi)) 1
+    let edges := min left right
+    if l ≤ r then
+      min edges (quadraticIntervalMin (b-c^2/(4*a)) (t-s*c/(2*a))
+        (-s^2/(4*a)) l r)
+    else edges
+
+theorem momentBoxMinimum_le (a b c s t x y : Rat)
+    (ha : 0 ≤ a) (hc : 0 ≤ c)
+    (hx : |x| ≤ 1) (hy : |y| ≤ 1) :
+    momentBoxMinimum a b c s t ≤ momentBoxQuadratic a b c s t x y := by
+  obtain ⟨hxl,hxr⟩ := abs_le.mp hx
+  obtain ⟨hyl,hyr⟩ := abs_le.mp hy
+  unfold momentBoxMinimum
+  split
+  next hz =>
+    have h1 := quadraticIntervalMin_le b (t-c) (a-s) (-1) 1 y hyl hyr
+    have h2 := quadraticIntervalMin_le b (t+c) (a+s) (-1) 1 y hyl hyr
+    by_cases hsign : 0 ≤ c*y+s
+    · apply (min_le_left _ _).trans
+      unfold boxLeft
+      apply h1.trans
+      unfold momentQuadraticValue momentBoxQuadratic
+      nlinarith only [hz,mul_nonneg hsign (sub_nonneg.mpr hxl)]
+    · apply (min_le_right _ _).trans
+      unfold boxRight
+      apply h2.trans
+      unfold momentQuadraticValue momentBoxQuadratic
+      nlinarith only [hz,mul_nonneg (neg_nonneg.mpr (le_of_not_ge hsign)) (sub_nonneg.mpr hxr)]
+  next hza =>
+    split
+    next hzc =>
+      have h1 := quadraticIntervalMin_le a s 0 (-1) 1 x hxl hxr
+      have h2 := quadraticIntervalMin_le b t 0 (-1) 1 y hyl hyr
+      unfold momentQuadraticValue at h1 h2
+      unfold momentBoxQuadratic
+      rw [hzc]
+      linarith only [h1,h2]
+    next hzc =>
+      have hap : 0 < a := lt_of_le_of_ne ha (Ne.symm hza)
+      have hcp : 0 < c := lt_of_le_of_ne hc (Ne.symm hzc)
+      let lo := (-2*a-s)/c
+      let hi := (2*a-s)/c
+      let l := max (-1) lo
+      let r := min 1 hi
+      let left := quadraticIntervalMin b (t+c) (a+s) (-1) (max (-1) (min 1 lo))
+      let right := quadraticIntervalMin b (t-c) (a-s) (max (-1) (min 1 hi)) 1
+      let edges := min left right
+      let middle := quadraticIntervalMin (b-c^2/(4*a)) (t-s*c/(2*a)) (-s^2/(4*a)) l r
+      change (if l ≤ r then min edges middle else edges) ≤ _
+      have hedges : (if l ≤ r then min edges middle else edges) ≤ edges := by
+        split
+        · exact min_le_left _ _
+        · exact le_rfl
+      by_cases hlo : y ≤ lo
+      · have hderiv : 2*a+(c*y+s) ≤ 0 := by
+          have h := (le_div_iff₀ hcp).mp hlo
+          nlinarith only [h]
+        have hmin := quadraticIntervalMin_le b (t+c) (a+s) (-1) (max (-1) (min 1 lo)) y
+          hyl ((le_min hyr hlo).trans (le_max_right _ _))
+        have hquad := quadratic_at_right_le a (c*y+s) (b*y^2+t*y) 1 x ha
+          (by linarith only [hderiv]) hxr
+        apply hedges.trans ((min_le_left left right).trans _)
+        apply hmin.trans
+        unfold momentQuadraticValue at hquad ⊢
+        unfold momentBoxQuadratic
+        linarith only [hquad]
+      · by_cases hhi : hi ≤ y
+        · have hderiv : 0 ≤ -2*a+(c*y+s) := by
+            have h := (div_le_iff₀ hcp).mp hhi
+            nlinarith only [h]
+          have hmin := quadraticIntervalMin_le b (t-c) (a-s) (max (-1) (min 1 hi)) 1 y
+            (max_le hyl ((min_le_right _ _).trans hhi)) hyr
+          have hquad := quadratic_at_left_le a (c*y+s) (b*y^2+t*y) (-1) x ha
+            (by linarith only [hderiv]) hxl
+          apply hedges.trans ((min_le_right left right).trans _)
+          apply hmin.trans
+          unfold momentQuadraticValue at hquad ⊢
+          unfold momentBoxQuadratic
+          linarith only [hquad]
+        · have hl : l ≤ y := max_le hyl (le_of_not_ge hlo)
+          have hr : y ≤ r := le_min hyr (le_of_not_ge hhi)
+          rw [ite_eq_left (hl.trans hr)]
+          apply (min_le_right edges middle).trans
+          apply (quadraticIntervalMin_le _ _ _ l r y hl hr).trans
+          unfold momentQuadraticValue momentBoxQuadratic
+          by_contra hbad
+          have hp := mul_pos (show 0 < 4*a by positivity) (sub_pos.mpr (lt_of_not_ge hbad))
+          have he : 4*a*((b-c^2/(4*a))*y^2+(t-s*c/(2*a))*y+ -s^2/(4*a)) =
+              4*a*b*y^2+4*a*t*y-(c*y+s)^2 := by
+            have hn : a ≠ 0 := ne_of_gt hap
+            field_simp [hn]
+            ring
+          nlinarith only [hp,he,sq_nonneg (2*a*x+c*y+s)]
+
+end OpenDP
+
+/-! ## Joint pair sums -/
+
+namespace OpenDP
+
+set_option warningAsError true
+
+def jointPairs : List I → List (I × I)
+  | [] => []
+  | i :: is => is.map (i, ·) ++ jointPairs is
+
+private theorem jointPair_mem (p : I × I) {is : List I} (hp : p ∈ jointPairs is) :
+    p.1 ∈ is ∧ p.2 ∈ is := by
+  induction is with
+  | nil => simp [jointPairs] at hp
+  | cons j js ih =>
+    simp only [jointPairs,List.mem_append,List.mem_map] at hp
+    rcases hp with ⟨k,hk,rfl⟩ | h
+    · exact ⟨by simp,by simp [hk]⟩
+    · exact ⟨List.mem_cons_of_mem _ (ih h).1,List.mem_cons_of_mem _ (ih h).2⟩
+
+private theorem jointPairs_some (is : List I) :
+    jointPairs (is.map some) = (jointPairs is).map (fun p => (some p.1,some p.2)) := by
+  induction is with
+  | nil => rfl
+  | cons i is ih =>
+    simp only [List.map_cons,jointPairs,List.map_append,List.map_map,ih,Function.comp_def]
+
+def jointSum (is : List I) (f : I → Rat) : Rat := (is.map f).sum
+
+private theorem jointSum_congr (is : List I) {f g : I → Rat}
+    (h : ∀ i ∈ is, f i = g i) : jointSum is f = jointSum is g :=
+  congrArg List.sum (List.map_congr_left h)
+
+private theorem jointSum_le (is : List I) {f g : I → Rat}
+    (h : ∀ i ∈ is, f i ≤ g i) : jointSum is f ≤ jointSum is g :=
+  List.sum_le_sum h
+
+private theorem jointSum_const (is : List I) (c : Rat) :
+    jointSum is (fun _ => c) = (is.length : Rat) * c := by
+  simp [jointSum,List.sum_replicate,nsmul_eq_mul]
+
+private theorem jointSum_add (is : List I) (f g : I → Rat) :
+    jointSum is (fun i => f i + g i) = jointSum is f + jointSum is g := by
+  simp [jointSum,List.sum_map_add]
+
+private theorem jointSum_sub (is : List I) (f g : I → Rat) :
+    jointSum is (fun i => f i - g i) = jointSum is f - jointSum is g := by
+  induction is with
+  | nil => simp [jointSum]
+  | cons i is ih =>
+    simp only [jointSum,List.map_cons,List.sum_cons] at ih ⊢
+    rw [ih]
+    ring
+
+private theorem jointSum_mul (is : List I) (c : Rat) (f : I → Rat) :
+    jointSum is (fun i => c * f i) = c * jointSum is f := by
+  induction is with
+  | nil => simp [jointSum]
+  | cons i is ih =>
+    simp only [jointSum,List.map_cons,List.sum_cons] at ih ⊢
+    rw [ih]
+    ring
+
+private theorem jointSum_abs (is : List I) (f : I → Rat) :
+    |jointSum is f| ≤ jointSum is (fun i => |f i|) := by
+  induction is with
+  | nil => simp [jointSum]
+  | cons i is ih =>
+    change |f i + jointSum is f| ≤ |f i| + jointSum is (fun i => |f i|)
+    calc
+      _ ≤ |f i| + |jointSum is f| := abs_add_le _ _
+      _ ≤ _ := add_le_add (le_refl _) ih
+
+private theorem jointPairs_inner (is : List I) (f : I → Rat) :
+    2 * jointSum (jointPairs is) (fun (i,j) => f i * f j) =
+      jointSum is f ^ 2 - jointSum is (fun i => f i ^ 2) := by
+  induction is with
+  | nil => simp [jointPairs,jointSum]
+  | cons i is ih =>
+    have hc : jointSum (jointPairs (i :: is)) (fun (i,j) => f i * f j) =
+        f i * jointSum is f + jointSum (jointPairs is) (fun (i,j) => f i * f j) := by
+      simpa [jointPairs,jointSum,Function.comp_def] using jointSum_mul is (f i) f
+    rw [hc]
+    simp only [jointSum,List.map_cons,List.sum_cons] at ih ⊢
+    linear_combination ih
+
+private theorem jointPairs_difference (is : List I) (x y : I → Rat) :
+    2 * jointSum (jointPairs is) (fun (i,j) => (x i * x j - y i * y j)^2) =
+      jointSum is (fun i => x i ^ 2)^2 + jointSum is (fun i => y i ^ 2)^2 -
+      2 * jointSum is (fun i => x i * y i)^2 -
+      jointSum is (fun i => (x i ^ 2 - y i ^ 2)^2) := by
+  have hp := jointSum_congr (jointPairs is) (f := fun (i,j) => (x i*x j-y i*y j)^2)
+    (g := fun (i,j) => x i^2*x j^2 + y i^2*y j^2 - 2*(x i*y i*(x j*y j))) (by
+      rintro ⟨i,j⟩ _
+      ring)
+  have hd := jointSum_congr is (f := fun i => (x i^2-y i^2)^2)
+    (g := fun i => (x i^2)^2 + (y i^2)^2 - 2*(x i*y i)^2) (by intros; ring)
+  simp only [jointSum_sub,jointSum_add,jointSum_mul] at hp hd
+  rw [hp,hd]
+  linarith only [jointPairs_inner is (fun i => x i^2),jointPairs_inner is (fun i => y i^2),
+    jointPairs_inner is (fun i => x i*y i)]
+
+private theorem jointDeficit_bounds {x : Rat} (hx : |x| ≤ 1) :
+    0 ≤ 1-x^2 ∧ 1-x^2 ≤ 1 := by
+  obtain ⟨hl,hu⟩ := abs_le.mp hx
+  constructor
+  · nlinarith only [mul_nonneg (show 0 ≤ 1-x by linarith) (show 0 ≤ 1+x by linarith)]
+  · linarith only [sq_nonneg x]
+
+private theorem jointDeficit_diff {a b : Rat}
+    (ha : 0 ≤ a ∧ a ≤ 1) (hb : 0 ≤ b ∧ b ≤ 1) : (a-b)^2 ≤ a+b := by
+  nlinarith only [mul_nonneg ha.1 (sub_nonneg.mpr ha.2),mul_nonneg hb.1 (sub_nonneg.mpr hb.2),
+    mul_nonneg ha.1 hb.1]
+
+private theorem jointSigns (is : List I) (f : I → Rat) :
+    ∃ z : Int, jointSum is (fun i => if 0 ≤ f i then 1 else -1) =
+      2 * (z : Rat) - (is.length : Rat) := by
+  induction is with
+  | nil => exact ⟨0,by simp [jointSum]⟩
+  | cons i is ih =>
+    obtain ⟨z,hz⟩ := ih
+    simp only [jointSum,List.map_cons,List.sum_cons,List.length_cons,Nat.cast_add,Nat.cast_one] at hz ⊢
+    split
+    · refine ⟨z+1,?_⟩
+      push_cast
+      linarith
+    · exact ⟨z,by linarith⟩
+
+private theorem jointSign_gap (is : List I) (x y : I → Rat)
+    (he : is.length % 2 = 0)
+    (hx : ∀ i ∈ is, |x i| ≤ 1) (hy : ∀ i ∈ is, |y i| ≤ 1) :
+    1 - jointSum is (fun i => (1-x i^2) + (1-y i^2)) ≤
+      |1 + jointSum is (fun i => x i*y i)| := by
+  let f (i : I) := x i*y i
+  let s (i : I) : Rat := if 0 ≤ f i then 1 else -1
+  obtain ⟨z,hz⟩ := jointSigns is f
+  have hs : 1 ≤ |1 + jointSum is s| := by
+    change _ ≤ |1 + jointSum is (fun i => if 0 ≤ f i then 1 else -1)|
+    rw [hz]
+    obtain ⟨n,hn⟩ : ∃ n, is.length = 2*n := ⟨is.length/2,by omega⟩
+    rw [hn]
+    push_cast
+    rcases le_or_gt z (n : Int) with h | h
+    · rcases eq_or_lt_of_le h with h | h
+      · simp [h]
+      · have h' : (z : Rat) + 1 ≤ n := by exact_mod_cast (show z+1 ≤ (n : Int) by omega)
+        exact le_abs.mpr (Or.inr (by linarith))
+    · have h' : (n : Rat) ≤ z := by exact_mod_cast h.le
+      exact le_abs.mpr (Or.inl (by linarith))
+  have herr : |jointSum is s - jointSum is f| ≤
+      jointSum is (fun i => (1-x i^2) + (1-y i^2)) := by
+    rw [← jointSum_sub]
+    apply (jointSum_abs is _).trans
+    apply jointSum_le
+    intro i hi
+    have x1 := hx i hi
+    have y1 := hy i hi
+    have hf : |f i| ≤ 1 := by
+      rw [show f i = x i*y i by rfl,abs_mul]
+      exact (mul_le_mul_of_nonneg_right x1 (abs_nonneg _)).trans (by simpa using y1)
+    have heq : |s i-f i| = 1-|f i| := by
+      unfold s
+      split
+      next h =>
+        rw [abs_of_nonneg h, abs_of_nonneg]
+        exact sub_nonneg.mpr (le_of_abs_le hf)
+      next h =>
+        rw [abs_of_neg (lt_of_not_ge h),abs_of_nonpos]
+        · ring
+        · have hh := neg_le_of_abs_le hf
+          linarith
+    rw [heq,show f i = x i*y i by rfl,abs_mul]
+    have bx : (x i)^2 ≤ |x i| := by
+      rw [← sq_abs]
+      nlinarith only [mul_nonneg (abs_nonneg (x i)) (sub_nonneg.mpr x1)]
+    have by' : (y i)^2 ≤ |y i| := by
+      rw [← sq_abs]
+      nlinarith only [mul_nonneg (abs_nonneg (y i)) (sub_nonneg.mpr y1)]
+    nlinarith only [bx,by',mul_nonneg (sub_nonneg.mpr x1) (sub_nonneg.mpr y1)]
+  have htri := abs_add_le (1 + jointSum is f) (jointSum is s - jointSum is f)
+  rw [show 1 + jointSum is f + (jointSum is s - jointSum is f) = 1 + jointSum is s by ring] at htri
+  linarith only [hs,htri,herr]
+
+def jointParity (q : Nat) : Rat := if q % 2 = 0 then 1 else 0
+
+def jointSquareLimit (q : Nat) : Rat := ((q : Rat)+3)/2-jointParity q/q
+
+theorem jointReplacement (is : List I) (x y : I → Rat) (k : Rat)
+    (hq : 3 ≤ is.length) (hk : 1 ≤ k) (hlim : k ≤ jointSquareLimit is.length)
+    (hx : ∀ i ∈ is, |x i| ≤ 1) (hy : ∀ i ∈ is, |y i| ≤ 1) :
+    jointSum (jointPairs (none :: is.map some)) (fun (i,j) =>
+      ((i.elim 1 x) * (j.elim 1 x) - (i.elim 1 y) * (j.elim 1 y))^2) +
+      k * jointSum is (fun i => (x i^2-y i^2)^2)
+      ≤ ((is.length : Rat)+1)^2-jointParity is.length := by
+  let q : Rat := is.length
+  let H := jointSum is (fun i => 1-x i^2)
+  let J := jointSum is (fun i => 1-y i^2)
+  let U := H+J
+  let t := 1+jointSum is (fun i => x i*y i)
+  let d := jointSum is (fun i => (x i^2-y i^2)^2)
+  have hq3 : 3 ≤ q := by dsimp [q]; exact_mod_cast hq
+  have hH : 0 ≤ H ∧ H ≤ q := by
+    constructor
+    · rw [← show jointSum is (fun _ => 0) = 0 by simp [jointSum_const]]
+      exact jointSum_le is (fun i hi => (jointDeficit_bounds (hx i hi)).1)
+    · rw [← show jointSum is (fun _ => 1) = q by simp [jointSum_const,q]]
+      exact jointSum_le is (fun i hi => (jointDeficit_bounds (hx i hi)).2)
+  have hJ : 0 ≤ J ∧ J ≤ q := by
+    constructor
+    · rw [← show jointSum is (fun _ => 0) = 0 by simp [jointSum_const]]
+      exact jointSum_le is (fun i hi => (jointDeficit_bounds (hy i hi)).1)
+    · rw [← show jointSum is (fun _ => 1) = q by simp [jointSum_const,q]]
+      exact jointSum_le is (fun i hi => (jointDeficit_bounds (hy i hi)).2)
+  have hd : d ≤ U := by
+    unfold U H J
+    rw [← jointSum_add]
+    apply jointSum_le
+    intro i hi
+    rw [show x i^2-y i^2 = -((1-x i^2)-(1-y i^2)) by ring,neg_sq]
+    exact jointDeficit_diff (jointDeficit_bounds (hx i hi)) (jointDeficit_bounds (hy i hi))
+  have hpx : jointSum (none :: is.map some) (fun i => (i.elim 1 x)^2) = q+1-H := by
+    unfold H
+    rw [jointSum_sub,jointSum_const]
+    simp [jointSum,Function.comp_def,q]
+  have hpy : jointSum (none :: is.map some) (fun i => (i.elim 1 y)^2) = q+1-J := by
+    unfold J
+    rw [jointSum_sub,jointSum_const]
+    simp [jointSum,Function.comp_def,q]
+  have he := jointPairs_difference (none :: is.map some) (fun i => i.elim 1 x) (fun i => i.elim 1 y)
+  rw [hpx,hpy] at he
+  have ht : jointSum (none :: is.map some) (fun i => i.elim 1 x * i.elim 1 y) = t := by
+    simp [jointSum,t,Function.comp_def]
+  have hd' : jointSum (none :: is.map some) (fun i => ((i.elim 1 x)^2-(i.elim 1 y)^2)^2) = d := by
+    simp [jointSum,d,Function.comp_def]
+  rw [ht,hd'] at he
+  change _ + k*d ≤ (q+1)^2-jointParity is.length
+  have hgap : jointParity is.length ≤ t^2 + (q+1)*U - (H^2+J^2)/2 - (k-1/2)*d := by
+    have hU : 0 ≤ U := add_nonneg hH.1 hJ.1
+    have hcap : H^2+J^2 ≤ U * min q U := by
+      have hmH : H ≤ min q U := le_min hH.2 (by dsimp [U]; linarith [hJ.1])
+      have hmJ : J ≤ min q U := le_min hJ.2 (by dsimp [U]; linarith [hH.1])
+      dsimp [U] at *
+      nlinarith only [mul_le_mul_of_nonneg_left hmH hH.1,mul_le_mul_of_nonneg_left hmJ hJ.1]
+    have ha := mul_le_mul_of_nonneg_left hd (show 0 ≤ k-1/2 by linarith)
+    have hb := mul_le_mul_of_nonneg_left hlim hU
+    have hlocal : jointParity is.length ≤
+        t^2+U*((q-min q U)/2+jointParity is.length/q) := by
+      unfold jointParity
+      split
+      next heven =>
+        have hq4 : 4 ≤ q := by dsimp [q]; exact_mod_cast (show 4 ≤ is.length by omega)
+        have hq0 : 0 < q := by linarith
+        rcases le_or_gt q U with hu | hu
+        · rw [min_eq_left hu,sub_self,zero_div,zero_add]
+          have h1 : 1 ≤ U * (1/q) := by
+            rw [mul_one_div,le_div_iff₀ hq0,one_mul]
+            exact hu
+          linarith only [sq_nonneg t,h1]
+        · rw [min_eq_right hu.le]
+          by_cases hU1 : 1 ≤ U
+          · have hqinv : 1/q ≤ 1/2 := by
+              rw [div_le_div_iff₀ hq0 (by norm_num : (0:Rat)<2)]
+              linarith
+            have hprod := mul_nonneg (sub_nonneg.mpr hu.le)
+              (show 0 ≤ U/2-1/q by linarith)
+            have hid : U*((q-U)/2+1/q)-1 = (q-U)*(U/2-1/q) := by
+              field_simp
+              ring
+            linarith only [hprod,hid,sq_nonneg t]
+          · have hs := jointSign_gap is x y heven hx hy
+            rw [jointSum_add] at hs
+            have hs' : 1-U ≤ |t| := by simpa [U,t,H,J] using hs
+            have hsq : (1-U)^2 ≤ t^2 := by
+              rw [← sq_abs t]
+              exact pow_le_pow_left₀ (by linarith) hs' 2
+            have hprod := mul_nonneg hU
+              (show 0 ≤ q/2+U/2+1/q-2 by linarith only [hq4,hU,show 0 ≤ 1/q by positivity])
+            nlinarith only [hsq,hprod]
+      next _ =>
+        rw [zero_div,add_zero]
+        exact add_nonneg (sq_nonneg _) (mul_nonneg hU (by linarith [min_le_left q U]))
+    unfold jointSquareLimit at hb
+    change U * k ≤ U * ((q+3)/2-jointParity is.length/q) at hb
+    nlinarith only [hlocal,hcap,ha,hb]
+  dsimp [U] at hgap
+  generalize jointPairs (none :: is.map some) = ps at he ⊢
+  generalize jointSum ps (fun (i,j) =>
+    ((i.elim 1 x) * (j.elim 1 x) - (i.elim 1 y) * (j.elim 1 y))^2) = P at he ⊢
+  have heq : (q+1)^2-(P+k*d) =
+      t^2+(q+1)*(H+J)-(H^2+J^2)/2-(k-1/2)*d := by
+    linear_combination -he/2
+  linarith only [hgap,heq]
+
+private theorem jointSquare_exact (s : Float) (k : Rat) (hs : decodeFloat s = some k)
+    (x : I → Rat) (i : I) :
+    (⟨s,[i,i]⟩ : MomentMonomial I).exact x = k*x i^2 := by
+  simp [MomentMonomial.exact,hs]
+  ring
+
+/-- Local slack for a pair of normalized field energies, independently of
+    the field widths or the weights of the surrounding workload. -/
+theorem momentCrossDeficit (u v : Rat) :
+    1-u*v = ((1-u)^2+(1-v)^2+(u-v)^2)/2 + u*(1-u)+v*(1-v) := by
+  ring
+
+theorem momentWeightedDeficits (u v a b c : Rat)
+    (hu : 0 ≤ u ∧ u ≤ 1) (hv : 0 ≤ v ∧ v ≤ 1)
+    (ha : 0 ≤ a) (hb : 0 ≤ b) (hc : 0 ≤ c) :
+    (a+b)*(1-u)^2 + c*((1-u)^2+(1-v)^2+(u-v)^2)/2 ≤
+      a*(1-u)+b*(1-u^2)+c*(1-u*v) := by
+  have h₁ : 1-u = (1-u)^2+u*(1-u) := by ring
+  have h₂ : 1-u^2 = (1-u)^2+2*u*(1-u) := by ring
+  have h := momentCrossDeficit u v
+  have un := mul_nonneg hu.1 (sub_nonneg.mpr hu.2)
+  have vn := mul_nonneg hv.1 (sub_nonneg.mpr hv.2)
+  calc
+    _ ≤ (a+b)*(1-u)^2+c*((1-u)^2+(1-v)^2+(u-v)^2)/2 +
+        a*(u*(1-u))+b*(2*(u*(1-u)))+c*(u*(1-u))+c*(v*(1-v)) := by
+      linarith only [mul_nonneg ha un,mul_nonneg hb (mul_nonneg (by norm_num : (0:Rat)≤2) un),
+        mul_nonneg hc un,mul_nonneg hc vn]
+    _ = _ := by nth_rw 2 [h₁]; rw [h₂,h]; ring
+
+private theorem jointPairEndpoints (is : List I) (f : I → Rat) :
+    jointSum (jointPairs is) (fun (i,j) => f i+f j) = ((is.length : Rat)-1)*jointSum is f := by
+  induction is with
+  | nil => simp [jointPairs,jointSum]
+  | cons i is ih =>
+    have hc : jointSum (jointPairs (i :: is)) (fun (i,j) => f i+f j) =
+        (is.length : Rat)*f i + jointSum is f +
+          jointSum (jointPairs is) (fun (i,j) => f i+f j) := by
+      have h := jointSum_add is (fun _ => f i) f
+      rw [jointSum_const] at h
+      simp only [jointSum,jointPairs,List.map_append,List.sum_append,List.map_map,Function.comp_def] at h ⊢
+      rw [h]
+    rw [hc,ih]
+    simp only [jointSum,List.length_cons,Nat.cast_add,Nat.cast_one,List.map_cons,List.sum_cons]
+    ring
+
+end OpenDP
+
+/-! ## Feature lifts -/
+
+namespace OpenDP
+
+open scoped BigOperators
+set_option warningAsError true
+
+/-- Public coordinates refer to the existing checked field domain. The
+    key projection is public, but its values are private. -/
+def momentCrossLift {d : MomentFieldDomain} {K : Type}
+    (key : K → Nat → Nat) (features : Array (MomentFieldIndex d)) (row : K × Array FloatArray) :
+    MomentCrossObservation :=
+  ⟨key row.1,
+   fun j => if h : j < features.size then
+      (decodeFloat (momentFieldCoordinate d row.2 features[j])).getD 0 else 0⟩
+
+def momentFeatureMagnitude {d : MomentFieldDomain}
+    (features : Array (MomentFieldIndex d)) (j : Nat) : Rat :=
+  if h : j < features.size then momentFieldMagnitude d features[j] else 0
+
+theorem momentFeatureMagnitude_nonneg {d : MomentFieldDomain}
+    (features : Array (MomentFieldIndex d))
+    (h : ∀ j : Fin features.size, 0 ≤ momentFieldMagnitude d features[j.val]) (j : Nat) :
+    0 ≤ momentFeatureMagnitude features j := by
+  unfold momentFeatureMagnitude
+  split
+  · exact h ⟨j,by assumption⟩
+  · decide
+
+theorem momentCrossLift_bound {d : MomentFieldDomain} {K : Type}
+    (key : K → Nat → Nat) (features : Array (MomentFieldIndex d)) (row : K × Array FloatArray)
+    (hx : Domain.member d row.2) (j : Nat) :
+    |(momentCrossLift key features row).value j| ≤ momentFeatureMagnitude features j := by
+  unfold momentCrossLift momentFeatureMagnitude
+  by_cases hj : j < features.size
+  · simp only [dite_eq_left hj]
+    let f := features[j]
+    obtain ⟨hq,hb⟩ := momentRow_decode (d.fields[f.1.val]'f.1.isLt)
+      (momentField row.2 f.1.val) (hx.2 f.1) f.2
+    change |(decodeFloat (momentFieldCoordinate d row.2 f)).getD 0| ≤ momentFieldMagnitude d f
+    rw [show decodeFloat (momentFieldCoordinate d row.2 f) =
+      some (momentRowRat (momentField row.2 f.1.val) f.2.val) from hq]
+    exact hb
+  · simp [hj]
+
+/-- A valid typed monomial belongs to its complete field product.
+    This membership proof does not enumerate that product at runtime. -/
+theorem momentProductIndices_mem_fields {d : MomentFieldDomain}
+    (is : List (MomentFieldIndex d)) :
+    is ∈ momentProductIndices ((is.map (fun i => i.1)).map (momentFieldChoices d)) := by
+  induction is with
+  | nil => simp [momentProductIndices]
+  | cons i is ih =>
+    simp only [List.map_cons,momentProductIndices,List.mem_flatMap,List.mem_map]
+    refine ⟨i,?_,is,ih,rfl⟩
+    exact List.mem_ofFn.mpr ⟨i.2,by cases i; rfl⟩
+
+/-- A nonduplicated selection of monomials has energy at most that of
+    the complete product. The larger tensor occurs only in the proof. -/
+theorem momentProductBasis_energy {d : MomentFieldDomain} (feature : MomentProductBlock d)
+    (ls : List (List (MomentFieldIndex d))) (hn : ls.Nodup)
+    (hf : ∀ is ∈ ls, is.map (fun i => i.1) = feature.fields)
+    (hs : (decodeFloat feature.scale).getD 0 = 1)
+    (xs : Array FloatArray) (hx : Domain.member d xs) :
+    (ls.map (fun is => ((is.map (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0)).prod)^2)).sum ≤
+      feature.sqBound := by
+  have hsubset : ls ⊆ momentProductIndices (feature.fields.map (momentFieldChoices d)) := by
+    intro is hi
+    rw [← hf is hi]
+    exact momentProductIndices_mem_fields is
+  obtain ⟨mid,hperm,hsub⟩ := hn.subperm hsubset
+  let f (is : List (MomentFieldIndex d)) :=
+    ((is.map (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0)).prod)^2
+  have hle := (hsub.map f).sum_le_sum (fun q hq => by
+    obtain ⟨is,hi,rfl⟩ := List.mem_map.mp hq
+    exact sq_nonneg _)
+  rw [(hperm.map f).sum_eq] at hle
+  apply hle.trans
+  simpa only [MomentProductBlock.terms,List.map_map,Function.comp_def,MomentMonomial.exact,
+    momentFold_product,hs,one_mul,f] using feature.energy_le xs hx
+
+attribute [local instance] lexOrd
+
+end OpenDP
+
+/-!
+## The row bound for row moments
 
 MOMENT_MODEL_DESIGN.md, stage 3 step 3, certificate P1 for row moments.
 
@@ -131,7 +921,7 @@ def momentCoordinates (d : MomentFieldDomain) : Array (MomentFieldIndex d) :=
 
 /-- The decoded coordinates of one row. -/
 def momentDecodeRow (d : MomentFieldDomain) (r : MomentKeyedRow) : Nat → Rat :=
-  (momentPairLift (K := Unit) (fun _ _ => 0) (momentCoordinates d) ((),r.2)).value
+  (momentCrossLift (K := Unit) (fun _ _ => 0) (momentCoordinates d) ((),r.2)).value
 
 /-- One coordinate of a row. -/
 def momentCoordinateValue (d : MomentFieldDomain) (xs : Array FloatArray) (i : MomentFieldIndex d) : Rat :=
@@ -157,7 +947,7 @@ theorem momentRowProduct_typed (d : MomentFieldDomain) (r : MomentKeyedRow) (m :
     have ih' := ih (by simpa [momentMonomialValid] using hrest)
     simp only [momentRowProduct,List.map_cons,List.prod_cons,h0,ite_true] at ih' ⊢
     rw [ih']
-    simp [momentTypedMonomial,hlt,momentDecodeRow,momentPairLift,
+    simp [momentTypedMonomial,hlt,momentDecodeRow,momentCrossLift,
       momentCoordinateValue]
 
 /-! ## Row requests -/
@@ -179,7 +969,7 @@ def momentCoordinateNonneg (d : MomentFieldDomain) (j : Nat) : Bool :=
 theorem momentDecodeRow_nonneg (d : MomentFieldDomain) (r : MomentKeyedRow) (hr : Domain.member d r.2)
     {j : Nat} (hj : momentCoordinateNonneg d j = true) : 0 ≤ momentDecodeRow d r j := by
   unfold momentCoordinateNonneg at hj
-  unfold momentDecodeRow momentPairLift
+  unfold momentDecodeRow momentCrossLift
   by_cases hlt : j < (momentCoordinates d).size
   · simp only [dite_eq_left hlt]
     rw [Array.getElem?_eq_getElem hlt] at hj
@@ -478,7 +1268,7 @@ theorem momentProductBasis_replacement_terms {d : MomentFieldDomain} (feature : 
     exact sq_nonneg _)
   rw [(hperm.map f).sum_eq] at hle
   apply hle.trans (le_of_eq _)
-  simp only [MomentProductBlock.terms,List.map_map,Function.comp_def,MomentTerm.exact,
+  simp only [MomentProductBlock.terms,List.map_map,Function.comp_def,MomentMonomial.exact,
     momentFold_product,hs,one_mul,f]
 
 /-- The replacement analogue of `momentProductBasis_energy`. -/

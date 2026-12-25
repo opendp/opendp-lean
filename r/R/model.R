@@ -145,23 +145,15 @@
 .model_bytes <- function(text) .call("encode_bytes", charToRaw(enc2utf8(text)))
 .model_text <- function(value) rawToChar(as.raw(.decode(value)))
 
-.model_options <- c("weight", "penalty", "series", "rows", "residual_lag", "response_gram", "standardize",
-                    "priority", "levels", "estimator", "variances", "clip")
 .model_roles <- c(equality = 0L, index = 1L)
 
 .model_equation <- function(name, formula, options) {
     spec <- list(name = name, formula = formula)
     for (key in names(options)) {
-        if (!key %in% .model_options) stop("unknown equation option '", key, "'")
         value <- options[[key]]
         if (is.null(value)) next
-        if (key == "series") value <- list(as.list(value[[1L]]), value[[2L]])
-        if (key == "levels") value <- as.list(value)
-        if (key == "clip") for (k in c("center", "scale")) if (!is.null(value[[k]])) value[[k]] <- as.list(value[[k]])
-        if (key == "penalty" && is.list(value) && !is.null(value$adaptive))
-            value$adaptive <- list(value$adaptive[[1L]], as.list(value$adaptive[[2L]]))
-        if (key == "penalty" && is.list(value) && !is.null(value$elastic_net))
-            value$elastic_net <- as.list(value$elastic_net)
+        # (the native reader takes a bare value where it expects a list)
+        if (key == "series") value <- list(value[[1L]], value[[2L]])
         spec[[key]] <- value
     }
     spec
@@ -251,9 +243,8 @@ dp_model <- function(equations, columns, max_rows, keys = list(), factors = list
         if (is.null(data[[name]])) stop("missing key column '", name, "'")
         pack(as.numeric(data[[name]]))
     })
-    roles <- unname(.model_roles[unlist(model$keys)])
-    .moment_batch_value(n, rep(1L, length(model$columns)), if (is.null(roles)) integer() else roles,
-                        numeric, do.call(c, c(list(raw()), keys)))
+    # Numeric columns are clamped to their bounds; prediction rows are packed as given.
+    .pack_table(model$space$handle, numeric, n, do.call(c, c(list(raw()), keys)), clamp = !fill)
 }
 
 .model_bounds <- function(model, bounds) lapply(bounds, function(bound) {
@@ -261,15 +252,23 @@ dp_model <- function(equations, columns, max_rows, keys = list(), factors = list
     bound
 })
 
+# Why a specification does not compile on the model's table, or "".
+.model_error <- function(model, spec) {
+    error <- .model_text(.call("model_error", model$space$handle, spec))
+    if (nzchar(error)) paste0("the model does not compile: ", error) else ""
+}
+
+.model_stop <- function(model, spec, otherwise) {
+    error <- .model_error(model, spec)
+    stop(if (nzchar(error)) error else otherwise, call. = FALSE)
+}
+
 # The checked plan: the table to the released vector.
 model_plan <- function(model) {
     if (is.null(model$cache$plan)) {
         spec <- .model_bytes(.model_specification(model))
         handle <- .odp("compile_model", model$space$handle, spec)
-        if (is.null(handle)) {
-            error <- .model_text(.call("model_error", model$space$handle, spec))
-            stop("the model does not compile: ", error, call. = FALSE)
-        }
+        if (is.null(handle)) .model_stop(model, spec, "the model does not compile")
         model$cache$plan <- .trans(handle)
     }
     model$cache$plan
@@ -310,6 +309,53 @@ model_fit <- function(model, data, bounds, scale = NULL, privacy_loss = NULL) {
     release_fit(.model_invoke(measurement, .model_pack(model, data)))
 }
 
+# The noise to expect before fitting, from public information only. Give
+# `scale`, or `privacy_loss` and `bounds` to calibrate it as model_fit does.
+# Returns list(scale, statistics): for each equation, a named vector of the
+# exact noise standard deviation of each statistic it reads (independent of the
+# data). With public or made-up `data`, also `coefficients`: each equation's
+# coefficient noise standard deviations if the private data had these rows'
+# statistics (approximate: a coefficient's noise depends on the data).
+model_preview <- function(model, bounds = NULL, scale = NULL, privacy_loss = NULL, data = NULL) {
+    if (is.null(scale) == is.null(privacy_loss)) stop("give exactly one of scale and privacy_loss")
+    if (is.null(scale)) {
+        if (is.null(bounds)) stop("calibrating a scale needs contribution bounds")
+        distance <- .model_bounds(model, bounds)
+        make <- function(s) structure(model_measurement(model, s), odp_scale = s)
+        measurement <- make(0)
+        if (!check(measurement, distance, privacy_loss)) {
+            if (all(privacy_loss$parameters == 0)) stop("the declared allowance cannot cover this measurement")
+            measurement <- binary_search_chain(make, distance, privacy_loss)
+        }
+        scale <- attr(measurement, "odp_scale")
+    }
+    spec <- .model_bytes(.model_specification(model))
+    handle <- .odp("model_preview", model$space$handle, spec, .bits(as.numeric(scale)))
+    if (is.null(handle)) .model_stop(model, spec, "the model does not compile, or the scale is invalid")
+    equations <- .json_read(.model_text(handle))
+    statistics <- lapply(equations, function(e) {
+        sd <- vapply(e$statistics, function(x) if (is.null(x$sd)) NA_real_ else as.numeric(x$sd), 0)
+        names(sd) <- vapply(e$statistics, `[[`, "", "statistic")
+        sd
+    })
+    names(statistics) <- vapply(equations, `[[`, "", "name")
+    out <- list(scale = as.numeric(scale), statistics = statistics)
+    if (!is.null(data)) {
+        ns_plan <- model_plan(model)
+        draw <- .decode(.call("dyn_invoke", ns_plan$handle, .model_pack(model, data)))
+        refit <- lapply(model$equations, function(e) list(e$formula, utils::modifyList(e$options, list(variances = TRUE))))
+        fit <- release_fit(model_release(model, draw, scale), refit)
+        out$coefficients <- lapply(fit, function(s) {
+            if (!isTRUE(s$ok) || is.null(s$variances)) return(NULL)
+            v <- unlist(s$variances)
+            labels <- c("intercept", unlist(s$terms))
+            n <- min(length(v), length(labels))
+            stats::setNames(sqrt(pmax(v[seq_len(n)], 0)), labels[seq_len(n)])
+        })
+    }
+    out
+}
+
 # A release from an external draw of this plan and its scale.
 model_release <- function(model, draw, scale)
     structure(list(model = model, draw = as.numeric(draw), scale = as.numeric(scale)), class = "odp_model_release")
@@ -323,7 +369,7 @@ release_fit <- function(release, equations = NULL) {
     a <- .release_args(release)
     target <- .model_bytes(.model_specification(release$model, equations))
     handle <- .odp("fit_release", release$model$space$handle, a$spec, a$draw, .bits(release$scale), target)
-    if (is.null(handle)) stop("the draw does not match the plan, or a specification is invalid")
+    if (is.null(handle)) .model_stop(release$model, target, "the draw does not match the plan, or a specification is invalid")
     states <- .json_read(.model_text(handle))
     names(states) <- vapply(states, `[[`, "", "name")
     states <- lapply(states, .model_state)
@@ -341,20 +387,46 @@ release_fit <- function(release, equations = NULL) {
         s$coefficients <- stats::setNames(first$coefficients[[1L]], unlist(s$terms))
         s$rank <- first$rank
     }
-    for (key in c("mean", "variance", "scale", "variances")) if (!is.null(s[[key]])) s[[key]] <- unlist(s[[key]])
-    if (!is.null(s$components)) s$components <- lapply(s$components, unlist)
+    # every output as a vector or matrix, except the structured ones
+    for (key in setdiff(names(s), c("name", "error", "terms", "states", "status", "diagnostics", "levels",
+                                    "covariance", "coefficients", "intercept", "rank")))
+        if (!is.null(s[[key]])) s[[key]] <- .model_shape(s[[key]])
+    # an estimator of several outputs or classes: a matrix of coefficients
+    # (one row per output or class) and an intercept per row
+    if (!length(s$states)) for (key in c("coefficients", "intercept", "covariance"))
+        if (!is.null(s[[key]])) s[[key]] <- .model_shape(s[[key]])
     s$ok <- is.null(s$error)
     s
 }
 
 # A product of columns (one equation's sample and weight): value and noise variance.
-release_read <- function(release, equation, ...) {
-    a <- .release_args(release)
-    request <- .model_bytes(.json_write(list(equation = equation, product = as.list(c(...)))))
-    handle <- .odp("read_release", release$model$space$handle, a$spec, a$draw, .bits(release$scale), request)
-    if (is.null(handle)) stop("the product is not in the release")
-    out <- .json_read(.model_text(handle))
+release_read <- function(release, equation, ..., by = NULL, left = NULL, right = NULL) {
+    out <- .release_read(release, list(equation = equation, product = .statistic(c(...), by, left, right)))
     c(value = out$value, variance = out$variance)
+}
+
+# Several statistics of one equation: values and noise covariance matrix.
+# Each statistic is a character vector of column names, or a list with `by`,
+# `left` and `right` (a per-group product, as a within fit reads it).
+release_read_joint <- function(release, equation, statistics) {
+    products <- lapply(statistics, function(s)
+        if (is.list(s)) .statistic(NULL, s$by, s$left, s$right) else .statistic(s, NULL, NULL, NULL))
+    out <- .release_read(release, list(equation = equation, products = products))
+    list(values = unlist(out$values), covariance = do.call(rbind, lapply(out$covariance, unlist)))
+}
+
+.statistic <- function(product, by, left, right) {
+    if (is.null(by)) return(as.list(product))
+    if (length(product)) stop("a per-group read takes `left` and `right`, not a product")
+    list(by = as.list(by), left = as.list(left), right = as.list(right))
+}
+
+.release_read <- function(release, request) {
+    a <- .release_args(release)
+    handle <- .odp("read_release", release$model$space$handle, a$spec, a$draw, .bits(release$scale),
+                   .model_bytes(.json_write(request)))
+    if (is.null(handle)) stop("the statistic is not in the release")
+    .json_read(.model_text(handle))
 }
 
 # Other equations on the same draw (no privacy cost).
@@ -362,21 +434,37 @@ fit_refit <- function(fit, equations) release_fit(attr(fit, "release"), equation
 
 # Predictions on public rows, lags read from earlier rows of the same series;
 # NA where a row's window is incomplete.
-.fit_state <- function(fit, equation, response) {
+# JSON arrays as R values: numbers or strings as a vector, rows of numbers as
+# a matrix (one row per entry), a list of such matrices as a list.
+.model_shape <- function(x) {
+    if (!is.list(x) || !length(x)) return(x)
+    if (all(vapply(x, function(v) !is.list(v) && length(v) == 1L, logical(1)))) return(unlist(x))
+    if (all(vapply(x, function(v) is.list(v) && all(vapply(v, function(u) !is.list(u), logical(1))), logical(1))))
+        return(do.call(rbind, lapply(x, function(v) as.numeric(unlist(v)))))
+    lapply(x, .model_shape)
+}
+
+.fit_state <- function(fit, equation, response, ..., intercept = NULL, coefficients = NULL) {
     model <- attr(fit, "release")$model
     s <- fit[[equation]]
     if (is.null(s) || !s$ok || !length(s$states)) stop("equation '", equation, "' has no fitted state")
     refit <- attr(fit, "equations")
     spec <- .json_read(.model_specification(model, if (equation %in% names(model$equations)) NULL else
         if (!is.null(refit[[equation]])) refit[equation] else stop("equation '", equation, "' is not in the model")))
-    state <- list(specification = spec, equation = equation, intercept = s$states[[1L]]$intercept[[response]],
-                  coefficients = as.list(s$states[[1L]]$coefficients[[response]]))
+    if (is.null(intercept)) intercept <- s$states[[1L]]$intercept[[response]]
+    if (is.null(coefficients)) coefficients <- s$states[[1L]]$coefficients[[response]]
+    state <- list(specification = spec, equation = equation, intercept = intercept,
+                  coefficients = as.list(coefficients), ...)
     .model_bytes(.json_write(state))
 }
 
-fit_predict <- function(fit, equation, data, response = 1L) {
+# `forecast` lists rows (1-based) whose response is unknown: each takes its
+# own prediction as the response, so later rows' lags read it (a recursive
+# multi-step forecast of the first response).
+fit_predict <- function(fit, equation, data, response = 1L, forecast = integer()) {
     model <- attr(fit, "release")$model
-    handle <- .odp("predict", model$space$handle, .fit_state(fit, equation, response), .model_pack(model, data, fill = TRUE))
+    state <- .fit_state(fit, equation, response, forecast = as.list(as.integer(forecast) - 1L))
+    handle <- .odp("predict", model$space$handle, state, .model_pack(model, data, fill = TRUE))
     if (is.null(handle)) stop("rows do not match the table")
     out <- .decode(handle)
     out[is.nan(out)] <- NA
@@ -393,13 +481,27 @@ fit_inference <- function(fit, equation, response = 1L) {
     .trans(handle)
 }
 
-# A linear combination of one response's intercept ("1") and coefficients
-# (by term name): value and noise standard error. Needs variances = TRUE.
-fit_contrast <- function(fit, equation, weights, response = 1L) {
+# The coefficient covariance in state order: "noise" (needs variances = TRUE),
+# "sampling" or "total" (sampling plus noise; needs standard_errors = TRUE).
+.fit_covariance <- function(fit, equation, covariance) {
     s <- fit[[equation]]
-    cov <- s$noise_covariance
-    if (is.null(cov)) stop("equation '", equation, "' has no noise covariance: fit it with variances = TRUE")
-    cov <- do.call(rbind, lapply(cov, unlist))
+    noise <- s$noise_covariance
+    sampling <- s$sampling_covariance
+    if (identical(covariance, "noise")) {
+        if (is.null(noise)) stop("equation '", equation, "' has no noise covariance: fit it with variances = TRUE")
+        return(noise)
+    }
+    if (!covariance %in% c("sampling", "total")) stop("covariance is 'noise', 'sampling' or 'total'")
+    if (is.null(sampling) || is.null(noise))
+        stop("equation '", equation, "' has no sampling covariance: fit it with standard_errors = TRUE ",
+             "(least squares without blocks, instruments, offset, penalty, measurement error or sigma)")
+    if (identical(covariance, "sampling")) sampling else sampling + noise
+}
+
+# A linear combination of one response's intercept ("1") and coefficients (by
+# term name), as a vector in state order.
+.fit_weights <- function(fit, equation, weights, response) {
+    s <- fit[[equation]]
     st <- s$states[[1L]]
     r <- length(st$intercept)
     terms <- unlist(s$terms)
@@ -408,12 +510,70 @@ fit_contrast <- function(fit, equation, weights, response = 1L) {
     for (name in names(weights)) {
         if (name == "1") c[response] <- c[response] + weights[[name]]
         else {
-            j <- r + (response - 1L) * p + match(name, terms)
+            k <- match(name, terms)
+            if (is.na(k)) stop("'", name, "' is not a term of equation '", equation, "'")
+            j <- r + (response - 1L) * p + k
             c[j] <- c[j] + weights[[name]]
         }
     }
-    vector <- c(st$intercept, unlist(st$coefficients))
-    c(value = sum(c * vector), se = sqrt(max(drop(t(c) %*% cov %*% c), 0)))
+    c
+}
+
+.fit_vector <- function(fit, equation) {
+    st <- fit[[equation]]$states[[1L]]
+    c(st$intercept, unlist(st$coefficients))
+}
+
+# A linear combination of one response's intercept ("1") and coefficients
+# (by term name): value and standard error under the chosen covariance.
+fit_contrast <- function(fit, equation, weights, response = 1L, covariance = "noise") {
+    cov <- .fit_covariance(fit, equation, covariance)
+    c <- .fit_weights(fit, equation, weights, response)
+    c(value = sum(c * .fit_vector(fit, equation)), se = sqrt(max(drop(t(c) %*% cov %*% c), 0)))
+}
+
+# The Wald test of linear hypotheses on one response, jointly: each hypothesis
+# is a named vector of weights (its combination is 0), or a list(weights, value).
+fit_wald <- function(fit, equation, hypotheses, response = 1L, covariance = "total") {
+    cov <- .fit_covariance(fit, equation, covariance)
+    parts <- lapply(hypotheses, function(h) if (is.list(h)) h else list(h, 0))
+    L <- do.call(rbind, lapply(parts, function(h) .fit_weights(fit, equation, h[[1L]], response)))
+    estimates <- drop(L %*% .fit_vector(fit, equation))
+    d <- estimates - vapply(parts, function(h) as.numeric(h[[2L]]), numeric(1))
+    V <- L %*% cov %*% t(L)
+    e <- eigen(V, symmetric = TRUE)
+    keep <- e$values > max(e$values) * nrow(V) * .Machine$double.eps
+    inverse <- e$vectors[, keep, drop = FALSE] %*% (t(e$vectors[, keep, drop = FALSE]) / e$values[keep])
+    statistic <- drop(t(d) %*% inverse %*% d)
+    df <- sum(keep)
+    list(statistic = statistic, df = df, p_value = pchisq(statistic, df, lower.tail = FALSE), estimates = estimates)
+}
+
+# Predictions of one response at public rows with standard errors under the
+# chosen covariance. The design at each row is the model's own (factors,
+# products, lags, clips), read from predictions with unit states.
+fit_effects <- function(fit, equation, data, response = 1L, covariance = "total") {
+    cov <- .fit_covariance(fit, equation, covariance)
+    model <- attr(fit, "release")$model
+    s <- fit[[equation]]
+    st <- s$states[[1L]]
+    r <- length(st$intercept)
+    p <- length(unlist(s$terms))
+    packed <- .model_pack(model, data, fill = TRUE)
+    column <- function(intercept, coefficients) {
+        handle <- .odp("predict", model$space$handle,
+                       .fit_state(fit, equation, response, intercept = intercept, coefficients = coefficients), packed)
+        if (is.null(handle)) stop("rows do not match the table")
+        .decode(handle)
+    }
+    # predict may add an affine part (an offset): read it with the zero state
+    base <- column(0, numeric(p))
+    X <- cbind(column(1, numeric(p)), vapply(seq_len(p), function(j) column(0, as.numeric(seq_len(p) == j)),
+                                              numeric(length(base)))) - base
+    index <- c(response, r + (response - 1L) * p + seq_len(p))
+    C <- cov[index, index, drop = FALSE]
+    beta <- c(st$intercept[[response]], unlist(st$coefficients[[response]]))
+    data.frame(prediction = base + drop(X %*% beta), se = sqrt(pmax(rowSums((X %*% C) * X), 0)))
 }
 
 print.odp_model_fit <- function(x, ...) {

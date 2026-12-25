@@ -42,6 +42,15 @@ def raises(f):
     return False
 
 
+def message(f):
+    """The error message of a call that must fail."""
+    try:
+        f()
+    except (ValueError, dp.OpenDPException) as e:
+        return str(e)
+    raise AssertionError("expected an error")
+
+
 ROW = [{"per_group": 1}]
 
 
@@ -407,7 +416,9 @@ def section_clip():
 
 
 PARTS = ("python_model_rows", "python_model_estimators", "python_model_mixed", "python_model_formula",
-         "python_model_temporal", "python_model_context")
+         "python_model_temporal", "python_model_context", "python_model_extras",
+         "python_model_moments", "python_model_sugar", "python_model_priors",
+         "python_model_splines", "python_model_distributional", "python_model_guide")
 
 
 if __name__ == "__main__":

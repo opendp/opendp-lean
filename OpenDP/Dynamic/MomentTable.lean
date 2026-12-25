@@ -121,12 +121,26 @@ def ffiValueMomentBounds (space : PackedSpace) (words : Value) : Option Value :=
   if !bs.all (fun q => q.lanes.all (· < d.schema.discrete.length)) then none else
   return .mk .momentBounds bs
 
-/-- The packing layout of a table space: field widths, key roles and factor fields. -/
+/-- The largest float at most a nonnegative rational (0 below zero). A host
+    that clamps a field to this float stays inside the field's radius. -/
+def momentFloatBelow (q : Rat) : Float :=
+  if q ≤ 0 then 0 else
+  let f := momentDecodeRat (min q momentMaxFinite)
+  match decodeFloat f with
+  | some r => if r ≤ q then f else Float.ofBits (f.toBits - 1)
+  | none => 0
+
+/-- The packing layout of a table space: field widths, each field's radius
+    rounded down to a float, its nonnegative flag, key roles and factor fields. -/
 @[export odp_lean_space_moment_table_schema]
 def ffiSpaceMomentTableSchema (space : PackedSpace) : Option Value := do
   let ⟨⟨.momentTable,_⟩,d,_,_⟩ := space | none
   let roles := d.schema.discrete.map fun | .equality => 0 | .index => 1 | .factor => 2
-  return .product (.mk .natList d.schema.fields) (.product (.mk .natList roles) (.mk .natList d.schema.factorFields))
+  let radii := d.row.fields.map fun f => momentFloatBelow f.radius
+  let nonnegative := d.row.fields.toList.map fun f => if f.nonnegative then 1 else 0
+  return .product (.mk .natList d.schema.fields)
+    (.product (.mk .f64Array ⟨radii⟩) (.product (.mk .natList nonnegative)
+      (.product (.mk .natList roles) (.mk .natList d.schema.factorFields))))
 
 /-- A moment batch as host data: field widths, the row-major numeric buffer,
     and the key columns (one word list per discrete lane). -/

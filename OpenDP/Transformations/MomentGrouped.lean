@@ -1,10 +1,218 @@
 module
 
-public import OpenDP.Transformations.TorchScatter
-public import OpenDP.Transformations.MomentGrouping
+public import OpenDP.Transformations.BoundedVectorSum
+public import OpenDP.Transformations.MomentFloat
+public import TorchLean.Tensor.Contract
+public import TorchLean.Tensor.Reduce.Order
+public import OpenDP.Transformations.MomentBlocks
+public import Mathlib.Algebra.Order.BigOperators.Ring.Finset
+public import Mathlib.Logic.Equiv.Fin.Basic
+import all Init.Data.FloatArray.Basic
 public import Mathlib.Data.List.Dedup
+public import Std.Data.TreeMap.Lemmas
 
 @[expose] public section
+
+/-!
+# Grouped Grams
+
+Sums of products within groups of rows, as Gram matrices over occupied keys, and their
+closeness when rows are added to a group.
+-/
+
+/-! ## Grouping -/
+
+namespace OpenDP
+
+set_option warningAsError true
+
+/-- A public roster yields one output per key, including empty buckets.
+    This separates grouping geometry from the statistic evaluated on a
+    complete bucket. -/
+def momentGroupMap {A K B : Type} [DecidableEq K] (keys : List K)
+    (key : A → K) (f : List A → B) (xs : List A) : List B :=
+  keys.map (fun k => f (xs.filter (fun x => key x == k)))
+
+/-- A common key contributes the same value to both output multisets.
+    A touched key contributes at most one unmatched value on each side. -/
+private theorem momentGroupWitness {K B : Type} (keys : List K)
+    (bad : K → Bool) (f g : K → B)
+    (h : ∀ k ∈ keys, bad k = false → f k = g k) :
+    SymmetricClose (keys.map f) (keys.map g) (2 * (keys.filter bad).length) := by
+  induction keys with
+  | nil => exact ⟨[],[],[],by simp,by simp,by simp⟩
+  | cons k ks ih =>
+    obtain ⟨c,a,b,hx,hy,hd⟩ := ih (fun j hj => h j (by simp [hj]))
+    cases hk : bad k with
+    | false =>
+      have he := h k (by simp) hk
+      refine ⟨f k :: c,a,b,?_,?_,?_⟩
+      · simpa only [List.map_cons,List.cons_append] using hx.cons (f k)
+      · simpa only [List.map_cons,List.cons_append,he] using hy.cons (g k)
+      · simpa [hk] using hd
+    | true =>
+      refine ⟨c,f k :: a,g k :: b,?_,?_,?_⟩
+      · simp only [List.map_cons]
+        exact (hx.cons (f k)).trans (List.perm_middle.symm)
+      · simp only [List.map_cons]
+        exact (hy.cons (g k)).trans (List.perm_middle.symm)
+      · simp only [List.filter_cons,hk,ite_true,List.length_cons]
+        omega
+
+/-- Grouping raw row neighbors into a fixed public roster changes at most
+    one complete bucket per insertion/deletion. The bucket evaluator must
+    respect permutations: a mere order-sensitive list representation
+    does not satisfy multiset adjacency at distance zero. -/
+theorem momentGroupMap_close {A K B : Type} [DecidableEq K]
+    (keys : List K) (hkeys : keys.Nodup) (key : A → K)
+    (f : List A → B) (hf : ∀ xs ys, xs.Perm ys → f xs = f ys)
+    (xs ys : List A) (d : Nat) (hxy : SymmetricClose xs ys d) :
+    SymmetricClose (momentGroupMap keys key f xs)
+      (momentGroupMap keys key f ys) (2*d) := by
+  obtain ⟨c,a,b,hx,hy,hd⟩ := hxy
+  let touched := (a ++ b).map key
+  let bad (k : K) : Bool := decide (k ∈ touched)
+  have hcount : (keys.filter bad).length ≤ touched.length := by
+    have hn := hkeys.filter bad
+    apply hn.length_le_of_subset
+    intro k hk
+    exact of_decide_eq_true (List.mem_filter.mp hk).2
+  have hsame (k : K) (_ : k ∈ keys) (hk : bad k = false) :
+      f (xs.filter (fun x => key x == k)) =
+      f (ys.filter (fun x => key x == k)) := by
+    have hnot : k ∉ touched := of_decide_eq_false hk
+    have hnil (zs : List A) (hz : ∀ x ∈ zs, x ∈ a ++ b) :
+        zs.filter (fun x => key x == k) = [] := by
+      apply List.eq_nil_iff_forall_not_mem.mpr
+      intro x hm
+      have hmem := List.mem_filter.mp hm
+      have he : key x = k := beq_iff_eq.mp hmem.2
+      apply hnot
+      exact List.mem_map.mpr ⟨x,hz x hmem.1,he⟩
+    have ha := hnil a (fun x hx => List.mem_append_left b hx)
+    have hb := hnil b (fun x hx => List.mem_append_right a hx)
+    have px := hx.filter (fun x => key x == k)
+    have py := hy.filter (fun x => key x == k)
+    rw [List.filter_append,ha,List.append_nil] at px
+    rw [List.filter_append,hb,List.append_nil] at py
+    exact hf _ _ (px.trans py.symm)
+  apply SymmetricClose.weaken (momentGroupWitness keys bad _ _ hsame)
+  have ht : touched.length = a.length + b.length := by simp [touched]
+  omega
+
+/-- A roster sum changes only its edited bucket. No assumption that
+    the bucket's full diameter is small is needed. -/
+theorem momentGroupSum_cons {A K V : Type} [DecidableEq K] [NormedAddCommGroup V]
+    (keys : List K) (hk : keys.Nodup) (key : A → K) (f : List A → V)
+    (xs : List A) (r : A) :
+    (momentGroupMap keys key f (r::xs)).sum - (momentGroupMap keys key f xs).sum =
+      if key r ∈ keys then
+        f (r :: xs.filter (fun x => key x == key r)) -
+          f (xs.filter (fun x => key x == key r))
+      else 0 := by
+  induction keys with
+  | nil => simp [momentGroupMap]
+  | cons k ks ih =>
+    have hn := List.nodup_cons.mp hk
+    have ht := ih hn.2
+    by_cases he : key r = k
+    · subst k
+      have htail : (momentGroupMap ks key f (r::xs)).sum =
+          (momentGroupMap ks key f xs).sum :=
+        sub_eq_zero.mp (by simpa [hn.1] using ht)
+      have hhead : (r::xs).filter (fun x => key x == key r) =
+          r :: xs.filter (fun x => key x == key r) := by simp
+      change f ((r::xs).filter (fun x => key x == key r)) +
+        (momentGroupMap ks key f (r::xs)).sum -
+        (f (xs.filter (fun x => key x == key r)) + (momentGroupMap ks key f xs).sum) = _
+      rw [hhead,htail]
+      simp only [List.mem_cons,true_or,ite_true]
+      abel
+    · have hhead : (r::xs).filter (fun x => key x == k) =
+          xs.filter (fun x => key x == k) := by simp [he]
+      change f ((r::xs).filter (fun x => key x == k)) +
+        (momentGroupMap ks key f (r::xs)).sum -
+        (f (xs.filter (fun x => key x == k)) + (momentGroupMap ks key f xs).sum) = _
+      rw [hhead,show ∀ a b c : V, a+b-(a+c) = b-c from fun a b c => by abel]
+      simpa only [List.mem_cons,he,false_or] using ht
+
+/-- Lift a permutation-invariant dataset statistic's single-record insertion
+    bound through a multiset edit witness. Intermediate datasets need only
+    satisfy the individual record predicate, not an exact-size constraint. -/
+theorem momentDatasetEdit_close {A V : Type} [NormedAddCommGroup V]
+    (F : List A → V) (valid : A → Prop) (C : ℝ) (hC : 0 ≤ C)
+    (hp : ∀ as bs, as.Perm bs → F as = F bs)
+    (hs : ∀ r zs, valid r → (∀ x ∈ zs, valid x) → ‖F (r::zs)-F zs‖ ≤ C)
+    (xs ys : List A) (d : Nat) (hx : ∀ x ∈ xs, valid x)
+    (hy : ∀ y ∈ ys, valid y) (hxy : SymmetricClose xs ys d) :
+    ‖F xs-F ys‖ ≤ (d : ℝ)*C := by
+  have happ (as cs : List A) (ha : ∀ x ∈ as, valid x) (hc : ∀ x ∈ cs, valid x) :
+      ‖F (as++cs)-F cs‖ ≤ (as.length : ℝ)*C := by
+    induction as with
+    | nil => simp
+    | cons r as ih =>
+      have htail := ih (fun x hx => ha x (by simp [hx]))
+      have hlocal := hs r (as++cs) (ha r (by simp)) (fun x hx => by
+        rcases List.mem_append.mp hx with h | h
+        · exact ha x (by simp [h])
+        · exact hc x h)
+      change ‖F (r::(as++cs))-F cs‖ ≤ _
+      rw [show F (r::(as++cs))-F cs =
+        (F (r::(as++cs))-F (as++cs))+(F (as++cs)-F cs) by abel]
+      exact (norm_add_le _ _).trans (by
+        simp only [List.length_cons,Nat.cast_add,Nat.cast_one]
+        linarith)
+  obtain ⟨c,a,b,px,py,hd⟩ := hxy
+  have hc : ∀ x ∈ c, valid x := fun x hx' => hx x (px.mem_iff.mpr (by simp [hx']))
+  have ha := happ a c (fun x hx' => hx x (px.mem_iff.mpr (by simp [hx']))) hc
+  have hb := happ b c (fun x hy' => hy x (py.mem_iff.mpr (by simp [hy']))) hc
+  have hpx : F xs = F (a++c) := hp _ _ (px.trans List.perm_append_comm)
+  have hpy : F ys = F (b++c) := hp _ _ (py.trans List.perm_append_comm)
+  change ‖F xs-F ys‖ ≤ _
+  rw [hpx,hpy,show F (a++c)-F (b++c) =
+    (F (a++c)-F c)+(F c-F (b++c)) by abel]
+  calc
+    _ ≤ ‖F (a++c)-F c‖+‖F c-F (b++c)‖ := norm_add_le _ _
+    _ ≤ (a.length : ℝ)*C+(b.length : ℝ)*C := by
+      rw [norm_sub_rev (F c) (F (b++c))]
+      exact add_le_add ha hb
+    _ ≤ (d : ℝ)*C := by
+      rw [← add_mul,← Nat.cast_add]
+      exact mul_le_mul_of_nonneg_right (by exact_mod_cast hd) hC
+
+/-- Lift a per-bucket insertion certificate to multiset row adjacency.
+    The common witness is traversed without requiring an intermediate
+    dataset to satisfy a public exact-size constraint. -/
+theorem momentGroupSum_close {A K V : Type} [DecidableEq K] [NormedAddCommGroup V]
+    (keys : List K) (hk : keys.Nodup) (key : A → K) (f : List A → V)
+    (valid : A → Prop) (C : ℝ) (hC : 0 ≤ C)
+    (hf : ∀ xs ys, xs.Perm ys → f xs = f ys)
+    (hstep : ∀ r xs, valid r → (∀ x ∈ xs, valid x) → key r ∈ keys →
+      ‖f (r::xs) - f xs‖ ≤ C)
+    (xs ys : List A) (d : Nat)
+    (hx : ∀ x ∈ xs, valid x) (hy : ∀ y ∈ ys, valid y)
+    (hxy : SymmetricClose xs ys d) :
+    ‖(momentGroupMap keys key f xs).sum - (momentGroupMap keys key f ys).sum‖ ≤
+      (d : ℝ)*C := by
+  let F (zs : List A) := (momentGroupMap keys key f zs).sum
+  have hp (as bs : List A) (h : as.Perm bs) : F as = F bs := by
+    unfold F momentGroupMap
+    congr 1
+    exact List.map_congr_left (fun k _ => hf _ _ (h.filter (fun x => key x == k)))
+  have hs (r : A) (zs : List A) (hr : valid r) (hz : ∀ x ∈ zs, valid x) :
+      ‖F (r::zs)-F zs‖ ≤ C := by
+    change ‖(momentGroupMap keys key f (r::zs)).sum -
+      (momentGroupMap keys key f zs).sum‖ ≤ C
+    rw [momentGroupSum_cons keys hk key f zs r]
+    split
+    next h =>
+      exact hstep r _ hr (fun x hx => hz x (List.mem_filter.mp hx).1) h
+    next _ => simpa using hC
+  exact momentDatasetEdit_close F valid C hC hp hs xs ys d hx hy hxy
+
+end OpenDP
+
+/-! ## Grouped Grams -/
 
 namespace OpenDP
 
@@ -32,6 +240,16 @@ def momentGroupedNumerator {p : Nat} (bs : List (List (Fin p → Rat)))
 def momentGroupedGram {p : Nat} (bs : List (List (Fin p → Rat)))
     (i : Fin (p*p)) : Rat :=
   momentGroupedNumerator bs i / (bs.flatten.length : Rat)
+
+theorem momentProduct_sum {p q : Nat} (f : Fin p → Fin q → Rat) :
+    (List.ofFn (fun i : Fin (p*q) =>
+      f (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2)).sum =
+      ∑ a, ∑ b, f a b := by
+  rw [List.sum_ofFn]
+  calc
+    _ = ∑ j : Fin p × Fin q, f j.1 j.2 :=
+      finProdFinEquiv.symm.sum_comp (fun j => f j.1 j.2)
+    _ = _ := Fintype.sum_prod_type _
 
 theorem momentOuterProduct_energy {p : Nat} (x y : Fin p → Rat) (a b : Rat)
     (hx : (List.ofFn (fun i => (x i)^2)).sum ≤ a^2)
@@ -397,7 +615,6 @@ theorem momentGroupedByPrivacyUnit_insert_energy {G : Type} [DecidableEq G] {p :
   simpa only [momentGroupedByPrivacyUnit,gs,List.map_map,Function.comp_def,List.map_append,
     List.map_cons,List.map_nil] using he
 
-
 /-- Use only occupied outer keys. The roster is private internal state;
     neither the keys nor its length appear in the fixed-width release. -/
 def momentGroupedKeys {G A : Type} [DecidableEq G] (units : List (List (G × A))) :
@@ -519,5 +736,434 @@ theorem momentGroupedOccupied_insert_energy {G : Type} [DecidableEq G] {p : Nat}
   simp only [h]
   exact momentGroupedByPrivacyUnit_insert_energy keys (List.nodup_dedup _) units unit b hb R hR hu hx
 
+end OpenDP
+
+/-! ## Key buckets -/
+
+namespace OpenDP
+
+open scoped BigOperators
+
+set_option warningAsError true
+
+/-- A single-pass grouping of occupied keys. Within each bucket the
+    original order is retained; no dense array indexed by private keys. -/
+def momentKeyBuckets {A : Type} (rows : List (Nat × A)) : Std.TreeMap Nat (List A) :=
+  rows.foldr (fun (g,x) m => m.insert g (x :: (m[g]?).getD [])) ∅
+
+def momentKeyBucket {A : Type} (g : Nat) (rows : List (Nat × A)) : List A :=
+  (rows.filter (fun r => decide (r.1 = g))).map Prod.snd
+
+theorem momentKeyBuckets_lookup {A : Type} (rows : List (Nat × A)) (g : Nat) :
+    (momentKeyBuckets rows)[g]? =
+      if (momentKeyBucket g rows).isEmpty then none else some (momentKeyBucket g rows) := by
+  induction rows with
+  | nil => simp [momentKeyBuckets,momentKeyBucket]
+  | cons r rs ih =>
+    rcases r with ⟨k,x⟩
+    simp only [momentKeyBuckets,List.foldr_cons] at ih ⊢
+    rw [Std.TreeMap.getElem?_insert]
+    by_cases h : k = g
+    · subst k
+      rw [ih]
+      have hd (xs : List A) : (if xs.isEmpty then (none : Option (List A))
+          else some xs).getD [] = xs := by cases xs <;> rfl
+      simp [momentKeyBucket]
+      exact hd _
+    · have hc : compare k g ≠ .eq := by
+        simpa [compare_eq_iff_eq] using h
+      have hb : momentKeyBucket g ((k,x)::rs) = momentKeyBucket g rs := by
+        unfold momentKeyBucket
+        rw [List.filter_cons_of_neg (by simpa only [decide_eq_true_eq] using h)]
+      rw [ih,hb]
+      simp [hc]
+
+/-- A tree map's occupied entries enumerate each key once. Filtering its
+    entries for a key is exactly the corresponding optional lookup. -/
+theorem momentKeyBucket_toList {A : Type} (m : Std.TreeMap Nat A) (g : Nat) :
+    momentKeyBucket g m.toList = (m[g]?).toList := by
+  have hnd : (m.toList.map Prod.fst).Nodup := by
+    rw [Std.TreeMap.map_fst_toList_eq_keys]
+    exact m.nodup_keys
+  cases hm : m[g]? with
+  | none =>
+    apply List.eq_nil_iff_forall_not_mem.mpr
+    intro v hv
+    obtain ⟨r,hr,rfl⟩ := List.mem_map.mp hv
+    have hkey : r.1 = g := of_decide_eq_true (List.mem_filter.mp hr).2
+    have hmem := (List.mem_filter.mp hr).1
+    have hget := Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp hmem
+    rw [hkey,hm] at hget
+    contradiction
+  | some v =>
+    have hn : (g,v) ∈ m.toList := Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr hm
+    have hfilter : m.toList.filter (fun r => decide (r.1 = g)) = [(g,v)] := by
+      -- There is one entry with key g, and no other entry with the same key.
+      let rs := m.toList
+      have h (xs : List (Nat × A)) (hxs : (xs.map Prod.fst).Nodup)
+          (hv : (g,v) ∈ xs) :
+          xs.filter (fun r => decide (r.1 = g)) = [(g,v)] := by
+        induction xs with
+        | nil => simp at hv
+        | cons x xs ih =>
+          obtain ⟨hd,ht⟩ := List.nodup_cons.mp hxs
+          rcases List.mem_cons.mp hv with h | h
+          · subst x
+            have he : xs.filter (fun r => decide (r.1 = g)) = [] := by
+              apply List.eq_nil_iff_forall_not_mem.mpr
+              intro r hr
+              apply hd
+              exact List.mem_map.mpr ⟨r,(List.mem_filter.mp hr).1,
+                of_decide_eq_true (List.mem_filter.mp hr).2⟩
+            simp [he]
+          · have he : x.1 ≠ g := fun e => hd
+              (List.mem_map.mpr ⟨(g,v),h,e.symm⟩)
+            simp [he,ih ht h]
+      exact h rs hnd hn
+    simp [momentKeyBucket,hfilter]
+
+/-- The private roster yielded by grouping is exactly the occupied keys;
+    its ordering is immaterial for the rational statistic. -/
+theorem momentKeyBuckets_keys {A : Type} (rows : List (Nat × A)) :
+    (momentKeyBuckets rows).keys.Perm (rows.map Prod.fst).dedup := by
+  apply List.perm_iff_count.mpr
+  intro g
+  have hl : (momentKeyBuckets rows).keys.Nodup := (momentKeyBuckets rows).nodup_keys
+  have hr := List.nodup_dedup (rows.map Prod.fst)
+  have hmem : g ∈ (momentKeyBuckets rows).keys ↔ g ∈ rows.map Prod.fst := by
+    rw [Std.TreeMap.mem_keys,Std.TreeMap.mem_iff_isSome_getElem?,momentKeyBuckets_lookup]
+    have he : (momentKeyBucket g rows).isEmpty = false ↔ g ∈ rows.map Prod.fst := by
+      rw [List.isEmpty_eq_false_iff_exists_mem]
+      constructor
+      · rintro ⟨x,hx⟩
+        obtain ⟨r,hr,_⟩ := List.mem_map.mp hx
+        exact List.mem_map.mpr ⟨r,(List.mem_filter.mp hr).1,
+          of_decide_eq_true (List.mem_filter.mp hr).2⟩
+      · intro h
+        obtain ⟨r,hr,he⟩ := List.mem_map.mp h
+        exact ⟨r.2,List.mem_map.mpr ⟨r,List.mem_filter.mpr ⟨hr,decide_eq_true he⟩,rfl⟩⟩
+    split <;> simp_all
+  by_cases h : g ∈ rows.map Prod.fst
+  · rw [List.count_eq_one_of_mem hl (hmem.mpr h),
+      List.count_eq_one_of_mem hr (List.mem_dedup.mpr h)]
+  · rw [List.count_eq_zero_of_not_mem (fun hg => h (hmem.mp hg)),
+      List.count_eq_zero_of_not_mem (fun hg => h (List.mem_dedup.mp hg))]
+
+/-- The map lookup and reference filter agree after treating absence as
+    an empty bucket. -/
+theorem momentKeyBuckets_getD {A : Type} (rows : List (Nat × A)) (g : Nat) :
+    ((momentKeyBuckets rows)[g]?).getD [] = momentKeyBucket g rows := by
+  rw [momentKeyBuckets_lookup]
+  cases momentKeyBucket g rows <;> rfl
+
+/-- Empty inner buckets affect neither the numerator nor outer mass. -/
+theorem momentGroupedGram_filter_empty {p : Nat} (bs : List (List (Fin p → Rat)))
+    (i : Fin (p*p)) :
+    momentGroupedGram (bs.filter (fun b => !b.isEmpty)) i = momentGroupedGram bs i := by
+  have hmass : (bs.filter (fun b => !b.isEmpty)).flatten = bs.flatten := by
+    induction bs with
+    | nil => rfl
+    | cons b bs ih => cases b <;> simp [ih]
+  have hnum : momentGroupedNumerator (bs.filter (fun b => !b.isEmpty)) i =
+      momentGroupedNumerator bs i := by
+    clear hmass
+    induction bs with
+    | nil => rfl
+    | cons b bs ih =>
+      cases b <;> simp [momentGroupedNumerator,momentGroupedBucketLift,momentOuterProduct,
+        momentGroupedBucketSum] at ih ⊢ <;> rw [ih]
+  simp only [momentGroupedGram,hmass,hnum]
+
+end OpenDP
+
+/-! ## Shared inner groups -/
+
+namespace OpenDP
+
+open scoped BigOperators
+
+set_option warningAsError true
+
+/-- A distinct roster containing all occupied keys gives the same occupied
+    buckets as the executable tree map, up to ordering. -/
+theorem momentKeyBuckets_roster {A : Type} (rows : List (Nat × A)) (keys : List Nat)
+    (hk : keys.Nodup) (hc : rows.map Prod.fst ⊆ keys) :
+    ((keys.map (fun k => momentKeyBucket k rows)).filter (fun b => !b.isEmpty)).Perm
+      ((momentKeyBuckets rows).toList.map Prod.snd) := by
+  let m := momentKeyBuckets rows
+  let bucket (k : Nat) := momentKeyBucket k rows
+  have hm (k : Nat) : (!(bucket k).isEmpty) = true ↔ k ∈ m.keys := by
+    rw [Std.TreeMap.mem_keys,Std.TreeMap.mem_iff_isSome_getElem?]
+    change _ ↔ ((momentKeyBuckets rows)[k]?).isSome = true
+    rw [momentKeyBuckets_lookup]
+    change _ ↔ (if (bucket k).isEmpty then none else some (bucket k)).isSome = true
+    cases (bucket k).isEmpty <;> simp
+  let ks := keys.filter (fun k => !(bucket k).isEmpty)
+  have hp : ks.Perm m.keys := by
+    apply List.perm_iff_count.mpr
+    intro k
+    have hs : ks.Nodup := hk.filter _
+    have he : k ∈ ks ↔ k ∈ m.keys := by
+      rw [List.mem_filter,hm]
+      exact ⟨fun h => h.2,fun h => ⟨hc (List.mem_dedup.mp
+        ((momentKeyBuckets_keys rows).mem_iff.mp h)),h⟩⟩
+    by_cases h : k ∈ m.keys
+    · rw [List.count_eq_one_of_mem hs (he.mpr h),List.count_eq_one_of_mem m.nodup_keys h]
+    · rw [List.count_eq_zero_of_not_mem (fun h' => h (he.mp h')),
+        List.count_eq_zero_of_not_mem h]
+  have hfilter (ls : List Nat) : (ls.map bucket).filter (fun b => !b.isEmpty) =
+      (ls.filter (fun k => !(bucket k).isEmpty)).map bucket := by
+    induction ls with
+    | nil => rfl
+    | cons k ls ih =>
+      simp only [List.map_cons,List.filter_cons]
+      cases (bucket k).isEmpty <;> simp [ih]
+  have hvalues : m.keys.map bucket = m.toList.map Prod.snd := by
+    rw [← Std.TreeMap.map_fst_toList_eq_keys,List.map_map]
+    apply List.map_congr_left
+    intro entry hent
+    have hget := Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp hent
+    have hb := momentKeyBuckets_getD rows entry.1
+    change (m[entry.1]?).getD [] = bucket entry.1 at hb
+    rw [hget,Option.getD_some] at hb
+    exact hb.symm
+  rw [hfilter keys,← hvalues]
+  exact hp.map bucket
+
+/-- A distinct covering roster retains each row exactly once. In
+    particular the sum of inner masses is the complete outer mass. -/
+theorem momentKeyRoster_mass {A : Type} (rows : List (Nat × A)) (keys : List Nat)
+    (hk : keys.Nodup) (hc : rows.map Prod.fst ⊆ keys) :
+    (keys.map (fun k => momentKeyBucket k rows)).flatten.length = rows.length := by
+  simp only [List.length_flatten,List.map_map,Function.comp_def]
+  induction rows with
+  | nil => simp [momentKeyBucket]
+  | cons r rs ih =>
+    have hr : r.1 ∈ keys := hc (by simp)
+    have ht : rs.map Prod.fst ⊆ keys := fun _ h => hc (by simp [h])
+    have he (ks : List Nat) :
+        (ks.map (fun k => (momentKeyBucket k (r::rs)).length)).sum =
+          ks.count r.1+(ks.map (fun k => (momentKeyBucket k rs).length)).sum := by
+      induction ks with
+      | nil => simp
+      | cons k ks hks =>
+        have hl : (momentKeyBucket k (r::rs)).length =
+            if r.1 = k then (momentKeyBucket k rs).length+1
+            else (momentKeyBucket k rs).length := by
+          by_cases h : r.1 = k <;> simp [momentKeyBucket,h]
+        simp only [List.map_cons,List.sum_cons,List.count_cons,hks,hl]
+        by_cases h : r.1 = k
+        · simp [h]; omega
+        · simp [h,Ne.symm h]; omega
+    rw [he,List.count_eq_one_of_mem hk hr,ih ht]
+    simp [Nat.add_comm]
+
+/-- The list of occupied inner buckets, given rows keyed by the inner key. -/
+def momentSharedInner {p : Nat} (rows : List (Nat × (Fin p → Rat))) (i : Fin (p*p)) : Rat :=
+  momentGroupedGram ((momentKeyBuckets rows).toList.map Prod.snd) i
+
+theorem momentSharedInner_roster {p : Nat} (rows : List (Nat × (Fin p → Rat)))
+    (keys : List Nat) (hk : keys.Nodup) (hc : rows.map Prod.fst ⊆ keys) (i : Fin (p*p)) :
+    momentSharedInner rows i = momentGroupedGram (keys.map (fun k => momentKeyBucket k rows)) i := by
+  rw [← momentGroupedGram_filter_empty]
+  unfold momentSharedInner
+  exact momentGroupedGram_perm _ _ (momentKeyBuckets_roster rows keys hk hc).symm i
+
+theorem momentKeyBucket_perm {A : Type} (xs ys : List (Nat × A)) (hp : xs.Perm ys) (k : Nat) :
+    (momentKeyBucket k xs).Perm (momentKeyBucket k ys) := by
+  unfold momentKeyBucket
+  exact (hp.filter _).map _
+
+/-- A permutation inside each corresponding bucket preserves the normalized
+    Gram, including its denominator. -/
+theorem momentGroupedGram_congr {p : Nat} (as bs : List (List (Fin p → Rat)))
+    (h : List.Forall₂ List.Perm as bs) (i : Fin (p*p)) :
+    momentGroupedGram as i = momentGroupedGram bs i := by
+  have hb (xs ys : List (Fin p → Rat)) (hp : xs.Perm ys) :
+      momentGroupedBucketLift xs i = momentGroupedBucketLift ys i := by
+    have hs : momentGroupedBucketSum xs = momentGroupedBucketSum ys := by
+      funext j
+      exact (hp.map (fun x => x j)).sum_eq
+    simp [momentGroupedBucketLift,hs]
+  have hnum : momentGroupedNumerator as i = momentGroupedNumerator bs i := by
+    induction h with
+    | nil => rfl
+    | cons hp _ ih =>
+      simp only [momentGroupedNumerator,List.map_cons,List.sum_cons] at ih ⊢
+      rw [hb _ _ hp,ih]
+  have hmass : as.flatten.length = bs.flatten.length := by
+    clear hnum
+    induction h with
+    | nil => rfl
+    | cons hp _ ih => simp only [List.flatten_cons,List.length_append,hp.length_eq,ih]
+  simp only [momentGroupedGram,hnum,hmass]
+
+theorem momentSharedInner_perm {p : Nat} (xs ys : List (Nat × (Fin p → Rat)))
+    (hp : xs.Perm ys) (i : Fin (p*p)) : momentSharedInner xs i = momentSharedInner ys i := by
+  let keys := (xs.map Prod.fst).dedup
+  have hcover : xs.map Prod.fst ⊆ keys := fun _ h => List.mem_dedup.mpr h
+  have hy : ys.map Prod.fst ⊆ keys := fun _ h => hcover ((hp.map Prod.fst).mem_iff.mpr h)
+  rw [momentSharedInner_roster xs keys (List.nodup_dedup _) hcover,
+    momentSharedInner_roster ys keys (List.nodup_dedup _) hy]
+  apply momentGroupedGram_congr
+  induction keys with
+  | nil => exact .nil
+  | cons k ks ih => exact .cons (momentKeyBucket_perm xs ys hp k) ih
+
+/-- Put the edited inner bucket (possibly empty) first on a shared roster. -/
+theorem momentSharedInner_insert_eq {p : Nat} (rows : List (Nat × (Fin p → Rat)))
+    (r : Nat × (Fin p → Rat)) :
+    ∃ (bucket : List (Fin p → Rat)) (rest : List (List (Fin p → Rat))),
+      (∀ i, momentSharedInner (r::rows) i - momentSharedInner rows i =
+        momentGroupedGram ((r.2::bucket)::rest) i - momentGroupedGram (bucket::rest) i) ∧
+      (∀ x ∈ (bucket::rest).flatten, ∃ y ∈ rows, y.2 = x) := by
+  let ks := ((rows.map Prod.fst).dedup).filter (· != r.1)
+  let keys := r.1 :: ks
+  have hnot : r.1 ∉ ks := by simp [ks]
+  have hk : keys.Nodup := List.nodup_cons.mpr ⟨hnot,(List.nodup_dedup _).filter _⟩
+  have hc : rows.map Prod.fst ⊆ keys := by
+    intro k h
+    by_cases he : k = r.1
+    · simp [keys,he]
+    · simp [keys,ks,he,h]
+  have hc' : (r::rows).map Prod.fst ⊆ keys := by
+    intro k h
+    rcases List.mem_cons.mp h with h | h
+    · simp [keys,h]
+    · exact hc h
+  let bucket := momentKeyBucket r.1 rows
+  let rest := ks.map (fun k => momentKeyBucket k rows)
+  have hhead : momentKeyBucket r.1 (r::rows) = r.2 :: bucket := by simp [momentKeyBucket,bucket]
+  have hrest : ks.map (fun k => momentKeyBucket k (r::rows)) = rest := by
+    apply List.map_congr_left
+    intro k hk'
+    have he : r.1 ≠ k := fun h => hnot (h ▸ hk')
+    simp [momentKeyBucket,he]
+  have hdiff (i : Fin (p*p)) :
+      momentSharedInner (r::rows) i-momentSharedInner rows i =
+        momentGroupedGram ((r.2::bucket)::rest) i-momentGroupedGram (bucket::rest) i := by
+    rw [momentSharedInner_roster _ keys hk hc',momentSharedInner_roster _ keys hk hc]
+    simp only [keys,List.map_cons,hhead,hrest,bucket,rest]
+  refine ⟨bucket,rest,hdiff,?_⟩
+  intro x hx
+  obtain ⟨bs,hbs,hx'⟩ := List.mem_flatten.mp hx
+  have hb : bs ∈ keys.map (fun k => momentKeyBucket k rows) := by
+    simpa only [keys,List.map_cons,bucket,rest] using hbs
+  obtain ⟨k,_,rfl⟩ := List.mem_map.mp hb
+  obtain ⟨y,hy,rfl⟩ := List.mem_map.mp hx'
+  exact ⟨y,(List.mem_filter.mp hy).1,rfl⟩
+
+theorem momentSharedInner_insert_energy {p : Nat} (rows : List (Nat × (Fin p → Rat)))
+    (r : Nat × (Fin p → Rat)) (R : Rat) (hR : 0 ≤ R)
+    (hr : (List.ofFn (fun i => (r.2 i)^2)).sum ≤ R^2)
+    (ho : ∀ x ∈ rows, (List.ofFn (fun i => (x.2 i)^2)).sum ≤ R^2) :
+    (List.ofFn (fun i => (momentSharedInner (r::rows) i-momentSharedInner rows i)^2)).sum ≤
+      (3*R^2)^2 := by
+  obtain ⟨bucket,rest,hdiff,hsub⟩ := momentSharedInner_insert_eq rows r
+  simp only [hdiff]
+  apply momentGroupedGram_insert_energy bucket rest r.2 R hR hr
+  intro x hx
+  obtain ⟨y,hy,rfl⟩ := hsub x hx
+  exact ho y hy
+
+/-- Sum one scalar per occupied bucket, with a proof-only roster. -/
+theorem momentKeySum_roster {A : Type} (rows : List (Nat × A)) (keys : List Nat)
+    (hk : keys.Nodup) (hc : rows.map Prod.fst ⊆ keys) (f : List A → Rat) (hf : f [] = 0) :
+    ((momentKeyBuckets rows).toList.map (fun e => f e.2)).sum =
+      (keys.map (fun k => f (momentKeyBucket k rows))).sum := by
+  have h (bs : List (List A)) :
+      (bs.map f).sum = ((bs.filter (fun b => !b.isEmpty)).map f).sum := by
+    induction bs with
+    | nil => rfl
+    | cons b bs ih => cases b <;> simp [hf,ih]
+  have hp := ((momentKeyBuckets_roster rows keys hk hc).map f).sum_eq
+  calc
+    _ = (((momentKeyBuckets rows).toList.map Prod.snd).map f).sum := by rw [List.map_map]; rfl
+    _ = (((keys.map (fun k => momentKeyBucket k rows)).filter (fun b => !b.isEmpty)).map f).sum := hp.symm
+    _ = _ := by rw [← h,List.map_map]; rfl
+
+/-- Each row has an outer key and an explicit inner key. The outer mass
+    is shared by all inner buckets, including buckets shared by people. -/
+def momentSharedGram {p : Nat} (rows : List (Nat × (Nat × (Fin p → Rat))))
+    (i : Fin (p*p)) : Rat :=
+  ((momentKeyBuckets rows).toList.map (fun e => momentSharedInner e.2 i)).sum
+
+theorem momentSharedInner_empty {p : Nat} (i : Fin (p*p)) : momentSharedInner [] i = 0 := by
+  rw [momentSharedInner_roster [] [] (by simp) (by simp)]
+  simp [momentGroupedGram]
+
+theorem momentSharedGram_roster {p : Nat} (rows : List (Nat × (Nat × (Fin p → Rat))))
+    (keys : List Nat) (hk : keys.Nodup) (hc : rows.map Prod.fst ⊆ keys) (i : Fin (p*p)) :
+    momentSharedGram rows i = (keys.map (fun k => momentSharedInner (momentKeyBucket k rows) i)).sum :=
+  momentKeySum_roster rows keys hk hc (fun rs => momentSharedInner rs i) (momentSharedInner_empty i)
+
+theorem momentSharedGram_perm {p : Nat} (xs ys : List (Nat × (Nat × (Fin p → Rat))))
+    (hp : xs.Perm ys) (i : Fin (p*p)) : momentSharedGram xs i = momentSharedGram ys i := by
+  let keys := (xs.map Prod.fst).dedup
+  have hc : xs.map Prod.fst ⊆ keys := fun _ h => List.mem_dedup.mpr h
+  have hy : ys.map Prod.fst ⊆ keys := fun _ h => hc ((hp.map Prod.fst).mem_iff.mpr h)
+  rw [momentSharedGram_roster _ keys (List.nodup_dedup _) hc,
+    momentSharedGram_roster _ keys (List.nodup_dedup _) hy]
+  congr 1
+  exact List.map_congr_left (fun k _ => momentSharedInner_perm _ _ (momentKeyBucket_perm xs ys hp k) i)
+
+theorem momentSharedGram_empty {p : Nat} (i : Fin (p*p)) : momentSharedGram [] i = 0 := by
+  rw [momentSharedGram_roster [] [] (by simp) (by simp)]
+  rfl
+
+/-- One row changes only its outer group. -/
+theorem momentSharedGram_cons_eq {p : Nat} (rows : List (Nat × (Nat × (Fin p → Rat))))
+    (r : Nat × (Nat × (Fin p → Rat))) (i : Fin (p*p)) :
+    momentSharedGram (r::rows) i - momentSharedGram rows i =
+      momentSharedInner (r.2 :: momentKeyBucket r.1 rows) i -
+        momentSharedInner (momentKeyBucket r.1 rows) i := by
+  let keys := ((r::rows).map Prod.fst).dedup
+  have hc : (r::rows).map Prod.fst ⊆ keys := fun _ h => List.mem_dedup.mpr h
+  have ho' : rows.map Prod.fst ⊆ keys := fun _ h => hc (by simp [h])
+  have hk : r.1 ∈ keys := hc (by simp)
+  rw [momentSharedGram_roster _ keys (List.nodup_dedup _) hc,
+    momentSharedGram_roster _ keys (List.nodup_dedup _) ho']
+  let f (rs : List (Nat × (Nat × (Fin p → Rat)))) := momentSharedInner (rs.map Prod.snd) i
+  have h := momentGroupSum_cons keys (List.nodup_dedup _) Prod.fst f rows r
+  have he (a b : Nat) : (a == b) = decide (a = b) := by by_cases h : a = b <;> simp [h]
+  simpa only [hk,ite_true,momentGroupMap,f,momentKeyBucket,he,List.map_cons] using h
+
+theorem momentSharedGram_cons_energy {p : Nat} (rows : List (Nat × (Nat × (Fin p → Rat))))
+    (r : Nat × (Nat × (Fin p → Rat))) (R : Rat) (hR : 0 ≤ R)
+    (hr : (List.ofFn (fun i => (r.2.2 i)^2)).sum ≤ R^2)
+    (ho : ∀ x ∈ rows, (List.ofFn (fun i => (x.2.2 i)^2)).sum ≤ R^2) :
+    (List.ofFn (fun i => (momentSharedGram (r::rows) i-momentSharedGram rows i)^2)).sum ≤
+      (3*R^2)^2 := by
+  simp only [momentSharedGram_cons_eq]
+  apply momentSharedInner_insert_energy _ _ R hR hr
+  intro x hx
+  obtain ⟨y,hy,rfl⟩ := List.mem_map.mp hx
+  exact ho y (List.mem_filter.mp hy).1
+
+/-- Adding a whole bounded record telescopes over its rows, no matter how
+    many groups and already occupied inner buckets it touches. -/
+theorem momentSharedGram_append_energy {p : Nat}
+    (unit rows : List (Nat × (Nat × (Fin p → Rat)))) (R : Rat) (hR : 0 ≤ R)
+    (hu : ∀ x ∈ unit, (List.ofFn (fun i => (x.2.2 i)^2)).sum ≤ R^2)
+    (ho : ∀ x ∈ rows, (List.ofFn (fun i => (x.2.2 i)^2)).sum ≤ R^2) :
+    (List.ofFn (fun i => (momentSharedGram (unit++rows) i-momentSharedGram rows i)^2)).sum ≤
+      (3*(unit.length : Rat)*R^2)^2 := by
+  induction unit with
+  | nil => simp
+  | cons r rs ih =>
+    have ht := ih (fun x hx => hu x (by simp [hx]))
+    have hl := momentSharedGram_cons_energy (rs++rows) r R hR (hu r (by simp))
+      (fun x hx => (List.mem_append.mp hx).elim (fun h => hu x (by simp [h])) (ho x))
+    have he := momentAddScaledEnergy_le
+      (fun i => momentSharedGram (r::(rs++rows)) i-momentSharedGram (rs++rows) i)
+      (fun i => momentSharedGram (rs++rows) i-momentSharedGram rows i)
+      1 1 (3*R^2) (3*(rs.length : Rat)*R^2) (by positivity) (by positivity) hl ht
+    simp only [abs_one,one_mul] at he
+    have hdiff (i : Fin (p*p)) : momentSharedGram ((r::rs)++rows) i-momentSharedGram rows i =
+        (momentSharedGram (r::(rs++rows)) i-momentSharedGram (rs++rows) i)+
+          (momentSharedGram (rs++rows) i-momentSharedGram rows i) := by simp only [List.cons_append]; ring
+    rw [show 3*((r::rs).length : Rat)*R^2 = 3*R^2+3*(rs.length : Rat)*R^2 by
+      simp only [List.length_cons,Nat.cast_add,Nat.cast_one]; ring]
+    simpa only [hdiff] using he
 
 end OpenDP

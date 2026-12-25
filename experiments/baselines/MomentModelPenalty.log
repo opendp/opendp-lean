@@ -1,0 +1,13 @@
+| check | ok | detail |
+|---|---|---|
+| orthogonal, lasso α = 1: soft threshold (2, 0), intercept 1, active set 1 | true | (some #[#[2.000000, 0.000000]]) |
+| orthogonal, elastic net α = 1, ρ = 1/2: (5/3, 0) | true | (some #[#[1.666667, 0.000000]]) |
+| correlated design, 7 (α, ρ) pairs: KKT recomputed from the raw rows ≤ 1e-10 | true | max violation 0.000000; active sets [3, 1, 1, 3, 2, 1, 3] |
+| α = 0: least squares | true | (some #[#[2.200000, -1.000000, 0.100000]]) vs (some #[#[2.200000, -1.000000, 0.100000]]) |
+| ρ = 0, α = 1/4: ridge with penalty α·m = 6 on the unnormalized Gram | true | (some #[#[1.057787, 0.039062, 0.044437]]) vs (some #[#[1.057787, 0.039062, 0.044437]]) |
+| α = 10 ≥ α_max: all zero, intercept = mean y | true | (some #[0.942063]) |
+| two responses: each satisfies its KKT conditions | true | (some 0.000000) |
+| no intercept: uncentered KKT conditions, intercept 0 | true | (some 0.000000) |
+| weight: KKT conditions of the replicated rows | true | (some 0.000000) |
+| noisy release (draws perturbed by up to 0.01): certified state satisfies the KKT conditions on the released Gram (or no state) | true | (some #[#[1.746186, -0.240295, 0.122484], #[2.758070, -0.858280, 0.277987]]), violation (some 0.000000) |
+exit 0

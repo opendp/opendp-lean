@@ -113,6 +113,75 @@ section_extreme <- function() {
     }
 }
 
+# Packing clamps each numeric column to its bound; membership still checks the bounds.
+section_clamp <- function() {
+    m <- dp_model(list(m="y ~ x"), columns=c(x=4, y=16), max_rows=4)
+    f <- attr(exact(m, data.frame(x=c(5, -9), y=c(-20, 3))), "release")
+    check("out-of-bound values are clamped when packing: Σx = 4 - 4 = 0", release_read(f, "m", "x")[["value"]] == 0)
+    check("clamped Σy = -16 + 3 = -13", release_read(f, "m", "y")[["value"]] == -13)
+    check("a NaN is refused, not clamped", raises(exact(m, data.frame(x=NaN, y=1))))
+    check("an infinity is refused, not clamped", raises(exact(m, data.frame(x=Inf, y=1))))
+    check("membership still rejects out-of-bound rows", !member(space_domain(m$space), list(list(5, 1))))
+    check("membership accepts in-bound rows", member(space_domain(m$space), list(list(4, 1))))
+    p <- dp_model(list(m="y ~ x"), columns=c(x=4, y=16), max_rows=2, nonnegative="x")
+    g <- attr(exact(p, data.frame(x=c(-3, 7), y=c(1, 1))), "release")
+    check("a nonnegative column clamps to [0, bound]", release_read(g, "m", "x")[["value"]] == 4)
+}
+
+# Response clips, statistic reads, recursive forecasts, preview and messages.
+section_improvements <- function() {
+    x <- c(-2, -1, 0, 1, 2, 3)
+    d <- data.frame(x = x, y = 3 + 2 * x + (-1)^(0:5) * 4, z = -1 - x + (0:5) %% 3)
+    cols <- c(x = 3, y = 20, z = 10)
+    cc <- c(1, -2); ss <- c(2, 3)
+    m <- dp_model(list(m = list("y + z ~ x", list(response_clip = list(radius = 1.5, center = cc, scale = ss)))),
+                  columns = cols, max_rows = 6)
+    s <- exact(m, d)$m$states[[1L]]
+    U <- sweep(sweep(cbind(d$y, d$z), 2, cc), 2, ss, "/")
+    norms <- sqrt(rowSums(U^2))
+    U <- U * ifelse(norms > 1.5, 1.5 / norms, 1)
+    beta <- qr.solve(cbind(1, x), U)
+    check("R response clip: intercepts c + s·a", close(s$intercept, cc + ss * beta[1, ], 1e-9))
+    check("R response clip: slopes s·b", close(vapply(s$coefficients, `[[`, 0, 1), ss * beta[2, ], 1e-9))
+
+    r <- model_fit(dp_model(list(m = list("y ~ x", list(response_gram = TRUE))), columns = cols, max_rows = 6),
+                   d, ROW, scale = 1)
+    rel <- attr(r, "release")
+    j <- release_read_joint(rel, "m", list("x", c("x", "y"), "x"))
+    v <- vapply(list("x", c("x", "y"), "x"), function(p) release_read(rel, "m", p)[["variance"]], 0)
+    check("R joint read: variances on the diagonal", close(diag(j$covariance), v, 0))
+    check("R joint read: a statistic read twice", j$covariance[1, 3] == j$covariance[1, 1])
+    g <- data.frame(d, id = (0:5) %% 2)
+    w <- dp_model(list(w = "y ~ x + absorb(id)"), columns = cols, keys = list(id = "equality"), max_rows = 6)
+    got <- release_read(attr(exact(w, g), "release"), "w", by = "id", left = "x", right = "y")[["value"]]
+    want <- sum(vapply(0:1, function(k) sum(g$x[g$id == k]) * sum(g$y[g$id == k]) / sum(g$id == k), 0))
+    check("R per-group read Σ_g (Σx)(Σy)/n_g", abs(got - want) < 1e-12)
+
+    groups <- list(list(c(0, 1), c(1, 2), c(2, 4), c(4, 8)), list(c(0, 3), c(2, 5), c(3, 6), c(3, 9), c(4, 7), c(5, 0)),
+                   list(c(0, -1), c(1, 0), c(2, 3), c(3, 2)))
+    rows <- do.call(rbind, lapply(seq_along(groups), function(p)
+        do.call(rbind, lapply(groups[[p]], function(ty) data.frame(id = p - 1, slot = ty[[1L]], y = ty[[2L]])))))
+    ar <- dp_model(list(ar1 = "y ~ lag(y,1)"), columns = c(y = 9), keys = list(id = "equality", slot = "index"),
+                   max_rows = 24, invariants = list(list(by = "slot", key_range = 6), list(by = "id", max_length = 6)),
+                   series = list("id", "slot"), response_gram = TRUE)
+    fit <- exact(ar, rows)
+    future <- data.frame(id = 9, slot = 0:3, y = c(1, 0, 0, 0))
+    one <- 32/15 - .15; two <- 32/15 - .15 * one; three <- 32/15 - .15 * two
+    check("R recursive forecast, three steps",
+          close(fit_predict(fit, "ar1", future, forecast = 2:4)[2:4], c(one, two, three), 1e-14))
+
+    pm <- dp_model(list(m = list("y ~ x", list(response_gram = TRUE))), columns = cols, max_rows = 6)
+    p <- model_preview(pm, scale = 1)
+    check("R preview: the sd of Σx·y is the read's noise sd",
+          abs(p$statistics$m[["the sum of x·y"]] - sqrt(release_read(rel, "m", "x", "y")[["variance"]])) < 1e-9)
+    calibrated <- model_preview(pm, bounds = ROW, privacy_loss = loss_of(rho = .5))
+    fitted <- model_fit(pm, d, ROW, privacy_loss = loss_of(rho = .5))
+    check("R preview: the calibrated scale is the one fit uses", calibrated$scale == attr(fitted, "release")$scale)
+    huge <- dp_model(list(s = "y ~ x:x"), columns = c(x = 2^600, y = 1), max_rows = 2)
+    why <- tryCatch({ model_plan(huge); "" }, error = conditionMessage)
+    check("R refusal names the product and the reason", grepl("x·x", why, fixed = TRUE) && grepl("too large", why))
+}
+
 # P3. Instrumental variables (r_api.R 260-360).
 section_iv <- function() {
     rows <- expand.grid(x=c(-1,1), z1=c(-1,1), z2=c(-1,1), v=c(-1,1))
@@ -1108,7 +1177,7 @@ section_clip_contrast <- function() {
               close(fit_contrast(exact(m, d), "c", list("1"=.25, x=1, z=-.5))[["value"]], sum(a * coef(lm(y ~ x + z, d))), 1e-12))
         nf <- model_fit(m, d, ROW, scale=.001)
         if (nf$c$ok) {
-            cov <- do.call(rbind, lapply(nf$c$noise_covariance, unlist))
+            cov <- nf$c$noise_covariance
             v <- fit_contrast(nf, "c", list("1"=.25, x=1, z=-.5))
             check(sprintf("noisy contrast: value a·β, se √(aᵀΣa) (fixed=%s)", fixed),
                   close(v[["value"]], sum(a * coefs(nf$c)), 1e-12) && close(v[["se"]], sqrt(drop(a %*% cov %*% a)), 1e-12))
@@ -1136,10 +1205,180 @@ section_clip_contrast <- function() {
           raises(fit_contrast(exact(dp_model(list(c="y ~ x"), columns=c(x=3,y=8), max_rows=6), d), "c", list(x=1))))
 }
 
+section_moment_estimators <- function() {
+    set.seed(3)
+    n <- 30
+    g <- c("A", "B", "C")[(0:(n - 1)) %% 3 + 1]
+    X <- matrix(round(pmin(pmax(rnorm(3 * n), -2.9), 2.9), 3), n, 3)
+    X[g == "B", 1] <- X[g == "B", 1] + 1
+    y0 <- round(X %*% c(1, -.5, .3) + .2 * rnorm(n), 3); y1 <- round(X %*% c(.2, .4, -.6) + .2 * rnorm(n), 3)
+    d <- data.frame(x0 = X[, 1], x1 = X[, 2], x2 = X[, 3], y0 = y0, y1 = y1, g = g)
+    cols <- c(x0 = 3, x1 = 3, x2 = 3, y0 = 9, y1 = 9, g = NA)
+    fac <- list(g = list(levels = c("A", "B", "C")))
+    est <- function(e, f = "x0 ~ x0 + x1 + x2")
+        exact(dp_model(list(m = list(f, list(estimator = e))), columns = cols, factors = fac, max_rows = n), d)$m
+    s <- est(list(covariance = 0))
+    check("R covariance = cov(X)·(n−1)/n", close(s$covariance, cov(X) * (n - 1) / n, 1e-12))
+    s <- est(list(lda = "g"))
+    mu <- t(sapply(c("A", "B", "C"), function(k) colMeans(X[g == k, ])))
+    Sw <- Reduce(`+`, lapply(c("A", "B", "C"), function(k) { Z <- sweep(X[g == k, ], 2, mu[k, ]); t(Z) %*% Z })) / n
+    check("R LDA: class means", close(s$means, unname(mu), 1e-12))
+    check("R LDA: coefficients Σ⁻¹μ_k", close(s$coefficients, unname(t(solve(Sw, t(mu)))), 1e-9))
+    s <- est(list(pls = 3L), "y0 + y1 ~ x0 + x1 + x2")
+    ols <- qr.solve(cbind(1, X), cbind(y0, y1))
+    check("R PLS with every component = least squares", close(s$coefficients, unname(t(ols[-1, ])), 1e-9))
+    s <- exact(dp_model(list(m = list("y0 ~ x0 + x1", list(standard_errors = TRUE))), columns = cols,
+                        factors = fac, max_rows = n), d)$m
+    want <- summary(stats::lm(y0 ~ x0 + x1, data = d))$coefficients[, 2]
+    check("R standard errors on an exact release = lm", close(s$standard_errors, unname(want), 1e-9))
+}
+
+section_options <- function() {
+    cols <- c(x = 3, y = 20)
+    d <- data.frame(x = c(-2, -1, 0, 1, 2, 3), y = c(7, -3, 7, 1, 11, 5))
+    err <- tryCatch({ model_fit(dp_model(list(m = list("y ~ x", list(weights = "x"))), columns = cols,
+                                         max_rows = 6), d, ROW, scale = 0); "" },
+                    error = function(e) conditionMessage(e))
+    check("R: an unknown option is refused by name", grepl("unknown equation option 'weights'", err, fixed = TRUE))
+    s <- exact(dp_model(list(m = list("y ~ x", list(clip = list(radius = 1e6, center = 0, scale = 2)))),
+                        columns = cols, max_rows = 6), d)$m
+    check("R: a bare center and scale read as lists of one", isTRUE(s$ok) && close(s$coefficients[["x"]], coef(lm(y ~ x, d))[["x"]], 1e-9))
+    fit1 <- function(penalty) exact(dp_model(list(m = list("y ~ x", list(penalty = penalty))), columns = cols, max_rows = 6), d)$m
+    lasso <- fit1(list(lasso = 0.5))
+    check("R: adaptive weights of one (a bare value) = lasso",
+          close(fit1(list(adaptive = list(0.5, 1)))$coefficients, lasso$coefficients, 1e-12))
+    check("R: elastic net with l1 ratio 1 = lasso",
+          close(fit1(list(elastic_net = c(0.5, 1)))$coefficients, lasso$coefficients, 1e-12))
+    m <- dp_model(list(m = "y ~ x"), columns = cols, max_rows = 6)
+    err <- tryCatch({ exact(m, d, list(m = list("y ~ x", list(weights = "x")))); "" }, error = function(e) conditionMessage(e))
+    check("R: a refit with an unknown option names it", grepl("unknown equation option 'weights'", err, fixed = TRUE))
+}
+
+section_sugar_effects <- function() {
+    x <- c(-2, -1, 0, 1, 2, 3, .5, -1.5)
+    z <- -1 - x + (0:7) %% 3
+    y <- 3 + 2 * x - .5 * x^2 + (-1)^(0:7) * .25
+    d <- data.frame(x = x, z = z, y = y)
+    cols <- c(x = 3, z = 6, y = 20)
+    fit1 <- function(f, ...) exact(dp_model(list(m = list(f, list(...))), columns = cols, max_rows = 8), d)$m
+    p <- fit1("y ~ poly(x, 2)")
+    check("R: poly(x, 2) = lm on raw powers", close(coefs(p), coef(lm(y ~ poly(x, 2, raw = TRUE), d)), 1e-9))
+    check("R: poly(x, 2) = x + I(x^2), same fit", isTRUE(p$ok) && length(p$coefficients) == 2 &&
+          identical(p$coefficients, fit1("y ~ x + I(x^2)")$coefficients))
+    check("R: I(x*z) = lm(y ~ x + I(x*z))", close(coefs(fit1("y ~ x + I(x*z)")), coef(lm(y ~ x + I(x * z), d)), 1e-9))
+    xz <- fit1("y ~ x/z")
+    check("R: x/z = x + x:z", isTRUE(xz$ok) && length(xz$coefficients) == 2 &&
+          identical(xz$coefficients, fit1("y ~ x + x:z")$coefficients))
+    f <- exact(dp_model(list(m = list("y ~ x + z", list(standard_errors = TRUE, variances = TRUE, response_gram = TRUE))),
+                        columns = cols, max_rows = 8), d)
+    l <- lm(y ~ x + z, d)
+    V <- vcov(l)
+    v <- fit_contrast(f, "m", list(x = 1, z = -1), covariance = "total")
+    a <- c(0, 1, -1)
+    check("R: contrast with the total covariance = lm", close(v[["value"]], sum(a * coef(l)), 1e-9) &&
+          close(v[["se"]], sqrt(drop(t(a) %*% V %*% a)), 1e-9))
+    w <- fit_wald(f, "m", list(c(x = 1), list(c(z = 1), .5)))
+    L <- rbind(c(0, 1, 0), c(0, 0, 1))
+    dd <- L %*% coef(l) - c(0, .5)
+    W <- drop(t(dd) %*% solve(L %*% V %*% t(L)) %*% dd)
+    check("R: Wald statistic and df = lm", close(w$statistic, W, 1e-8 * W) && w$df == 2)
+    check("R: Wald p-value = pchisq", close(w$p_value, pchisq(W, 2, lower.tail = FALSE), 1e-12))
+    at <- data.frame(x = c(-1, 0, 2), z = 1, y = 0)
+    e <- fit_effects(f, "m", at)
+    pr <- predict(l, at, se.fit = TRUE)
+    check("R: effects = predict(lm, se.fit = TRUE)", close(e$prediction, pr$fit, 1e-9) && close(e$se, pr$se.fit, 1e-9))
+    check("R: R² = summary(lm)", close(f$m$diagnostics$r_squared, summary(l)$r.squared, 1e-9))
+    check("R: an unknown term is refused", raises(fit_contrast(f, "m", list(w = 1))))
+    d$o <- (0:7) * .5
+    fo <- exact(dp_model(list(m = list("y ~ x + offset(o)", list(variances = TRUE))), columns = c(cols, o = 4),
+                         max_rows = 8), d)
+    at2 <- data.frame(x = c(-1, 0, 2), z = 0, y = 0, o = c(.5, 1, 3))
+    eo <- fit_effects(fo, "m", at2, covariance = "noise")
+    A <- cbind(1, at2$x)
+    check("R: effects with an offset = fit_predict, SEs without the offset column",
+          close(eo$prediction, fit_predict(fo, "m", at2), 1e-9) &&
+          close(eo$se, sqrt(pmax(diag(A %*% fo$m$noise_covariance %*% t(A)), 0)), 1e-12))
+}
+
+section_priors <- function() {
+    x <- c(-2, -1, 0, 1, 2, 3, .5, -1.5)
+    z <- -1 - x + (0:7) %% 3
+    y <- 3 + 2 * x - z + (-1)^(0:7) * .5
+    d <- data.frame(x = x, z = z, y = y)
+    cols <- c(x = 3, z = 6, y = 20)
+    fit1 <- function(...) exact(dp_model(list(m = list("y ~ x + z", list(response_gram = TRUE, ...))),
+                                         columns = cols, max_rows = 8), d)$m
+    X <- cbind(1, x, z)
+    m <- c(1.5, -.5); sd <- c(.4, 2); sigma <- .8
+    D <- diag(c(0, 1 / sd^2))
+    A <- crossprod(X) / sigma^2 + D
+    V <- solve(A)
+    mean <- drop(V %*% (crossprod(X, y) / sigma^2 + D %*% c(0, m)))
+    s <- fit1(prior = list(mean = m, sd = sd, sigma = sigma))
+    check("R: prior posterior mean = conjugate", close(coefs(s), mean, 1e-9))
+    check("R: prior posterior covariance = conjugate (exact release)", close(s$posterior$covariance, V, 1e-9))
+    check("R: prior N(0, .5²), σ = 1 = ridge 4",
+          close(coefs(fit1(prior = list(sd = .5, sigma = 1))), coefs(fit1(penalty = list(ridge = 4))), 1e-9))
+    l <- lm(y ~ x + z, d)
+    check("R: σ from the release = lm's residual standard error",
+          close(fit1(prior = list(mean = m, sd = sd))$posterior$sigma, summary(l)$sigma, 1e-9))
+}
+
+section_splines <- function() {
+    x <- c(seq(-3, 3, length.out = 21), 3, -.4, 1.7)
+    y <- sin(x) + ((seq_along(x) * 7) %% 5 - 2) / 20
+    d <- data.frame(x = x, y = y)
+    fit1 <- function(formula) exact(dp_model(list(m = formula), columns = c(x = 3, y = 5), max_rows = 30), d)$m
+    s <- fit1("y ~ bs(x, knots = c(-1, 0.5), Boundary.knots = c(-3, 3))")
+    l <- lm(y ~ splines::bs(x, knots = c(-1, .5), Boundary.knots = c(-3, 3)), d)
+    check("R: bs(x, knots, Boundary.knots) = lm(y ~ splines::bs(...))", close(coefs(s), unname(coef(l)), 1e-8))
+    s <- fit1("y ~ bs(x, knots = c(-1.5, 0, 1.5), degree = 2)")
+    l <- lm(y ~ splines::bs(x, knots = c(-1.5, 0, 1.5), degree = 2, Boundary.knots = c(-3, 3)), d)
+    check("R: bs(x, degree = 2) with the column bound as boundary = splines::bs", close(coefs(s), unname(coef(l)), 1e-8))
+    # s(x, k = 6, sp = 2): the cubic basis with two even interior knots and λ D'D
+    X <- cbind(1, splines::bs(x, knots = c(-1, 1), Boundary.knots = c(-3, 3)))
+    D <- diff(diag(6), differences = 2)[, -1]
+    P <- matrix(0, 6, 6); P[-1, -1] <- 2 * crossprod(D)
+    s <- fit1("y ~ s(x, k = 6, sp = 2)")
+    check("R: s(x, k, sp) = solve(X'X + λD'D, X'y)", close(coefs(s), drop(solve(crossprod(X) + P, crossprod(X, y))), 1e-8))
+}
+
+section_distributional <- function() {
+    set.seed(5)
+    n <- 45
+    x <- runif(n, -2, 2); z <- runif(n, -1, 1); sx <- round(runif(n, .2, .5), 2)
+    g <- rep(c("A", "B", "C"), length.out = n)
+    xo <- pmin(pmax(x + sx * rnorm(n), -4), 4)
+    y <- pmin(pmax(1 + 2 * x - z + .3 * rnorm(n), -12), 12)
+    y2 <- pmin(pmax(-1 + x + z + c(A = .1, B = .5, C = 1.5)[g] * rnorm(n), -9), 9)
+    d <- data.frame(x = xo, z = z, sx = sx, y = y, y2 = y2, g = g)
+    m <- function(eqs) dp_model(eqs, columns = c(x = 4, z = 1, sx = 1, y = 12, y2 = 9, g = NA), max_rows = n,
+                                factors = list(g = list(levels = c("A", "B", "C"))))
+    X <- cbind(1, xo, z)
+    f <- exact(m(list(m = list("y + y2 ~ x + z", list(response_gram = TRUE)))), d)$m
+    R <- cbind(y, y2) - X %*% qr.solve(X, cbind(y, y2))
+    check("R: residual correlation = cor(residuals)",
+          close(do.call(rbind, f$diagnostics$residual_correlation), cor(R), 1e-9))
+    f <- exact(m(list(m = "y ~ me(x, sx) + z")), d)$m
+    A <- crossprod(X); A[2, 2] <- A[2, 2] - sum(sx^2)
+    check("R: me(x, sx) = the moment-corrected normal equations", close(coefs(f), drop(solve(A, crossprod(X, y))), 1e-8))
+    f <- exact(m(list(m = list("y2 ~ x + z", list(sigma = "g")))), d)$m
+    w <- rep(1, n)
+    for (i in 1:200) {
+        b <- drop(solve(crossprod(X, w * X), crossprod(X, w * y2)))
+        r <- y2 - X %*% b
+        s2 <- tapply(r^2, g, mean)
+        w <- as.numeric(1 / s2[g])
+    }
+    check("R: sigma = 'g' is feasible GLS with sigma_g^2 = RSS_g / n_g", close(coefs(f), b, 1e-7))
+    check("R: one residual sd per level", close(unlist(f$sigma)[c("A", "B", "C")], sqrt(s2[c("A", "B", "C")]), 1e-7))
+}
+
 sections <- list(section_weights, section_extreme, section_iv, section_two_equations, section_factors,
                  section_configured, section_fixture, section_linear_models, section_factor_rows,
                  section_workload, section_grouped, section_offset_panels, section_mixed_ragged,
                  section_site_panels, section_temporal, section_grouped_factors, section_lagged_covariance,
-                 section_clip_contrast)
+                 section_clip_contrast, section_clamp, section_improvements,
+                 section_moment_estimators, section_options, section_sugar_effects, section_priors, section_splines, section_distributional)
 for (section in sections) section()
 cat("R model suite:", .checks, "checks passed\n")

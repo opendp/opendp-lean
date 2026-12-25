@@ -1,14 +1,66 @@
 module
 
-public import OpenDP.Transformations.MomentBatchMap
-public import OpenDP.Transformations.MomentTable
+public import OpenDP.Transformations.MomentBatch
 import all Init.Data.FloatArray.Basic
+public import OpenDP.Transformations.MomentTable
 
 @[expose] public section
 
+/-!
+# Rowwise maps on the moment table
+
+Column slices, then maps that act on each row and keep the table's bounds.
+-/
+
 set_option warningAsError true
 
-/-! # Rowwise maps on the moment table
+/-! ## Column slices -/
+
+namespace OpenDP
+
+/-- Invert the public row layout. Zero-width fields occupy no columns. -/
+def momentColumn (widths : List Nat) (col : Nat) : Nat × Nat :=
+  match widths with
+  | [] => (0,col)
+  | w :: ws => if col < w then (0,col) else
+    let (i,j) := momentColumn ws (col-w)
+    (i+1,j)
+
+theorem momentColumn_slice (widths : List Nat) (i : Fin widths.length) (j : Nat)
+    (h : j < widths[i]) : momentColumn widths ((widths.take i.val).sum+j) = (i.val,j) := by
+  induction widths with
+  | nil => exact Fin.elim0 i
+  | cons w ws ih =>
+    refine Fin.cases ?_ (fun i => ?_) i h
+    · intro hj
+      change j < w at hj
+      simp [momentColumn,hj]
+    · intro hj
+      have hw : ¬ w + (ws.take i.val).sum + j < w := by omega
+      have hs : w + (ws.take i.val).sum + j - w = (ws.take i.val).sum+j := by omega
+      simp only [Fin.val_succ,List.take_succ_cons,List.sum_cons,momentColumn,ite_eq_right hw,hs]
+      rw [ih i hj]
+
+theorem momentSlice_lt (widths : List Nat) (i : Fin widths.length) (j : Nat)
+    (h : j < widths[i]) : (widths.take i.val).sum+j < widths.sum := by
+  induction widths with
+  | nil => exact Fin.elim0 i
+  | cons w ws ih =>
+    refine Fin.cases ?_ (fun i => ?_) i h
+    · intro hj
+      change j < w at hj
+      simp only [Fin.val_zero,List.take_zero,List.sum_nil,Nat.zero_add,List.sum_cons]
+      omega
+    · intro hj
+      have hi := ih i hj
+      simp only [Fin.val_succ,List.take_succ_cons,List.sum_cons]
+      omega
+
+end OpenDP
+
+set_option warningAsError true
+
+/-! ## Rowwise maps on the moment table
 
 A rowwise map rewrites each row's numeric fields and keeps every key. Bounds
 read only keys, so the map preserves the bounds distance exactly: the output

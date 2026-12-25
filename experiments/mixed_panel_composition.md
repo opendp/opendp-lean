@@ -1,5 +1,8 @@
 # Site covariance and person panels at equal privacy loss
 
+> The script this record runs called the deleted `LinearModel` API and was removed in batch R3
+> (it is in git history). The results below are the record of those runs.
+
 Run `PYTHONPATH=python OPENDP_LEAN_LIBRARY=$PWD/build/libopendp.dylib python experiments/mixed_panel_composition.py` after building native bindings. The experiment fixes one public synthetic panel (seed 32513, 1,024 people, 2–8 rows each, 16 sites, bounds `|x| ≤ 1`, `|y| ≤ 3`). By default it uses 48 ideal-Gaussian perturbations of the same noiseless statistics. Use `--native` for a separate sampling cross-check. The tables below use unit gain (no pooled-block rescaling). Compare only with the same one-person add/remove distance and total ρ=1 per trial:
 
 - **Fused:** one native covariance-plus-panels transformation, with a scale checked against its native measurement map.

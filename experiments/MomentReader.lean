@@ -24,20 +24,20 @@ open scoped BigOperators
 
 namespace MomentReaderExperiment
 
-/-- Equality-only covariance requests (T, then D), a local copy of the
-    `momentPairRegressionRequests` that stage 7 deleted, restricted to
-    equality supports (a lag-one component gives `none`, as it did). -/
-def equalityRegressionRequests? (design : List (List Nat)) (components : List MomentPairComponent) :
-    Option (Array MomentPairRequest) := do
-  let gs ← components.mapM fun a => match a.support with
-    | .equality g => some (g,a.kernel)
-    | .lagOne => none
-  let t := gs.flatMap fun (g,k) => design.flatMap fun l => design.map fun r =>
-    k.map fun (q,u,v) => (⟨g,.all,u++l,v++r,q⟩ : MomentPairTerm)
-  let d := gs.flatMap fun (g,k) => gs.map fun (h,k') =>
+/-- The grouped regression's covariance requests (T, then D) over equality
+    groups: each component is a group with a kernel of (coefficient, left,
+    right) field lists. -/
+def regressionRequests (design : List (List Nat))
+    (components : List (MomentTermGroup × List (Rat × List Nat × List Nat))) :
+    Array MomentStatRequest :=
+  let fs (m : List Nat) : List MomentFactor := m.map fun f => ⟨f,0⟩
+  let t := components.flatMap fun (g,k) => design.flatMap fun l => design.map fun r =>
+    k.map fun (q,u,v) =>
+      ({outer := g, inner := .keys [], left := fs (u++l), right := fs (v++r), coefficient := q} : MomentStatTerm)
+  let d := components.flatMap fun (g,k) => components.map fun (h,k') =>
     (k.flatMap fun (q,u,v) => k'.map fun (s,x,y) => (q*s,u++y,v++x)).map fun (q,l,r) =>
-      (⟨g,h,l,r,q⟩ : MomentPairTerm)
-  return (t ++ d).toArray
+      ({outer := g, inner := h, left := fs l, right := fs r, coefficient := q} : MomentStatTerm)
+  (t ++ d).toArray
 
 def toF (q : Rat) : Float := momentDecodeRat q
 
@@ -64,12 +64,6 @@ def regressionFixture : Array RegressionRow :=
     ⟨1,0,-1,0,3,0⟩,⟨1,1,2,1,1,3⟩,⟨2,1,1,1,2,2⟩,⟨2,0,2,0,-2,3⟩,⟨2,1,0,3,1,1⟩]
 
 def regressionFieldDomain : MomentFieldDomain := ⟨#[⟨1,3,false⟩,⟨1,2,false⟩,⟨1,4,false⟩]⟩
-
-def regressionFeatures : Array (MomentFieldIndex regressionFieldDomain) :=
-  #[⟨⟨0,by decide⟩,⟨0,by decide⟩⟩,⟨⟨1,by decide⟩,⟨0,by decide⟩⟩,⟨⟨2,by decide⟩,⟨0,by decide⟩⟩]
-
-def regressionDomain : MomentGroupedDomain (Vector Nat 1) :=
-  momentDatasetDomain (momentDatasetDomain {row := regressionFieldDomain} 3 false) 3 false
 
 -- An independent dense definition of K, Q, T and D. No symbolic products,
 -- grouping executor, normalized atoms or compiler decisions are reused.
@@ -107,12 +101,13 @@ def denseRegression (rows : Array RegressionRow) (components : Nat := 5) : Array
 
 def design : List (List Nat) := [[],[0],[1],[2]]
 
-def components : List MomentPairComponent :=
-  [⟨.equality .privacyUnit,[(1,[],[])]⟩,
-   ⟨.equality .privacyUnit,[(1,[],[1]),(1,[1],[])]⟩,
-   ⟨.equality .privacyUnit,[(1,[1],[1])]⟩,
-   ⟨.equality (.key 0),[(1,[],[])]⟩,
-   ⟨.equality .singleton,[(1,[],[])]⟩]
+/-- Person (key lane 0), site (key lane 1) and singleton components. -/
+def components : List (MomentTermGroup × List (Rat × List Nat × List Nat)) :=
+  [(.keys [0],[(1,[],[])]),
+   (.keys [0],[(1,[],[1]),(1,[1],[])]),
+   (.keys [0],[(1,[1],[1])]),
+   (.keys [1],[(1,[],[])]),
+   (.singleton,[(1,[],[])])]
 
 def regressionNative (rows : Array RegressionRow) :
     List (List (Vector Nat 1 × Array FloatArray)) :=
@@ -146,9 +141,7 @@ def readOf (R : MomentRelease) (S : MomentSearch) (r : MomentStatRequest) : Opti
 def near1 (a b : Rat) : Bool := toF (abs (a-b)) ≤ 1e-9 * (1 + toF (abs a) + toF (abs b))
 
 def partA : IO Unit := do
-  let some requests := equalityRegressionRequests? design components
-    | throw (IO.userError "lag request")
-  let logical := requests.map MomentPairRequest.toTerms
+  let logical := regressionRequests design components
   let some p := compileMomentTable? table (MomentBatchRowMap.identity table.schema table.row)
     (MomentIndicators.empty _) logical | throw (IO.userError "refused")
   let some b := batchOf regressionFixture | throw (IO.userError "batch")

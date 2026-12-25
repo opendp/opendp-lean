@@ -247,7 +247,7 @@ member <- function(domain, value) {
     code <- .domain_code(d)
     v <- tryCatch({
         if (code[[1L]] == odp_tags[["momentBatch"]]) {
-            .encode_in_space(make_space(domain, .metric("MOMENT_BOUNDS"))$handle, value)
+            .encode_in_space(make_space(domain, .metric("MOMENT_BOUNDS"))$handle, value, clamp = FALSE)
         } else .encode(code, value)
     }, error = function(e) NULL)
     if (is.null(v)) return(FALSE)
@@ -278,17 +278,57 @@ output_metric <- function(x) space_metric(output_space(x))
     force(release)
     if (is.null(fun)) release else fun(release)
 }
-.encode_in_space <- function(s, data) {
+.encode_in_space <- function(s, data, clamp = TRUE) {
     code <- .carrier(s)
-    if (code[[1L]] == odp_tags[["momentBatch"]]) return(.encode_moment_batch(s, data))
+    if (code[[1L]] == odp_tags[["momentBatch"]]) return(.encode_moment_batch(s, data, clamp))
     .encode(code, data)
+}
+# The one packer of a table space, for the model and the generic invoke and
+# member paths. `numbers` is the row-major numeric buffer of `n` rows and
+# `keys` the packed words of the key columns. With `clamp`, each numeric field
+# is clamped into its bound: a scalar to [-r, r] ([0, r] when nonnegative), a
+# wider field radially into its L2 ball, using the radius rounded down to a
+# double. Membership itself still checks the bounds. With `clamp`, non-finite
+# values stop.
+.pack_table <- function(s, numbers, n, keys = raw(), clamp = TRUE) {
+    schema <- .decode(.call("space_moment_table_schema", s))
+    widths <- schema[[1L]]
+    radii <- schema[[2L]][[1L]]
+    nonnegative <- schema[[2L]][[2L]][[1L]]
+    roles <- schema[[2L]][[2L]][[2L]][[1L]]
+    if (length(roles) && n && !length(keys)) stop("a table with key columns packs through its model")
+    numbers <- as.numeric(numbers)
+    if (length(numbers) != n * sum(widths)) stop("invalid bounded row layout")
+    if (clamp && any(!is.finite(numbers))) stop("moment table values must be finite")
+    if (clamp && n && length(widths)) {
+        m <- matrix(numbers, nrow = n, byrow = TRUE)
+        ends <- cumsum(widths)
+        for (k in seq_along(widths)) {
+            cols <- (ends[[k]] - widths[[k]] + 1L):ends[[k]]
+            x <- m[, cols, drop = FALSE]
+            if (nonnegative[[k]]) x <- pmax(x, 0)
+            r <- radii[[k]]
+            if (widths[[k]] == 1L) {
+                x <- pmin(pmax(x, -r), r)
+            } else {
+                top <- apply(abs(x), 1L, max)
+                norm <- top * sqrt(rowSums((x / ifelse(top > 0, top, 1))^2))
+                # a relative margin far above the rounding error of the norm
+                limit <- r * (1 - 1e-12)
+                over <- norm > limit
+                x[over, ] <- x[over, , drop = FALSE] * (limit / norm[over])
+            }
+            m[, cols] <- x
+        }
+        numbers <- as.vector(t(m))
+    }
+    if (length(roles)) roles <- as.integer(roles)
+    .moment_batch_value(n, widths, if (length(roles)) roles else integer(), numbers, keys)
 }
 # Rows of a table without key columns: a data frame or a list of rows of
 # fields. Tables with key columns pack through their model.
-.encode_moment_batch <- function(s, data) {
-    schema <- .decode(.call("space_moment_table_schema", s))
-    widths <- schema[[1L]]
-    if (length(schema[[2L]][[1L]])) stop("a table with key columns packs through its model")
+.encode_moment_batch <- function(s, data, clamp = TRUE) {
+    widths <- .decode(.call("space_moment_table_schema", s))[[1L]]
     if (is.data.frame(data)) {
         if (ncol(data) != length(widths) || any(widths != 1L) || !all(vapply(data, is.numeric, TRUE)))
             stop("expected numeric data frame columns in the declared field order")
@@ -301,7 +341,7 @@ output_metric <- function(x) space_metric(output_space(x))
         n <- length(data)
         numbers <- as.numeric(unlist(data, use.names = FALSE))
     }
-    .moment_batch_value(n, widths, integer(), numbers, raw())
+    .pack_table(s, numbers, n, clamp = clamp)
 }
 # A moment batch as rows of fields.
 .decode_moment_batch <- function(v) {

@@ -1,0 +1,22 @@
+K1: Python temporal regression (person windows, slots 6, max_units 4, max_rows_per_unit 6, |y| ≤ 9).
+  Grams: member true, term reference = Python Grams true, exact decode = reference true, released = reference true
+  sample: reference = Python draw up to coordinate order true; decode exact true
+  reversed decode equal true; without person 0, ar1 window count 4.000000 (Python 4); empty all zero true
+  physical width new 22 (Python draw 22)
+  lag 9 with no declared range: decode all zero true; lag 0: decode exact true, equals the zero-lag window Gram true
+  membership: person 1 with 7 rows false, slot 6 false, person 0 at 5 rows true
+  lag 6 on 6 slots refused: true; lag 5 compiles: true
+  gap model without the slot range: map k=1 704.379159 (old at slots 10^7: 704.3791592601272)
+| plan | old d=0 | new k=0 | old d=1 | new k=1 | ratio | old d=2 | new k=2 | ratio |
+|---|---|---|---|---|---|---|---|---|
+| ar1 y ~ lag(y,1) | 0.000000 | 0.000000 | 704.379159 | 704.379159 | 1.000000 | 1408.758319 | 1408.758319 | 1.000000 |
+| gap y ~ lag(y,2) | 0.000000 | 0.000000 | 563.503327 | 563.503327 | 1.000000 | 1127.006655 | 1127.006655 | 1.000000 |
+| ar2 y ~ lag(y,1) + lag(y,2) | 0.000000 | 0.000000 | 796.090447 | 796.090447 | 1.000000 | 1592.180894 | 1592.180894 | 1.000000 |
+| ar1, gap, ar2 in one plan | 0.000000 | 0.000000 | 1203.098500 | 1203.098500 | 1.000000 | 2406.196999 | 2406.196999 | 1.000000 |
+| raw y ~ 1, window y ~ 1, ar1 | 0.000000 | 0.000000 | 987.140314 | 987.140314 | 1.000000 | 1974.280628 | 1974.280628 | 1.000000 |
+
+K3: factor indicators read at a lagged row (windowFactorReaderParity data).
+  member true, exact decode [2.000000, 2.000000, 1.000000] (old test 2, 2, 1), released equal true, width 3
+  map, person exclusive, num_groups 1, per_group 6: 70.887200
+  map, person exclusive, num_groups 2, per_group 6: 141.774500
+exit 0

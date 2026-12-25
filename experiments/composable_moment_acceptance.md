@@ -1,5 +1,8 @@
 # Composable moments rev. 2: acceptance audit
 
+> A record of the stack before the rebuild; the tests and exports it cites were deleted in stage 7.
+> The current acceptance model is `MomentAcceptance.lean`.
+
 Scope: the macOS worktree on `moments-fit-consolidation` (base `d750c83` plus local changes). This is an evidence inventory, not a completion claim. The tests below exercise the checked native boundary as well as the reference evaluators.
 
 | Design requirement | Evidence |

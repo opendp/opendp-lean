@@ -1,0 +1,24 @@
+Part A: 105 statistics, 46 columns
+  every statistic reads, near the dense reference: true; variance = compile's decoder row: true
+  2·s3 − s17 reads true; variance 6.000000 (s3 1.000000, s17 2.000000)
+  Σ x³ (never released) unavailable: true
+  an infinite column fails exactly the reads that use it: true; hiding a column makes exactly those unavailable: true
+  two blocks (σ 1 and 2): all read true, values near true
+    variance lower than either copy for every statistic: true; exactly 1/(1 + 1/4) of the σ = 1 copy: true (s3: (some 0.800000) vs 1.000000)
+  joint read of all 105: covariance diagonal = variances true; var(2·s3 − s17) = 4·C33 + C17,17 − 4·C3,17: true (C3,17 = 0)
+    177 pairs with nonzero covariance; var(si + sj) = Cii + Cjj + 2·Cij for all of them: true
+    two blocks: joint covariance = 4/5 of one block's, entrywise: true
+  projection of the two-block release to block 0 / block 1: variances 1× / 4× one block: true; columns 46 / 46
+  every column listed twice in visible: same variances true; columns 46
+    timing, two blocks (92 columns, 46 identities): 105 reads in 921 ms, search data included
+  timing: 105 reads in 189 ms
+
+Factor table: per-level Σx released (2 columns)
+  total Σx through the rewrite: (some 5.000000) (Σx = 5); without the rewrite unavailable: true
+
+Parts and a total: block 1 releases Σx, Σy; block 2 releases Σ(x+y); σ = 1.
+  Σx: block 1 alone (some (0, 1.000000)); both blocks, reconciled (some (0, 0.666700))
+  Σy: block 1 alone (some (5.000000, 1.000000)); both blocks, reconciled (some (5.000000, 0.666700))
+  Σ(x+y): block 1 alone (some (5.000000, 2.000000)); both blocks, reconciled (some (5.000000, 0.666700))
+  identities found: 1
+exit 0

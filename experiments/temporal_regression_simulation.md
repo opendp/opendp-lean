@@ -1,5 +1,8 @@
 # Temporal regression at equal whole-person privacy loss
 
+> The script this record runs called the deleted `LinearModel` API and was removed in batch R3
+> (it is in git history). The results below are the record of those runs.
+
 Run `PYTHONPATH=python OPENDP_LEAN_LIBRARY="$PWD/build/libopendp.dylib" python experiments/temporal_regression_simulation.py` after the native build. The seeded experiment uses one synthetic training panel per setting, a separate 512-person regular panel for conditional one-step testing, and 80 paired ideal Gaussian perturbations per setting. The native transformation supplies the clean encoded vector, and native measurement checks calibrate each Gaussian. The same random normal for a coordinate is used in the joint and split comparison. Both fit the same ARX(1) and ARX(p) complete-window estimands; the joint budget is ρ=1 and each equal-split budget is ρ=.5. The audit also tests proportional and long-model-priority splits and same-draw public ridge penalties. No response Gram is requested. The simulation checks physical equality of the clean joint vector and concatenated split vectors, and compares the noiseless coefficients with independently aligned least squares.
 
 | Panel (people, cap, slots, p) | Complete targets, ARX(1) / ARX(p) | Width, joint / split components | Map(1), joint / splits | SD, joint / splits |

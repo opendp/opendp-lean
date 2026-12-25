@@ -1,0 +1,45 @@
+Row estimators: new (read by term) vs old (decoded summary), noiseless, 16 rows.
+| estimator | rank | new vs old | both on exact statistics |
+|---|---|---|---|
+| OLS, 3 features, intercept | (some 3) | max 16 ulp | identical |
+| OLS, 3 features, no intercept | (some 3) | max 3 ulp | identical |
+| OLS, 8 features | (some 6) | max 166 ulp | identical |
+| ridge 0.5 | (some 3) | max 7 ulp | identical |
+| matrix penalty diag(1, 2, 0) | (some 3) | max 30 ulp | identical |
+| interaction x0 + x1 + x0·x1 | (some 3) | max 39 ulp | identical |
+| weight w | (some 2) | max 3 ulp | identical |
+| offset(o) | (some 1) | identical | - |
+| iv(d, z) | (some 2) | max 1 ulp | - |
+| scaler, vector X (4) | mean 3 ulp, variance 1 ulp, scale 0 ulp |
+| PCA, 2 components | mean 3 ulp, variances 1 ulp, components 7 ulp |
+
+Python fixtures:
+| check | ok | detail |
+|---|---|---|
+| native fixed rows, p = 2: ridge(1) = numpy, intercept vs 73/29: true | true |  |
+| native fixed rows, p = 2: standardized ridge = numpy | true |  |
+| native fixed rows, p = 2: scaler mean/var/scale = numpy | true |  |
+| native fixed rows, p = 2: PCA(1) explained variance = top eigenvalue / 3 | true | (some 1.469951) vs 1.469951 |
+| native free rows, p = 3: ridge(1) = numpy | true |  |
+| native free rows, p = 3: standardized ridge = numpy | true |  |
+| native free rows, p = 3: scaler mean/var/scale = numpy | true |  |
+| native free rows, p = 3: PCA(1) explained variance = top eigenvalue / 3 | true | (some 8.333333) vs 8.333333 |
+| linear models: OLS rank 3 | true |  |
+| linear models: OLS prediction at (2, -1) = (449/78, 9/2) | true | #[5.756410, 4.500000] |
+| linear models: ridge 1/8 prediction = (5, 19/5) | true | #[5.000000, 3.800000] |
+| linear models: mass 3/4, response Gram (17/4, 11/8, 2) | true |  |
+| linear models: residual matrix, OLS = diag(25/156, 0) | true | #[#[0.160256, 0.000000], #[0.000000, 0.000000]] |
+| linear models: residual matrix, ridge 1/8 = [[11/54, 91/5400], [91/5400, 23/540]] | true | #[#[0.203704, 0.016852], #[0.016852, 0.042593]] |
+| linear models: y1 ~ 1 rank 0, prediction = Σ y1 w / 0.75 | true | #[2.000000] |
+| linear models: y1 ~ 0 + x1 intercept (0) | true |  |
+| iv: y ~ x + iv(d, z1 + z2) = (1, 2, 3) | true | (some #[1.000000, 2.000000, 3.000000]) |
+| iv: OLS y ~ x + d = (1, 5/3, 10/3) | true | (some #[1.000000, 1.666667, 3.333333]) |
+| iv: one instrument = (1, 0, 5) | true | (some #[1.000000, 0.000000, 5.000000]) |
+| iv: no intercept = (0; 2, 3) | true | (some #[0.000000, 2.000000, 3.000000]) |
+| offset: alpha 2 slope (1), alpha 0 slope (2) | true | (some #[#[1.000000]]) (some #[#[2.000000]]) |
+| weights: w: closed-form slope and intercept | true |  |
+| weights: v: closed-form slope and intercept | true |  |
+| weights: plain: closed-form slope and intercept | true |  |
+| factor rows (free size): coefficients and prediction, alpha 0 and 1 | true | [1.000000, 2.000000, -2.000000, 3.000000, -1.000000, -3.000000] [1.158672, 1.260148, -1.516605, 1.252768, -0.464945, -0.335793]  |
+| factor rows (fixed size): coefficients and prediction, alpha 0 and 1 | true | [1.000000, 2.000000, -2.000000, 3.000000, -1.000000, -3.000000] [1.158672, 1.260148, -1.516605, 1.252768, -0.464945, -0.335793]  |
+exit 0

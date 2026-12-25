@@ -1,8 +1,63 @@
 module
 
-public import OpenDP.Measurements.MomentFitPlan
+public import OpenDP.Measurements.FloatMatrix
+public import Mathlib.Algebra.Order.BigOperators.Ring.Finset
+public import OpenDP.Transformations.MomentBatch
+public import Std.Data.HashMap
 
 @[expose] public section
+
+/-!
+# Linear fits
+
+Field references and fit summaries, then the linear fit design, layout and state.
+-/
+
+/-! ## Field references and summaries -/
+
+namespace OpenDP
+
+set_option warningAsError true
+
+abbrev LinearFieldRef := Nat × Nat
+abbrev LinearTerm := List LinearFieldRef
+
+structure FitSummary where
+  mass : Option Rat := none
+  featureSums : Option (Array Rat) := none
+  featureSquares : Option (Array Rat) := none
+  featureGram : Option (Array (Array Rat)) := none
+  responseSums : Option (Array Rat) := none
+  featureResponse : Option (Array (Array Rat)) := none
+  responseGram : Option (Array (Array Rat)) := none
+
+section
+
+variable {terms : List LinearTerm} {width : Nat} {target : FitSummaryLayout}
+
+private theorem translatedFitFactors {translate : LinearFieldRef → Option LinearFieldRef}
+    (targetRow sourceRow : LinearFieldRef → Rat)
+    (agree : ∀ x y, translate x = some y → targetRow x = sourceRow y)
+    {term mapped : LinearTerm} (h : term.mapM translate = some mapped) :
+    term.map targetRow = mapped.map sourceRow := by
+  induction term generalizing mapped with
+  | nil => simpa using congrArg (Option.map (List.map sourceRow)) h
+  | cons x xs ih =>
+    cases hx : translate x with
+    | none => simp [List.mapM_cons,hx] at h
+    | some y =>
+      cases hxs : xs.mapM translate with
+      | none => simp [List.mapM_cons,hx,hxs] at h
+      | some ys =>
+        simp [List.mapM_cons,hx,hxs] at h
+        subst mapped
+        simp [agree x y hx,ih hxs]
+
+end
+
+end OpenDP
+
+/-! ## Designs, layouts and states -/
 
 namespace OpenDP
 
@@ -15,9 +70,6 @@ structure LinearFitDesign where
   weight : Option LinearFieldRef
   responseGram : Bool
   deriving DecidableEq
-
-def LinearFitDesign.normalize (design : LinearFitDesign) : LinearFitDesign :=
-  { design with terms := (design.terms.map normalizeLinearTerm).eraseDups }
 
 /-- Formula eligibility only. Sample, penalty, and solver requirements are
     checked independently by the relevant planners and readers. -/
@@ -64,60 +116,6 @@ structure LinearFitLayout where
   design : LinearFitDesign
   deriving DecidableEq
 
-def LinearFitLayout.fields (l : LinearFitLayout) : MomentFieldDomain := l.domain.vector.elementDomain
-
-def LinearFitLayout.valid (l : LinearFitLayout) : Bool :=
-  let s := l.design
-  let predictors := s.terms.flatten
-  let roles := s.responses ++ s.weight.toList
-  (l.domain.vector.size.isNone || l.domain.vector.size == some l.domain.maxRows) &&
-    !s.responses.isEmpty && roles.eraseDups == roles && (s.intercept || !s.terms.isEmpty) &&
-    s.terms.all (!·.isEmpty) && (roles ++ predictors).all (fun ref => (ref.index? l.fields).isSome) &&
-    predictors.all (fun ref => !roles.contains ref) &&
-    s.weight.all (fun (i,_) => l.fields.fields[i]?.any (fun f => f.width == 1 && f.nonnegative))
-
-def LinearFitLayout.publicMass (l : LinearFitLayout) : Option Nat :=
-  if l.design.weight.isNone then l.domain.vector.size else none
-
-def LinearFitLayout.summaryLayout (l : LinearFitLayout) : FitSummaryLayout :=
-  let d := l.design
-  ⟨d.terms, d.responses, d.weight, l.publicMass,
-    (if d.intercept then [.mass,.featureSums,.responseSums] else []) ++
-      [.featureGram,.featureResponse] ++ (if d.responseGram then [.responseGram] else [])⟩
-
-/-- Recognize all components of a field in their declared order. -/
-def LinearFitLayout.compactField (l : LinearFitLayout) (terms : List LinearTerm) : Option Nat := do
-  let [(x,0)] :: _ := terms | none
-  let field ← l.fields.fields[x]?
-  if terms != (List.range field.width).map (fun j => [(x,j)]) then none else some x
-
-/-- The complete feature vector can retain the compact Gram evaluator
-    and its joint product certificate. Other terms use checked monomials. -/
-def LinearFitLayout.compactFields (l : LinearFitLayout) : Option (List Nat) := do
-  return l.design.weight.toList.map Prod.fst ++ [← l.compactField l.design.terms]
-
-def LinearFitLayout.structuredBlocks (l : LinearFitLayout) : Option (List RowFieldBlock) := do
-  let gram ← l.compactFields
-  let x ← gram.getLast?
-  let ys ← l.design.responses.mapM fun (i,_) => do
-    let field ← l.fields.fields[i]?
-    if field.width == 1 then some i else none
-  let weights := l.design.weight.toList.map Prod.fst
-  let product (fields : List Nat) : RowFieldBlock := ⟨1,fields,.product⟩
-  let count := if l.publicMass.isSome then [] else [product weights]
-  let sums := if l.design.intercept then
-    count ++ [product gram] ++ ys.map (fun y => product (weights ++ [y])) else []
-  return sums ++ [⟨1,gram,.compact rowGramOffScale⟩] ++ ys.map (fun y => product (weights ++ [x,y]))
-
-def LinearFitLayout.featureBlocks (l : LinearFitLayout) : List RowFieldBlock :=
-  l.structuredBlocks.getD (l.compactFields.toList.map (fun fields => ⟨1,fields,.compact rowGramOffScale⟩))
-
-def LinearFitLayout.responseBlocks (l : LinearFitLayout) : List RowFieldBlock :=
-  if l.design.responseGram then
-    (l.compactField (l.design.responses.map (fun y => [y]))).toList.map fun y =>
-      ⟨1,l.design.weight.toList.map Prod.fst ++ [y],.compact rowGramOffScale⟩
-  else []
-
 structure DesignClip where
   radius : Rat
   center : Array Rat
@@ -128,18 +126,8 @@ def DesignClip.validWidth (c : DesignClip) (p : Nat) : Bool :=
   0 < c.radius && c.radius ≤ momentMaxFinite && 0 < p &&
     c.center.size == p && c.scale.size == p && c.scale.all (0 < ·)
 
-def DesignClip.valid (c : DesignClip) (design : LinearFitDesign) : Bool :=
-  c.validWidth design.terms.length && (design.intercept || c.center.all (· == 0))
-
 def DesignClip.field (c : DesignClip) (p : Nat) : L2FloatRowDomain :=
   ⟨p,c.radius,false⟩
-
-def LinearFitLayout.mapped (l : LinearFitLayout) (c : DesignClip) : LinearFitLayout :=
-  let p := l.design.terms.length
-  let i := l.fields.fields.size
-  let fields : MomentFieldDomain := ⟨l.fields.fields.push (c.field p)⟩
-  ⟨momentDatasetDomain fields l.domain.maxRows l.domain.vector.size.isSome,
-    { l.design with terms := (List.range p).map (fun j => [(i,j)]) }⟩
 
 def DesignClip.rescale (c : DesignClip) (summary : FitSummary) : FitSummary :=
   let linear (xs : Array Rat) := xs.zipWith (· * ·) c.scale
@@ -160,6 +148,20 @@ def FitSummary.subtractOffset? (s : FitSummary) : Option FitSummary := do
     let o ← a[1]?
     return #[#[ (← y[0]?) - 2*(← y[1]?) + (← o[1]?) ]]
   return { s with responseSums := sums, featureResponse := cross, responseGram := gram }
+
+/-- The response less `X·m` for coefficients `m` (the prior mean as an
+    offset): the cross products and response sums of the shifted response.
+    Its response Gram is dropped. -/
+def FitSummary.shift? (s : FitSummary) (m : Array Rat) : Option FitSummary := do
+  let G ← s.featureGram
+  let c ← s.featureResponse
+  let gm := G.map fun row => ratDot row m
+  let sm := s.featureSums.map fun xs => ratDot xs m
+  return { s with featureResponse := some (c.map fun row => row.zipWith (· - ·) gm),
+                  responseSums := match s.responseSums, sm with
+                    | some t, some v => some (t.map (· - v))
+                    | t, _ => t
+                  responseGram := none }
 
 structure LinearFitState where
   rank : Nat
@@ -184,23 +186,23 @@ def validQuadraticPenalty (p : Nat) (penalty : Array (Array Rat)) : Bool := Id.r
           if i < k then q - row[i]! * (a[i]!)[k]! / pivot else q
   return true
 
-def fitQuadraticSolve? (spectrum : Array MomentFitEigenpair) (penalty rhs : Array (Array Rat)) :
+def fitQuadraticSolve? (spectrum : Array Eigenpair) (penalty rhs : Array (Array Rat)) :
     Option (Nat × Array (Array Rat)) := do
   let alpha := penalty[0]?.bind (·[0]?) |>.getD 0
   if (penalty.mapIdx fun i row => row.mapIdx fun j q => q == (if i == j then alpha else 0)).all (·.all id) then
-    return ← fitLinearSolve? spectrum alpha rhs
-  let (rank,_) ← fitLinearSolve? spectrum 0 #[]
+    return ← spectralSolve? spectrum alpha rhs
+  let (rank,_) ← spectralSolve? spectrum 0 #[]
   let basis ← spectrum.mapM fun pair => do
     return (max 0 pair.value, ← pair.direction.mapM decodeFloat)
   let system := penalty.mapIdx fun i row => row.mapIdx fun j q =>
     basis.foldl (fun a (value,v) => a + value*v[i]!*v[j]!) q
-  let (_,slopes) ← fitLinearSolve? (← fitSymmetricSpectrum? system) 0 rhs
+  let (_,slopes) ← spectralSolve? (← symmetricSpectrum? system) 0 rhs
   return (rank,slopes)
 
 /-- Decode the common statistics once and diagonalize the scatter once for
     every response and requested penalty. -/
 def LinearFitLayout.fitSummaries? (l : LinearFitLayout) (summary : FitSummary)
-    (penalties : List Rat) (rawSpectrum : Option (Array MomentFitEigenpair) := none)
+    (penalties : List Rat) (rawSpectrum : Option (Array Eigenpair) := none)
     (center : Option (Array Rat) := none) (exactMass : Bool := false)
     (matrix : Option (Array (Array Rat)) := none) : Option (List (Option LinearFitState)) := do
   let s := l.design
@@ -214,45 +216,12 @@ def LinearFitLayout.fitSummaries? (l : LinearFitLayout) (summary : FitSummary)
   let scatter := linearCenteredGram gram sums mass
   let rhs := cross.mapIdx fun j row =>
     row.mapIdx fun i b => b-sums[i]!*totals[j]!/mass
-  let spectrum ← rawSpectrum <|> fitSymmetricSpectrum? scatter
+  let spectrum ← rawSpectrum <|> symmetricSpectrum? scatter
   return penalties.map fun penalty => do
-    let (rank,slopes) ← matrix.elim (fitLinearSolve? spectrum penalty rhs) (fun m => fitQuadraticSolve? spectrum m rhs)
+    let (rank,slopes) ← matrix.elim (spectralSolve? spectrum penalty rhs) (fun m => fitQuadraticSolve? spectrum m rhs)
     let intercept ← (totals.zipWith (fun t b =>
-      (t-fitDot sums b)/mass - (center.map (fitDot · b)).getD 0) slopes).mapM fitRound?
-    let coefficients ← slopes.mapM (·.mapM fitRound?)
+      (t-ratDot sums b)/mass - (center.map (ratDot · b)).getD 0) slopes).mapM ratToFloat?
+    let coefficients ← slopes.mapM (·.mapM ratToFloat?)
     return ⟨rank,intercept,coefficients⟩
-
-def LinearFitLayout.fitSummary? (l : LinearFitLayout) (summary : FitSummary)
-    (penalties : List Rat) (rawSpectrum : Option (Array MomentFitEigenpair) := none)
-    (center : Option (Array Rat) := none) (exactMass : Bool := false) :
-    Option (List LinearFitState) := do
-  (← l.fitSummaries? summary penalties rawSpectrum center exactMass).mapM id
-
-def LinearFitLayout.fit? (l : LinearFitLayout) (data : FloatArray) (penalties : List Rat) :
-    Option (List LinearFitState) := do
-  l.fitSummary? (← l.summaryLayout.decode? data) penalties
-
-def LinearFitState.predict? (state : LinearFitState) (terms : List LinearTerm)
-    (row : Array FloatArray) : Option (Array Float) := do
-  let x ← terms.toArray.mapM fun term => do
-    let factors ← term.mapM fun (i,j) => do decodeFloat (← (← row[i]?)[j]?)
-    return factors.prod
-  let a ← state.intercept.mapM decodeFloat
-  let coeff ← state.coefficients.mapM fun b => b.mapM decodeFloat
-  if a.size != coeff.size || coeff.any (·.size != x.size) then none else
-  (a.zipWith (fun t b => t+fitDot b x) coeff).mapM fitRound?
-
-inductive FitLayout
-  | vector (layout : MomentFitLayout)
-  | linear (layout : LinearFitLayout)
-  deriving DecidableEq
-
-def FitLayout.domain : FitLayout → MomentDatasetDomain MomentFieldDomain
-  | .vector l => l.domain
-  | .linear l => l.domain
-
-def FitLayout.summaryLayout : FitLayout → FitSummaryLayout
-  | .vector l => l.summaryLayout
-  | .linear l => l.summaryLayout
 
 end OpenDP

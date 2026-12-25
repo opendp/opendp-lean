@@ -1,11 +1,23 @@
 module
 
 public import OpenDP.Measurements.LinearFit
-public import OpenDP.Transformations.MomentCalendar
-public import FloatLib.Floats.Formats.BinaryInterchange.DirectedSemantics.Rational.Conversion
+public import OpenDP.Transformations.MomentBlocks
+public import OpenDP.Transformations.MomentFloat
+public import TorchLean.Tensor.Contract
+public import TorchLean.Tensor.Reduce.Order
+public import Mathlib.Logic.Equiv.Fin.Basic
 import all Init.Data.FloatArray.Basic
+public import FloatLib.Floats.Formats.BinaryInterchange.DirectedSemantics.Rational.Conversion
 
 @[expose] public section
+
+/-!
+# Design rows
+
+Rounding and radial clipping of design rows, and factor indicator fields.
+-/
+
+/-! ## Rounding and clipping -/
 
 namespace OpenDP
 
@@ -144,26 +156,6 @@ theorem designRoundRows_member {p : Nat} (c : DesignClip) (u : Fin p → Rat)
     rw [momentRowRat,hi i,h,Option.getD_some, ← sq_abs r, ← sq_abs (u i)]
     exact pow_le_pow_left₀ (abs_nonneg _) hm 2
 
-/-- Products and affine preparation are exact rationals, even when a
-    product or normalized coordinate would overflow binary64. -/
-def designTermsRow (terms : List LinearTerm) (c : DesignClip) (row : Array FloatArray) : FloatArray :=
-  let ts := terms.toArray
-  let u (i : Fin terms.length) :=
-    let z := (ts[i.val]!.map fun (f,j) => momentRowRat (momentField row f) j).prod
-    (z-c.center[i.val]!) / c.scale[i.val]!
-  designRoundRows (designRadial c.radius u)
-
-theorem designTermsRow_member (terms : List LinearTerm) (c : DesignClip) (row : Array FloatArray)
-    (hr : 0 ≤ c.radius) : Domain.member (c.field terms.length) (designTermsRow terms c row) :=
-  designRoundRows_member c _ hr (designRadial_bound _ _)
-
-def designRow (d : LinearFitDesign) (c : DesignClip) (row : Array FloatArray) : FloatArray :=
-  designTermsRow d.terms c row
-
-theorem designRow_member (d : LinearFitDesign) (c : DesignClip) (row : Array FloatArray)
-    (hr : 0 ≤ c.radius) : Domain.member (c.field d.terms.length) (designRow d c row) :=
-  designTermsRow_member d.terms c row hr
-
 /-- Append a certified field without reordering or modifying the source fields. -/
 theorem momentAppendField_member (d : MomentFieldDomain) (target : L2FloatRowDomain)
     (x : Array FloatArray) (z : FloatArray) (hx : Domain.member d x) (hz : Domain.member target z) :
@@ -186,26 +178,139 @@ theorem momentAppendField_member (d : MomentFieldDomain) (target : L2FloatRowDom
     have hr : (x.push z)[d.fields.size]? = some z := by rw [← hx.1,Array.getElem?_push_size]
     rwa [hf,show momentField (x.push z) i.val = z by simp [momentField,hi,hr]]
 
-theorem appendDesignRow_member (l : LinearFitLayout) (c : DesignClip) (row : Array FloatArray)
-    (hr : 0 ≤ c.radius) (hx : Domain.member l.fields row) :
-    Domain.member (l.mapped c).fields (row.push (designRow l.design c row)) :=
-  momentAppendField_member _ _ _ _ hx (designRow_member _ _ _ hr)
+end OpenDP
 
-def makeDesignTermsRows (d : MomentDatasetDomain MomentFieldDomain) (terms : List LinearTerm)
-    (c : DesignClip) (hr : 0 ≤ c.radius) :
-    Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
-      (MomentDatasetDomain MomentFieldDomain) SymmetricDistance :=
-  let source := d.vector.elementDomain
-  let target : MomentFieldDomain := ⟨source.fields.push (c.field terms.length)⟩
-  makeMomentUnitMap source target d.maxRows d.vector.size.isSome
-    (fun row => row.push (designTermsRow terms c row))
-    (fun row hx => momentAppendField_member _ _ _ _ hx (designTermsRow_member terms c row hr))
+/-! ## Factors -/
 
-def makeDesignRows? (l : LinearFitLayout) (c : DesignClip) :
-    Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
-      (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) :=
-  if h : l.valid ∧ 0 < c.radius ∧ c.valid l.design then
-    some (makeDesignTermsRows l.domain l.design.terms c h.2.1.le)
-  else none
+namespace OpenDP
+
+set_option warningAsError true
+
+/-- Labels are public UTF-8 strings. Only the adapter translates labels to
+    code positions. The native row map handles every value of the code slot. -/
+structure FitFactor where
+  column : Nat
+  name : String
+  levels : List String
+  reference : Nat
+  other : Nat
+  deriving DecidableEq
+
+def FitFactor.width (f : FitFactor) : Nat := f.levels.length
+
+def FitFactor.field (f : FitFactor) : L2FloatRowDomain := ⟨f.width,1,true⟩
+
+def FitFactor.validSlot (f : FitFactor) (d : MomentFieldDomain) : Bool :=
+  !f.name.isEmpty && f.width > 0 && f.width ≤ 2^53 && f.levels.eraseDups == f.levels &&
+    f.reference < f.width && f.other < f.width &&
+    d.fields[f.column]?.any (fun s => s.width == 1 && s.radius == ((f.width-1 : Nat) : Rat))
+
+def FitFactor.fields (f : FitFactor) (d : MomentFieldDomain) : MomentFieldDomain :=
+  ⟨d.fields.push f.field⟩
+
+/-- Fractions and out-of-range or nonfinite codes pool into the public fallback. -/
+def FitFactor.level (f : FitFactor) (x : Float) : Nat :=
+  match decodeFloat x with
+  | some q =>
+    let n := q.num.toNat
+    if q.den == 1 && 0 ≤ q && n < f.width then n else f.other
+  | none => f.other
+
+theorem FitFactor.level_lt (f : FitFactor) (x : Float) (h : f.other < f.width) :
+    f.level x < f.width := by
+  unfold FitFactor.level
+  split
+  · dsimp only
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+      exact hc.2
+    · exact h
+  · exact h
+
+def FitFactor.indicators (f : FitFactor) (level : Nat) : FloatArray :=
+  ⟨Array.ofFn (fun j : Fin f.width => if j.val = level then 1 else 0)⟩
+
+def FitFactor.row (f : FitFactor) (x : Array FloatArray) : FloatArray :=
+  f.indicators (f.level (momentRowCoordinate (momentField x f.column) 0))
+
+theorem FitFactor.indicators_coordinate (f : FitFactor) (level j : Nat) (hj : j < f.width) :
+    momentRowCoordinate (f.indicators level) j = if j = level then 1 else 0 := by
+  simp [momentRowCoordinate,FitFactor.indicators,FloatArray.get?,FloatArray.size,hj,FloatArray.get]
+
+private theorem factorDecodeOne : decodeFloat (1 : Float) = some 1 := by
+  change some (FloatLib.Numerics.Dyadic.mk false (2^52) (-52)).toRat = some 1
+  rw [FloatLib.Numerics.Dyadic.toRat_mk_false]
+  norm_num
+
+theorem FitFactor.indicators_decode (f : FitFactor) (level : Nat) {j : Nat} (hj : j < f.width) :
+    decodeFloat (momentRowCoordinate (f.indicators level) j) = some (if j = level then 1 else 0) := by
+  rw [f.indicators_coordinate _ _ hj]
+  by_cases h : j = level
+  · simp [h,factorDecodeOne]
+  · simp [h,nativeFloat_decode_zero]
+
+theorem FitFactor.row_decode (f : FitFactor) (x : Array FloatArray) {j : Nat}
+    (hj : j < f.width) :
+    decodeFloat (momentRowCoordinate (f.row x) j) =
+      some (if j = f.level (momentRowCoordinate (momentField x f.column) 0) then 1 else 0) :=
+  f.indicators_decode _ hj
+
+theorem FitFactor.row_rat (f : FitFactor) (x : Array FloatArray) {j : Nat}
+    (hj : j < f.width) :
+    momentRowRat (f.row x) j =
+      if j = f.level (momentRowCoordinate (momentField x f.column) 0) then 1 else 0 := by
+  rw [momentRowRat,f.row_decode x hj,Option.getD_some]
+
+theorem FitFactor.indicators_identities (f : FitFactor) (level : Nat) (h : level < f.width) :
+    let e := fun j : Fin f.width => momentRowRat (f.indicators level) j.val
+    (∑ j, e j) = 1 ∧ (∀ j, e j ^ 2 = e j) ∧
+      (∀ j k, j ≠ k → e j * e k = 0) ∧ (∑ j, e j ^ 2) = 1 := by
+  let k : Fin f.width := ⟨level,h⟩
+  have he (j : Fin f.width) : momentRowRat (f.indicators level) j.val = if j = k then 1 else 0 := by
+    rw [momentRowRat,f.indicators_decode _ j.isLt,Option.getD_some]
+    simp only [← Fin.val_inj]
+    rfl
+  dsimp
+  simp_rw [he]
+  have hs (j : Fin f.width) : ((if j = k then 1 else 0 : Rat)^2) = if j = k then 1 else 0 := by
+    split <;> norm_num
+  simp_rw [hs]
+  refine ⟨by simp,fun _ => trivial,?_,by simp⟩
+  intro i j hij
+  by_cases hi : i = k
+  · have hj : j ≠ k := fun hj => hij (hi.trans hj.symm)
+    simp [hi,hj]
+  · simp [hi]
+
+theorem FitFactor.row_identities (f : FitFactor) (x : Array FloatArray) (h : f.other < f.width) :
+    let e := fun j : Fin f.width => momentRowRat (f.row x) j.val
+    (∑ j, e j) = 1 ∧ (∀ j, e j ^ 2 = e j) ∧
+      (∀ j k, j ≠ k → e j * e k = 0) ∧ (∑ j, e j ^ 2) = 1 :=
+  f.indicators_identities _ (f.level_lt _ h)
+
+theorem FitFactor.indicators_member (f : FitFactor) (level : Nat) (h : level < f.width) :
+    Domain.member f.field (f.indicators level) := by
+  refine ⟨by simp [FitFactor.indicators,FitFactor.field,FloatArray.size],by norm_num [FitFactor.field],?_,?_,?_⟩
+  · intro j
+    rw [f.indicators_decode _ j.isLt]
+    rfl
+  · change (List.ofFn (fun j : Fin f.width => momentRowRat (f.indicators level) j.val ^ 2)).sum ≤ 1^2
+    rw [List.sum_ofFn,(f.indicators_identities level h).2.2.2]
+    decide
+  · intro _ j
+    rw [momentRowRat,f.indicators_decode _ j.isLt,Option.getD_some]
+    split <;> decide
+
+theorem FitFactor.row_member (f : FitFactor) (x : Array FloatArray) (h : f.other < f.width) :
+    Domain.member f.field (f.row x) :=
+  f.indicators_member _ (f.level_lt _ h)
+
+private theorem factorMapM_cons {A B : Type} {f : A → Option B} {x : A} {xs : List A}
+    {ys : List B} (h : (x :: xs).mapM f = some ys) :
+    ∃ y, f x = some y ∧ ∃ tail, xs.mapM f = some tail ∧ y :: tail = ys := by
+  rw [List.mapM_cons] at h
+  change ((f x).bind (fun y => (xs.mapM f).bind (fun tail => some (y::tail)))) = some ys at h
+  simpa only [Option.bind_eq_some_iff,Option.some.injEq] using h
 
 end OpenDP

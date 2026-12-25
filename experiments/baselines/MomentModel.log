@@ -1,0 +1,35 @@
+Row family (Part B designs, logical requests of the old summary layout):
+| fixture | old | new | old not in new | new not in old | equal |
+|---|---|---|---|---|---|
+| 2a vector X, intercept | 20 | 20 | 0 | 0 | true |
+| 2b vector X, no intercept | 14 | 14 | 0 | 0 | true |
+| 2c vector X, response square | 21 | 21 | 0 | 0 | true |
+| 2h complete Gram, 8 features | 55 | 55 | 0 | 0 | true |
+| interaction x1·x2 | 14 | 14 | 0 | 0 | true |
+| weight w | 5 | 5 | 0 | 0 | true |
+| scaler (vector X) | 9 | 9 | 0 | 0 | true |
+
+Roles (old `LinearModelSpec.bind?`, union of its layouts' requests):
+| fixture | old | new | old not in new | new not in old | equal |
+|---|---|---|---|---|---|
+| iv(d, z) | 14 | 14 | 0 | 0 | true |
+| iv(d, z), reduced response square | 15 | 15 | 0 | 0 | true |
+| offset(o) | 7 | 7 | 0 | 0 | true |
+
+Grouped and mixed (old person-level layouts; key g is lane g+1, the person lane 0):
+| fixture | old | new | old not in new | new not in old | equal |
+|---|---|---|---|---|---|
+| grouped panel 7 (absorbed person) | 4 | 4 | 0 | 0 | true |
+| mixed: (1 + x | person) | 40 | 46 | 0 | 0 | true |
+| mixed: (1 | site) | 16 | 22 | 0 | 0 | true |
+| mixed: (1 | site) + (1 | person) | 27 | 33 | 0 | 0 | true |
+| mixed (1 | site) with panel 7: two equations | 19 | 27 | 0 | 0 | true |
+| priority (gain 0.5): old slots vs `prioritized` | 5 | 5 | 0 | 0 | true |
+
+Temporal (stage 3 K1, Python complete(lags)):
+| fixture | old | new | old not in new | new not in old | equal |
+|---|---|---|---|---|---|
+| ar1 y ~ lag(y,1) | 6 | 6 | 0 | 0 | true |
+| ar2 y ~ lag(y,1) + lag(y,2) | 10 | 10 | 0 | 0 | true |
+| ar1, gap, ar2 in one model | 22 | 22 | 0 | 0 | true |
+exit 0

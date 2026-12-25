@@ -1,5 +1,8 @@
 # Unified moment modeling: design
 
+> This is the design the moment stack was built from. Its file and line references describe the
+> code before the rebuild; for the code as built see `MOMENTS.md`.
+
 Dec 22, 2026 · @Michael Shoemate
 
 ## Purpose, scope and constraints

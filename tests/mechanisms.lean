@@ -326,7 +326,6 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
   unless Numerics.toFloat es[0]! < 0.08 do
     throw (IO.userError "Asoodeh inverse order selection")
 
-
 -- One ULP of upward rounding, plus the nonfinite fallback.
 #eval show IO Unit from do
   let x := Numerics.ofFloat 1
@@ -380,7 +379,6 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
   let a := (PrivacyGuarantee.symmetric g).accountant orders
   unless a.forward.renyi.isNone && a.forward.zcdp.map (·.rho) == some (1/16) do
     throw (IO.userError "missing callback discarded direct certificate")
-
 
 -- A many-to-one deterministic release retains the pure-DP map and
 -- consumes exactly the entropy of the original randomized response.
@@ -585,7 +583,6 @@ run_cmd do
       (← query small).isNone do
     throw (IO.userError "PLD fixed-slot query driver")
 
-
 -- The framework's independent measurement compositor owns the grid:
 -- its map returns an ordinary profile, not an accounting-state object.
 #eval show IO Unit from do
@@ -598,7 +595,6 @@ run_cmd do
       g.allows ⟨Numerics.ofFloat 0, 3/5⟩ &&
       !(g.allows ⟨Numerics.ofFloat 0, 2/5⟩) do
     throw (IO.userError "independent measurement PLD reporting")
-
 
 -- List composition preserves output order, consumes independent entropy,
 -- and rejects inconsistent input descriptors.
@@ -685,9 +681,6 @@ run_cmd do
       (m.map (1.5 : Float)).forward.zcdp.map (·.rho) == some (9/8 : Rat) do
     throw (IO.userError "binary32 vector Gaussian release or map")
 
-
-
-
 -- Mixed-sign changes attain twice the coordinate radius, and are not
 -- monotonic. Zero differences do not prevent a common weak direction.
 example : integerLInfClose ({} : LInfDistance Nat) [1,0] [0,1] 1 := by
@@ -761,7 +754,6 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       (m.map (1 : Nat)).forward.zcdp.isNone do
     throw (IO.userError "permute-and-flip min orientation or map")
 
-
 -- Fixed allocations cannot be pooled, and rejection leaves the next
 -- allocation available. Exhaustion rejects even a zero-cost query.
 #eval show IO Unit from do
@@ -833,7 +825,6 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
   unless t.values[0].toNatBits == (Numerics.ofFloat 0.25).toNatBits &&
       t.values[1].toNatBits == (Numerics.ofFloat 0.5).toNatBits do
     throw (IO.userError "incorrect RDP accumulation")
-
 
 -- The repeated-direct catalogue used by the mixed privacy regression:
 -- scale-one Laplace charges 1 at order 2 and 2 at order 4 each time.
@@ -1177,7 +1168,6 @@ run_cmd do
         unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
           throwError "{name}: unapproved axiom {ax}"
 
-
 -- A tiny slope is deliberately beyond the practical reach of the
 -- step-by-step reference recurrence. The directed jump must still give
 -- a tight, correctly ordered enclosure without a huge denominator.
@@ -1231,367 +1221,6 @@ example (lo hi : Float) (a b : Rat)
   thenMeasurementCompatible (makeBoundedFloatSum lo hi a b ha hb)
     (makeContinuousGaussian {} .unit 1 (by decide)) rfl rfl
 
--- A permutation can change the native sum at symmetric distance zero.
--- Its public roundoff allowance must cover that difference.
-#eval show IO Unit from do
-  let some t := makeNativeFloatSum? (-1.0) 1.0 3
-    | throw (IO.userError "valid native sum rejected")
-  let tiny := Float.ofBits 1
-  let xs := (FloatArray.emptyWithCapacity 3).push 1 |>.push tiny |>.push (-1)
-  let ys := (FloatArray.emptyWithCapacity 3).push 1 |>.push (-1) |>.push tiny
-  let x : Rat := t.eval xs
-  let y : Rat := t.eval ys
-  let e : Rat := t.map (0 : Nat)
-  unless x == 0 && y == 1 / 2^1074 && e == 48 / 2^53 do
-    throw (IO.userError "native sum or distance-zero allowance mismatch")
-  let big := Float.ofBits 0x7fefffffffffffff
-  unless (makeNativeFloatSum? (-big) big 2).isNone do
-    throw (IO.userError "potentially overflowing native sum accepted")
-
-
--- One workload combines count, weighted first moment and cross-product.
--- The public certificate rejects a non-finite scale before seeing records.
-#eval show IO Unit from do
-  let terms : Fin 3 → MomentTerm (Fin 3) := fun i =>
-    match i.val with
-    | 0 => ⟨1,[]⟩
-    | 1 => ⟨1,[2,0]⟩
-    | _ => ⟨1,[2,0,1]⟩
-  let some t := makeSelectedMoments? ⟨3,4,false⟩ 2 terms
-    | throw (IO.userError "valid selected moments rejected")
-  let xs : List FloatArray := [⟨#[1,2,0.5]⟩,⟨#[-2,1,1]⟩]
-  let actual : List Float := (t.eval xs).data.toList
-  unless actual == [2,-1.5,-1] && decide ((0 : Rat) ≤ t.map (0 : Nat)) do
-    throw (IO.userError "selected weighted moment mismatch")
-  let bad : Fin 1 → MomentTerm (Fin 3) := fun _ => ⟨Float.ofBits 0x7ff0000000000000,[]⟩
-  unless (makeSelectedMoments? ⟨3,4,false⟩ 2 bad).isNone do
-    throw (IO.userError "non-finite moment scale accepted")
-
--- Full field products use one L2 energy bound per block, rather than
--- charging the feature radius independently for every coordinate.
-#eval show IO Unit from do
-  let domain : MomentFieldDomain := ⟨#[⟨2,2,false⟩,⟨1,1,false⟩]⟩
-  let blocks : List (MomentProductBlock domain) :=
-    [⟨1,[0]⟩,⟨1,[0,0]⟩,⟨1,[1,0]⟩]
-  let some t := makeFieldBlockMoments? domain 1 blocks
-    | throw (IO.userError "field block moments rejected")
-  let xs : List (Array FloatArray) := [#[⟨#[1,1]⟩,⟨#[0.5]⟩]]
-  let result : List Float := (t.eval xs).data.toList
-  let radius : Rat := t.map (2 : Nat)
-  unless result == [1,1,1,1,1,1,0.5,0.5] && decide (radius < 9) do
-    throw (IO.userError "joint field block or dimension-independent radius mismatch")
-
--- A public upper bound need not disclose the actual row count. In the
--- variable-size case a single insertion contributes to sensitivity.
-#eval show IO Unit from do
-  let terms : Fin 1 → MomentTerm (Fin 1) := fun _ => ⟨1,[]⟩
-  let some t := makeSelectedMoments? ⟨1,1,false⟩ 3 terms (fixed := false)
-    | throw (IO.userError "bounded variable-size count rejected")
-  let xs : List FloatArray := [⟨#[0]⟩]
-  let member (zs : List FloatArray) :=
-    @decide (Domain.member t.inputDomain zs)
-      (t.inputDomain.memberDecidable t.inputDomain.vector.elementDomain.memberDecidable zs)
-  let empty : FloatArray := t.eval []
-  let one : FloatArray := t.eval xs
-  let radius : Rat := t.map (1 : Nat)
-  unless empty.data.toList == [0] && one.data.toList == [1] &&
-      decide (1 ≤ radius ∧ radius < 2) &&
-      member [] && member xs && !(member (xs ++ xs ++ xs ++ xs)) &&
-      t.inputDomain.vector.size.isNone && t.inputDomain.maxRows == 3 do
-    throw (IO.userError "bounded variable-size count semantics")
-
--- The certified transformation's actual carrier and descriptors match the
--- existing native Gaussian without an unverified conversion.
-example (t : Transformation (MomentDatasetDomain L2FloatRowDomain)
-    SymmetricDistance FloatArrayDomain (L2Distance Rat)) :
-    Measurement (MomentDatasetDomain L2FloatRowDomain) SymmetricDistance FloatArray Id Compact.Sampler :=
-  thenMeasurementCompatible t
-    (makeFloatVectorGaussian (Q := Rat) t.outputDomain t.outputMetric t.outputCompatible 1 (by decide))
-    rfl rfl
-
--- A triangular Gram block keeps one off-diagonal entry and preserves
--- the Frobenius diameter certificate. Reject an excessive public scale.
-#eval show IO Unit from do
-  let domain : MomentFieldDomain := ⟨#[⟨2,2,false⟩]⟩
-  let off : Float := 1.414213562373095
-  let some block := makeCompactGramBlock? domain 0 1 off
-    | throw (IO.userError "compact Gram coefficient rejected")
-  let some t := makeCertifiedFieldBlocks? domain 1 [block]
-    | throw (IO.userError "compact Gram transformation rejected")
-  let xs : List (Array FloatArray) := [#[⟨#[1,1]⟩]]
-  let result : List Float := (t.eval xs).data.toList
-  let radius : Rat := t.map (2 : Nat)
-  unless result == [1,off,1] && decide (radius < 6) &&
-      (makeCompactGramBlock? domain 0 1 2).isNone do
-    throw (IO.userError "compact Gram encoding or diameter mismatch")
-
-
--- A sum and Gram share their center angle: the independent squared
--- diameter is 6, but the joint certificate is 9/2.
-#eval show IO Unit from do
-  let domain : MomentFieldDomain := ⟨#[⟨2,1,false⟩]⟩
-  let some gram := makeCompactGramEncoding? domain 0 1 1.414213562373095
-    | throw (IO.userError "compact Gram encoding rejected")
-  let blocks := certifyMomentProducts domain
-    [(⟨1,[0]⟩ : MomentProductBlock domain).encoding,gram]
-  let some t := makeCertifiedFieldBlocks? domain 1 blocks
-    | throw (IO.userError "star moment transformation rejected")
-  let xs : List (Array FloatArray) := [#[⟨#[1,0]⟩]]
-  let radius : Rat := t.map (2 : Nat)
-  unless (blocks.map CertifiedMomentBlock.replacementSqBound).sum == (9/2 : Rat) &&
-      (t.eval xs).data.toList == [1,0,1,0,0] && decide (radius < (9/4 : Rat)) do
-    throw (IO.userError "joint star certificate or output mismatch")
-
--- Both fields' linear and quadratic moments share the same two angles.
--- The minimum is attained at x=y=-1/3, not on an edge of the box.
-#eval show IO Unit from do
-  let domain : MomentFieldDomain := ⟨#[⟨1,1,false⟩,⟨1,1,false⟩]⟩
-  let products : List (MomentProductBlock domain) :=
-    [⟨1,[0]⟩,⟨1,[1]⟩,⟨1,[0,0]⟩,⟨1,[1,1]⟩,⟨1,[0,1]⟩]
-  let blocks := certifyJointMomentProducts domain (products.map MomentProductBlock.encoding)
-  let some t := makeCertifiedFieldBlocks? domain 1 blocks
-    | throw (IO.userError "two-field moment transformation rejected")
-  let xs : List (Array FloatArray) := [#[⟨#[1]⟩,⟨#[-1]⟩]]
-  let radius : Rat := t.map (2 : Nat)
-  unless (blocks.map CertifiedMomentBlock.replacementSqBound).sum == (32/3 : Rat) &&
-      (t.eval xs).data.toList == [1,-1,1,1,-1] && decide (radius < (7/2 : Rat)) do
-    throw (IO.userError "joint two-field certificate or output mismatch")
-
--- A compact Gram and an additional trace-deficit measurement preserve
--- both ideal budgets, while supplying an independent noisy scalar.
-#eval show IO Unit from do
-  let domain : MomentFieldDomain := ⟨#[⟨2,1,false⟩]⟩
-  let off : Float := 1.414213562373095
-  let some gram := makeCompactGramEncoding? domain 0 1 off
-    | throw (IO.userError "trace Gram encoding rejected")
-  let some angular := makeAngularTraceBlock? gram 0 1 (-1)
-    | throw (IO.userError "trace deficit certificate rejected")
-  let block := angular.block
-  let some t := makeCertifiedFieldBlocks? domain 1 [block] (fixed := false)
-    | throw (IO.userError "trace moment transformation rejected")
-  let xs : List (Array FloatArray) := [#[⟨#[0.5,0.5]⟩]]
-  let radius : Rat := t.map (1 : Nat)
-  unless block.sqBound == 1 && block.replacementSqBound == 2 &&
-      (t.eval xs).data.toList == [0.25,0.25*off,0.25,-0.5] &&
-      decide (radius < (101/100 : Rat)) &&
-      (makeAngularTraceBlock? gram 0 2 (-2)).isNone do
-    throw (IO.userError "trace precision, output or budget mismatch")
-
--- Within-unit scatter is the sum of four aligned outer products.
--- The ideal insertion radius is four, independent of feature width.
-#eval show IO Unit from do
-  let domain : MomentFieldDomain := ⟨#[⟨2,1,false⟩,⟨2,1,false⟩]⟩
-  let blocks : List (MomentProductBlock domain) :=
-    [⟨1,[0,0]⟩,⟨-1,[0,1]⟩,⟨-1,[1,0]⟩,⟨1,[1,1]⟩]
-  let some block := certifyAlignedProductSum? domain 4 blocks
-    | throw (IO.userError "aligned product sum rejected")
-  let some t := makeCertifiedFieldBlocks? domain 1 [block] (fixed := false)
-    | throw (IO.userError "aligned moment transformation rejected")
-  let xs : List (Array FloatArray) := [#[⟨#[1,0]⟩,⟨#[0,1]⟩]]
-  let radius : Rat := t.map (1 : Nat)
-  unless block.sqBound == 16 && (t.eval xs).data.toList == [1,-1,-1,1] &&
-      decide (radius < (401/100 : Rat)) &&
-      (certifyAlignedProductSum? domain 3 blocks).isNone do
-    throw (IO.userError "aligned scatter output or sensitivity mismatch")
-
--- Two complementary modes share a single trace budget. The unnormalized
--- coefficient matrices sum to twice the identity, not twice the budget.
-#eval show IO Unit from do
-  let domain : MomentFieldDomain := ⟨#[⟨1,1,false⟩,⟨1,1,false⟩]⟩
-  let w : Fin 2 → Fin 1 → Rat := fun _ _ => 1
-  let u : Fin 2 → Fin 1 → Fin 2 → Rat :=
-    fun k _ i => if k.val == 0 && i.val == 1 then -1 else 1
-  let scales : Fin 2 → Fin 2 → Fin 2 → Float :=
-    fun k i j => if k.val == 0 && i != j then -1 else 1
-  let some block := certifyScatterModes? domain (fun i : Fin 2 => i) (p := 1)
-      (by decide) scales w u 2
-    | throw (IO.userError "scatter partition rejected")
-  let some t := makeCertifiedFieldBlocks? domain 1 [block] (fixed := false)
-    | throw (IO.userError "scatter transformation rejected")
-  let xs : List (Array FloatArray) := [#[⟨#[1]⟩,⟨#[-1]⟩]]
-  let radius : Rat := t.map (1 : Nat)
-  unless block.sqBound == 16 && block.replacementSqBound == 32 &&
-      (t.eval xs).data.toList == [4,0] && decide (radius < (401/100 : Rat)) &&
-      (certifyScatterModes? domain (fun i : Fin 2 => i) (p := 1)
-        (by decide) scales w u 1).isNone do
-    throw (IO.userError "scatter joint trace budget or exact partition check mismatch")
-  -- A single nonzero slot pair must compile to a monomial, not a dense sum.
-  let v : Fin 1 → Fin 1 → Fin 2 → Rat := fun _ _ i => if i.val == 0 then 1 else 0
-  let s : Fin 1 → Fin 2 → Fin 2 → Float :=
-    fun _ i j => if i.val == 0 && j.val == 0 then 1 else 0
-  let some sparse := certifyScatterModes? domain (fun i : Fin 2 => i) (p := 1)
-      (by decide) s (fun _ _ => 1) v 1
-    | throw (IO.userError "sparse scatter rejected")
-  match sparse.terms with
-  | [.term t] =>
-    unless t.factors.length == 2 do
-      throw (IO.userError "sparse scatter monomial has unexpected degree")
-  | _ => throw (IO.userError "zero scatter coefficients were not pruned")
-
--- Correlated intercept/slope effects are blocks of a single PSD
--- Gram. Their cross covariance must not be charged as another mode.
-#eval show IO Unit from do
-  let d : MomentFieldDomain := ⟨#[⟨1,1,false⟩,⟨1,1,false⟩,⟨1,1,false⟩,⟨1,1,false⟩]⟩
-  let u (k : Fin 2) (_ : Fin 1) (i : Fin 4) : Rat :=
-    if k.val == 1 && i.val < 2 then -1/2 else 1/2
-  let f (k : Fin 2) (i : Fin 4) : Float :=
-    if k.val == 1 && i.val < 2 then -0.5 else 0.5
-  let scales (k : Fin (2*2)) (i j : Fin 4) :=
-    let ij : Fin 2 × Fin 2 := finProdFinEquiv.symm k
-    f ij.1 i * f ij.2 j
-  let some b := certifyChannelGram? d (fun i : Fin 4 => i) (p := 1)
-      (by decide) scales (fun _ : Fin 1 => 1) u 1 (fun k => k.val != 2)
-    | throw (IO.userError "shared random-effects Gram rejected")
-  let some t := makeCertifiedFieldBlocks? d 1 [b] (fixed := false)
-    | throw (IO.userError "shared random-effects transformation rejected")
-  let radius : Rat := t.map (1 : Nat)
-  unless b.sqBound == 16 && b.replacementSqBound == 32 &&
-      (t.eval [#[⟨#[1]⟩,⟨#[1]⟩,⟨#[1]⟩,⟨#[-1]⟩]]).data.toList == [1,-1,1] &&
-      decide (radius < (401/100 : Rat)) do
-    throw (IO.userError "shared random-effects Gram or sensitivity mismatch")
-
--- Center over occupied values, including actual zero observations, but
--- exclude duplicates and missing times. The ideal joint energy comes
--- from the original uncentered unit rather than independent slot bounds.
-#eval show IO Unit from do
-  let d : MomentCalendarDomain := ⟨⟨#[⟨1,1,false⟩]⟩,4⟩
-  let some b := certifyCalendarCentered? d [⟨0,by decide⟩]
-    | throw (IO.userError "occupied centered block rejected")
-  let some t := makeCertifiedUnitBlocks? d 2 [b.unit] false
-    | throw (IO.userError "occupied within scatter rejected")
-  let xs : List (Nat × Array FloatArray) :=
-    [(0,#[⟨#[0]⟩]),(1,#[⟨#[1]⟩]),(3,#[⟨#[-1]⟩]),(3,#[⟨#[1]⟩])]
-  let radius : Rat := t.map (1 : Nat)
-  unless (t.eval [xs]).data.toList == [0.5,0.5] && decide (radius < (401/100 : Rat)) do
-    throw (IO.userError "occupied within scatter or trace budget mismatch")
-
--- Variable occupancy and duplicates are resolved within a complete
--- privacy unit. Slot-major packing is exact and does not alter unit count.
-#eval show IO Unit from do
-  let d : MomentCalendarDomain := ⟨⟨#[⟨1,1,false⟩,⟨2,1,false⟩]⟩,3⟩
-  let some t := makeMomentCalendar? d 2
-    | throw (IO.userError "calendar construction rejected")
-  let row : Array FloatArray := #[⟨#[1]⟩,⟨#[0,1]⟩]
-  let unit : List (Nat × Array FloatArray) := [(2,row),(0,row),(0,row)]
-  let [packed] := t.eval [unit] | throw (IO.userError "calendar unit count mismatch")
-  unless packed.toList.map (fun a => a.data.toList) ==
-      [[0],[0,0],[0],[0,0],[1],[0,1]] do
-    throw (IO.userError "calendar duplicate exclusion or padding mismatch")
--- A rectangular cross-product workload shares one tensor contraction.
--- This also distinguishes multiplication by row weights from weighting
--- an already reduced Gram.
-#eval show IO Unit from do
-  let xs : List (Float × Float × Float) := [(2,3,1),(-1,4,0.5),(1,-2,2)]
-  let left (x : Float × Float × Float) (i : Fin 2) :=
-    x.2.2 * (if i.val == 0 then x.1 else x.2.1)
-  let right (x : Float × Float × Float) (j : Fin 1) :=
-    if j.val == 0 then x.2.1 else 0
-  let gram := torchCrossMoments left right xs
-  unless TorchLean.Tensor.get2 gram (0 : Fin 2) (0 : Fin 1) == 0 &&
-      TorchLean.Tensor.get2 gram (1 : Fin 2) (0 : Fin 1) == 25 do
-    throw (IO.userError "weighted tensor cross product mismatch")
-
--- Compare executable backends against a materialized zero-seeded tree,
--- including lengths on either side of powers of two in the leaf count.
-#eval show IO Unit from do
-  let scalar : MomentProgram ([.term ⟨1, [()]⟩] : List (MomentCoordinate Unit)) := .scalar _
-  let signed : List Float := [9007199254740992, 1, -9007199254740992]
-  for n in [0, 1, 2, 3, 4, 6, 7, 8, 14, 15, 16] do
-    let xs := ((List.replicate 6 signed).flatten).take n
-    let tree := TorchLean.Tensor.ReduceOrder.pairwise.tree xs.length
-    let expected := tree.eval (· + ·) (fun i => i.elim (0 : Float) (fun j => xs[j.val]))
-    let gram := torchCrossMoments (fun x (_ : Fin 1) => x) (fun _ (_ : Fin 1) => 1) xs
-    let mean := expected / (max 1 xs.length).toFloat
-    unless (scalar.run (fun x _ => x) xs).map Float.toBits == [expected.toBits] &&
-        (torchMoments (fun x (_ : Fin 1) => x) xs).map Float.toBits == #[expected.toBits] &&
-        (torchOccupiedMeans (fun x (_ : Fin 1) => x) xs).map Float.toBits == #[mean.toBits] &&
-        (TorchLean.Tensor.get2 gram 0 0).toBits == expected.toBits do
-      throw (IO.userError s!"pairwise moment schedule mismatch at actual length {n}")
-    if n == 3 then
-      unless expected == 1 && xs.foldl (· + ·) 0 == 0 do
-        throw (IO.userError "signed fixture must distinguish the two schedules")
-
--- Each singleton contributes its row Gram to pooled between scatter.
--- The pairwise tree preserves the two small off-diagonal contributions.
-#eval show IO Unit from do
-  let b : Float := 134217728 -- 2^27
-  let row (x : Float × Float) (i : Fin 2) := if i == 0 then x.1 else x.2
-  let pooled := torchPooledCenteredGrams row [[(b,b)], [(1,2)], [(1,2)]]
-  let expected := ((0 + b*b) + (1*2 + 1*2) : Float)
-  unless (TorchLean.Tensor.get2 pooled.2 0 1).toBits == expected.toBits do
-    throw (IO.userError "pooled between Gram did not use the pairwise tree")
-
--- A nested unit is one privacy record, regardless of its number of
--- leaves. Ragged leaves produce three pooled orthogonal scatter modes.
-#eval show IO Unit from do
-  let row : MomentFieldDomain := ⟨#[⟨1,1,false⟩]⟩
-  let d := momentDatasetDomain (momentDatasetDomain row 2 false) 3 false
-  let some block := certifyNestedCentered? d [⟨0,by decide⟩]
-    | throw (IO.userError "nested scatter certificate rejected")
-  let some t := makeCertifiedUnitBlocks? d 2 [block] (fixed := false)
-    | throw (IO.userError "nested scatter transformation rejected")
-  let pos : Array FloatArray := #[⟨#[1]⟩]
-  let neg : Array FloatArray := #[⟨#[-1]⟩]
-  let xs : List (List (List (Array FloatArray))) :=
-    [[[pos,neg],[pos],[pos]],[[neg]]]
-  let radius : Rat := t.map (1 : Nat)
-  unless block.sqBound == 36 && block.replacementSqBound == 72 &&
-      (t.eval xs).data.toList == [2,1,2] &&
-      (t.eval []).data.toList == [0,0,0] &&
-      decide (6 ≤ radius ∧ radius < (601/100 : Rat)) do
-    throw (IO.userError "nested scatter modes or joint sensitivity mismatch")
-
--- A genuine zero observation counts as occupied, while repeated
--- timestamps do not. This is essential to centered temporal workloads.
-#eval show IO Unit from do
-  let zero : Array FloatArray := #[⟨#[0.0]⟩]
-  let one : Array FloatArray := #[⟨#[1.0]⟩]
-  let xs := [(0,zero),(1,one),(1,zero),(3,one)]
-  let mask := (momentCalendarSlots 5 xs).map Option.isSome
-  unless mask == [true,false,false,true,false] && momentCalendarCount 5 xs == 2 &&
-      (momentCalendarSlots 5 xs.reverse).map Option.isSome == mask do
-    throw (IO.userError "calendar occupancy mismatch")
-
--- Occupancy normalization handles an empty unit without a zero divisor,
--- and retains the full consecutive-integer range of binary64.
-#eval show IO Unit from do
-  unless decodeFloat (momentOccupancyDivisor 0) == some 1 &&
-      decodeFloat (momentOccupancyDivisor (2^53-1)) == some (2^53-1) &&
-      decodeFloat (momentOccupancyDivisor (2^53)) == some (2^53) do
-    throw (IO.userError "occupancy divisor conversion mismatch")
-
--- The ideal alias checker permits commuted products and reordered sums, but
--- rejects a different coordinate, scale, or missing physical index.
-#eval show IO Unit from do
-  let logical : MomentCoordinate (Fin 3) := .add (.term ⟨2,[0,1]⟩) (.term ⟨1,[1,2]⟩)
-  let encoded : MomentCoordinate (Fin 3) :=
-    .scale (.add (.term ⟨1,[2,1]⟩) (.term ⟨2,[1,0]⟩)) 0.75
-  let physical : Array (MomentCoordinate (Fin 3)) := #[.term ⟨1,[0,0]⟩,encoded]
-  let some view := certifyMomentAlias? physical logical 1 (4/3)
-    | throw (IO.userError "valid scaled moment alias rejected")
-  unless view.index.val == 1 && view.ratio == 4/3 &&
-      (certifyMomentAlias? physical logical 0 (4/3)).isNone &&
-      (certifyMomentAlias? physical logical 1 1).isNone &&
-      (certifyMomentAlias? physical logical 2 (4/3)).isNone do
-    throw (IO.userError "unchecked moment alias accepted")
-
--- A coupled encoding needs two coordinates to reconstruct either mode.
--- The proof checker collects equal monomials and cancels signed terms.
-#eval show IO Unit from do
-  let w : MomentCoordinate (Fin 2) := .term ⟨1,[0]⟩
-  let b : MomentCoordinate (Fin 2) := .term ⟨1,[1]⟩
-  let s : Float := 0.8660254037844386
-  let some a := decodeFloat s | throw (IO.userError "invalid coupled scale")
-  let encoded : Array (MomentCoordinate (Fin 2)) :=
-    #[.scale (.add w b) s,.scale (.add w (.term ⟨-1,[1]⟩)) 0.5]
-  let c := 1/(2*a)
-  unless (certifyMomentLinearView? encoded w [(0,c),(1,1)]).isSome &&
-      (certifyMomentLinearView? encoded b [(0,c),(1,-1)]).isSome &&
-      (certifyMomentLinearView? encoded (.add w b) [(0,1/a)]).isSome &&
-      (certifyMomentLinearView? encoded b [(0,c),(1,1)]).isNone &&
-      (certifyMomentLinearView? encoded w [(0,c),(2,1)]).isNone do
-    throw (IO.userError "invalid sparse coupled view check")
-
 -- One person creates new inner buckets in two occupied outer groups.
 -- The old sibling buckets retain their sums, but not their denominators.
 #eval show IO Unit from do
@@ -1607,25 +1236,3 @@ example (t : Transformation (MomentDatasetDomain L2FloatRowDomain)
       momentGroupedGram ([] : List (List (Fin 1 → Rat))) 0 == 0 &&
       momentGroupedGram [[x 1,x 1]] 0 == 2 do
     throw (IO.userError "normalized inner-bucket Gram mismatch")
-
--- Both factors may have preprocessing error. A one-sided product
--- certificate would miss the additional error of the second factor.
-#eval show IO Unit from do
-  let t : MomentCoordinate (Fin 2) := .term ⟨1,[0,1]⟩
-  let input (i : Fin 2) : MomentBounds :=
-    if i.val == 0 then ⟨2,5/2,1/2⟩ else ⟨3,7/2,1/2⟩
-  let some b := t.boundsFor? input
-    | throw (IO.userError "approximate product certificate rejected")
-  let x (i : Fin 2) : Float := if i.val == 0 then 2.5 else 3.5
-  let some q := decodeFloat (t.eval x)
-    | throw (IO.userError "approximate product not finite")
-  unless q == 35/4 && b.ideal == 6 && decide (|q-6| ≤ b.error ∧ b.error < 3) do
-    throw (IO.userError "approximate product error accounting mismatch")
-
--- Center only occupied slots. Zero is a genuine observation and the
--- mean is shared by all occupied slots of a column.
-#eval show IO Unit from do
-  let slots : List (Option Float) := [some 0,none,some 6,some 3]
-  let centered := torchCenterSlots (fun (x : Float) (_ : Fin 1) => x) slots
-  unless centered == [some #[-3.0],none,some #[3.0],some #[0.0]] do
-    throw (IO.userError "occupied tensor centering mismatch")

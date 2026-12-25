@@ -1,7 +1,7 @@
 module
 
-public import OpenDP.Measurements.MomentFit
-public import OpenDP.Transformations.MomentPairCompiler
+public import OpenDP.Measurements.FloatMatrix
+public import OpenDP.Transformations.MomentTerm
 
 @[expose] public section
 
@@ -13,14 +13,6 @@ set_option warningAsError true
     covariances, not doubled covariances. -/
 def mixedTriangle (n : Nat) : Array (Nat × Nat) :=
   ((List.range n).flatMap fun i => ((List.range n).drop i).map (i, ·)).toArray
-
-def mixedRandomComponents (support : MomentPairSupport) (columns : Array (List Nat)) :
-    Array MomentPairComponent :=
-  (mixedTriangle columns.size).map fun (i,j) =>
-    let z := columns[i]!
-    let w := columns[j]!
-    let (l,r) := if (compare z w).isLE then (z,w) else (w,z)
-    ⟨support, (1,l,r) :: if i == j then [] else [(1,r,l)]⟩
 
 structure MixedCovarianceResult where
   rank : Nat
@@ -50,7 +42,7 @@ def PersonInterceptSolution.boundary (x : PersonInterceptSolution) : Bool :=
   x.person == 0 || x.residual == 0
 
 def PersonInterceptSolution.round? (x : PersonInterceptSolution) : Option (Float × Float) := do
-  return (← fitRound? x.person,← fitRound? x.residual)
+  return (← ratToFloat? x.person,← ratToFloat? x.residual)
 
 /-- Exact two-column nonnegative least squares. Keep the ordering of the
     two rays and the origin to preserve the tie rule on the boundary. -/
@@ -65,11 +57,6 @@ def PersonInterceptCounts.solve (c : PersonInterceptCounts) (rp ri : Rat) : Pers
   let (v,e) := [first,second].foldl (fun best v => if loss v < loss best then v else best) (0,0)
   return ⟨v,e⟩
 
-def mixedDot (a b : Array Float) : Float :=
-  (a.zipWith (· * ·) b).foldl (· + ·) 0
-
-def mixedNorm (a : Array Float) : Float := (mixedDot a a).sqrt
-
 /-- Project in orthonormal symmetric coordinates. The final one or two
     coordinates describe residual variance or nonnegative residual rays. -/
 def mixedProject? (blocks : List Nat) (x : Array Float) : Option (Array Float) := do
@@ -82,10 +69,10 @@ def mixedProject? (blocks : List Nat) (x : Array Float) : Option (Array Float) :
     for k in [:triangle.size] do
       let (i,j) := triangle[k]!
       let q ← decodeFloat (x[offset+k]! / if i == j then 1 else root)
-      matrix := fitMatrixSet (fitMatrixSet matrix i j q) j i q
-    let spectrum ← fitSymmetricSpectrum? matrix
+      matrix := matSet (matSet matrix i j q) j i q
+    let spectrum ← symmetricSpectrum? matrix
     let terms ← spectrum.mapM fun p => do
-      return (← fitRound? (max 0 p.value),p.direction)
+      return (← ratToFloat? (max 0 p.value),p.direction)
     for (i,j) in triangle do
       let q := terms.foldl (fun s (l,u) => s+l*u[i]!*u[j]!) 0
       result := result.push (q * if i == j then 1 else root)
@@ -106,15 +93,15 @@ def fitMixedCovariance? (blocks : List Nat) (lag : Bool) (d : Array (Array Rat))
   let magnitudes := columns.map fun c => c.foldl (fun s t => max s |t|) 0
   let scaled := columns.mapIdx (fun i c => c.map (· / (if magnitudes[i]! == 0 then 1 else magnitudes[i]!)))
   let norms ← scaled.mapM fun c => do
-    let n ← fitRound? (fitDot c c)
+    let n ← ratToFloat? (ratDot c c)
     decodeFloat (if n == 0 then 1 else n.sqrt)
   let scaled := scaled.mapIdx (fun i c => c.map (· / norms[i]!))
-  let spectrum ← fitSymmetricSpectrum? (scaled.map fun a => scaled.map (fitDot a))
+  let spectrum ← symmetricSpectrum? (scaled.map fun a => scaled.map (ratDot a))
   let largest : Rat := (← spectrum[0]?).value
   let rank := (spectrum.filter (fun p => p.value > largest * (q : Rat) / 2^46)).size
   if rank != q then return ⟨rank,none,none,false,none⟩
   let weakest ← spectrum.back?
-  let condition := (← fitRound? (largest / weakest.value)).sqrt
+  let condition := (← ratToFloat? (largest / weakest.value)).sqrt
   -- E‖ΔD u‖² for the weakest *column-equilibrated* direction u. Sum
   -- repeated physical entries before squaring, including cross-column aliases.
   let noiseRatio ← noise.mapM fun (sigma,rows) => do
@@ -124,7 +111,7 @@ def fitMixedCovariance? (blocks : List Nat) (lag : Bool) (d : Array (Array Rat))
     let mut variance := 0
     for i in [:d.size] do
       variance := variance + momentSparseAdjointEnergy rows u (i*q)
-    if let some v := fitRound? (sigma^2*variance/weakest.value) then some v.sqrt else some Float.inf
+    if let some v := ratToFloat? (sigma^2*variance/weakest.value) then some v.sqrt else some Float.inf
   let failed : MixedCovarianceResult := ⟨rank,some condition,none,false,noiseRatio⟩
   if noiseRatio.any (· ≥ 1) then return failed
   let rScale := r.foldl (fun s t => max s |t|) 0
@@ -139,32 +126,32 @@ def fitMixedCovariance? (blocks : List Nat) (lag : Bool) (d : Array (Array Rat))
     let triangle := mixedTriangle n
     let axis ← (List.range n).toArray.mapM fun j => do
       let k ← triangle.findIdx? (· == (j,j))
-      let v ← fitRound? (1/magnitudes[off+k]!)
+      let v ← ratToFloat? (1/magnitudes[off+k]!)
       decodeFloat v.sqrt
     scales := scales ++ triangle.map (fun (j,k) => axis[j]!*axis[k]!)
     off := off + triangle.size
   let residualScale := 1 / (if lag then max magnitudes[q-2]! magnitudes[q-1]! else magnitudes[q-1]!)
   scales := scales ++ Array.replicate (if lag then 2 else 1) residualScale
   let a : Array (Array Float) ← d.mapM fun row => do
-    let x ← (row.zipWith (· * ·) scales).mapM fitRound?
+    let x ← (row.zipWith (· * ·) scales).mapM ratToFloat?
     if lag then
       let v := x[q-2]!
       let h := x[q-1]!/2
       return (triangles.mapIdx fun i (j,k) => x[i]! / if j == k then 1 else root) ++ #[v+h,v-h]
     else
       return (triangles.mapIdx fun i (j,k) => x[i]! / if j == k then 1 else root).push x[q-1]!
-  let b ← r.mapM (fun v => fitRound? (v/rScale))
+  let b ← r.mapM (fun v => ratToFloat? (v/rScale))
   let transposed := (List.range q).toArray.map fun i => a.map (·[i]!)
-  let step := 1 / a.foldl (fun s row => s+mixedDot row row) 0
+  let step := 1 / a.foldl (fun s row => s+vecDot row row) 0
   let update (x : Array Float) := do
-    let residual := (a.map (mixedDot x)).zipWith (· - ·) b
-    mixedProject? blocks (x.zipWith (fun u v => u-step*v) (transposed.map (mixedDot residual)))
+    let residual := (a.map (vecDot x)).zipWith (· - ·) b
+    mixedProject? blocks (x.zipWith (fun u v => u-step*v) (transposed.map (vecDot residual)))
   let unconstrained : Option (Array Float) := do
     let cols ← transposed.mapM (fun row => row.mapM decodeFloat)
     let rhs ← b.mapM decodeFloat
-    let eig ← fitSymmetricSpectrum? (cols.map (fun a => cols.map (fitDot a)))
-    let (rank,solutions) ← fitLinearSolve? eig 0 #[cols.map (fitDot rhs)]
-    if rank != q then none else (← solutions[0]?).mapM fitRound?
+    let eig ← symmetricSpectrum? (cols.map (fun a => cols.map (ratDot a)))
+    let (rank,solutions) ← spectralSolve? eig 0 #[cols.map (ratDot rhs)]
+    if rank != q then none else (← solutions[0]?).mapM ratToFloat?
   let zero := Array.replicate q (0 : Float)
   let mut x := (unconstrained.bind (mixedProject? blocks)).getD zero
   let mut y := x
@@ -172,29 +159,29 @@ def fitMixedCovariance? (blocks : List Nat) (lag : Bool) (d : Array (Array Rat))
   for _ in [:iterations] do
     let some next := update y | return failed
     let some check := update next | return failed
-    if mixedNorm (check.zipWith (· - ·) next) ≤ 1e-11 * max 1 (mixedNorm next) then
+    if vecNorm (check.zipWith (· - ·) next) ≤ 1e-11 * max 1 (vecNorm next) then
       let mut theta := triangles.mapIdx fun i (j,l) => next[i]! / if j == l then 1 else root
       theta := if lag then theta ++ #[next[q-2]!+next[q-1]!, (next[q-2]!-next[q-1]!)/2]
         else theta.push next[q-1]!
       let some parameters := (theta.zipIdx).mapM (fun (t,i) =>
-          (decodeFloat t).bind (fun u => fitRound? (u*rScale*scales[i]!))) | return failed
-      let tolerance := 1e-9 * max 1 (mixedNorm next)
+          (decodeFloat t).bind (fun u => ratToFloat? (u*rScale*scales[i]!))) | return failed
+      let tolerance := 1e-9 * max 1 (vecNorm next)
       let mut boundary := next[q-1]! ≤ tolerance || (lag && next[q-2]! ≤ tolerance)
       let mut idx := 0
       for n in blocks do
         let mut matrix : Array (Array Rat) := Array.replicate n (Array.replicate n 0)
         for (i,j) in mixedTriangle n do
           let some v := decodeFloat (theta[idx]!) | return failed
-          matrix := fitMatrixSet (fitMatrixSet matrix i j v) j i v
+          matrix := matSet (matSet matrix i j v) j i v
           idx := idx + 1
-        let some smallest := (fitSymmetricSpectrum? matrix).bind Array.back? | return failed
-        let some value := fitRound? smallest.value | return failed
+        let some smallest := (symmetricSpectrum? matrix).bind Array.back? | return failed
+        let some value := ratToFloat? smallest.value | return failed
         boundary := boundary || value ≤ tolerance
       return { failed with parameters := some parameters, boundary := boundary }
     -- Restart momentum if the extrapolation pushes against the projected
     -- update. Never use the extrapolate as a feasible answer.
     let change := next.zipWith (· - ·) x
-    age := if 0 < mixedDot change (y.zipWith (· - ·) next) then 0 else age+1
+    age := if 0 < vecDot change (y.zipWith (· - ·) next) then 0 else age+1
     let momentum := age.toFloat / (age+3).toFloat
     y := next.zipWith (fun u v => u+momentum*v) change
     x := next

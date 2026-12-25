@@ -235,28 +235,18 @@ How the scope was checked:
 - A reverse walk, private names included, gave the list above.
 - `experiments/NumericsAxioms.lean` no longer audits the 17 deleted unit-path names.
 
-Survivors, with their reason:
-- `MomentLagDivisor`, `MomentPairSupport` and `MomentPairComponent` (in `MomentPairCompiler`) are
-  small enums with no kept consumer. The frozen oracles name them, and keeping them keeps
-  oracle output identical; they can go with the oracles.
-- The lag-bound mathematics over `MomentLagRow` (`momentLagFrobenius`, `momentLagAverage_insert`,
-  and others) went with `MomentLagPair`. The bound itself survives as restated for window terms in
-  `MomentWindowSample`, which the compiler uses. This is the design's Bounds row.
-- These modules are unreachable from any export but stay:
-  - `MomentCalendar` (0/192 reached): its certified calendar and unit blocks and their builders
-    (`makeCertifiedFieldBlocks?` and the like) are imported by `TorchScatter`, and they are the
-    harness the surviving certificate tests run on. Only `certifyCalendarSlotMajor?` was dead, and
-    it is deleted.
-  - `MomentScatter`, `TorchMoments`, `TorchScatter` (1/90) and `certifyCoupledScalarBlock?`: the
-    design leaves the `MomentPrecision`/`TorchScatter` coupling outside its scope.
-  - `Transformations/RowMoments`: generic norm lemmas on weighted cross products (the design's
-    Bounds row mathematics).
-  - `MomentContraction` (sparse encoding contraction), `MomentPairJoint` (pair basis Grams) and
-    `MomentTrace` (field energy and prefix bounds): unreached, and not named in the design's
-    Deleted column. A follow-up can take them.
-  - most of `MomentFitPlan` (11/233) and `MomentDatasetProgram` (0/30): not named in the Deleted
-    column. The design lists only `MomentDatasetProgram.append` as a survivor; the rest of both is
-    unreached and can go in a follow-up.
+Survivors: none of the old stack beyond what kept code uses. The improvements' batch (e) first
+deleted `Transformations/RowMoments` and 32 unused declarations, then (on request) everything in
+the moment modules that no native export reaches: the old pair compiler and its request types
+(`MomentPairRequest`, `MomentPairTerm`, `MomentLagDivisor`, `MomentPairSupport`,
+`MomentPairComponent`), the old fit plan and row plan, the calendar, Torch and scatter blocks,
+the multiple-factor rows, and the theorems about them. `MultipleFactorRows`,
+`MomentDatasetProgram` and `MomentPairJoint` became empty and were deleted. The CI test
+`tests/moment_pair_compiler.lean` and the old-vs-new experiments `MomentCompiler`,
+`MomentTerm` and `ReaderPorts` went with them; their results stay recorded in
+`compiler.md`, `term.md`, `reader.md` and `family_parity.md`. What remains of those modules is
+what the table stack, the dynamic registry or other modules still use; theorems remain when their
+statements mention only kept definitions.
 - Deleted after the first write-up: `MomentGroupedCalendar` (with its imports in `Registry` and
   `Transformations`, and the grouped calendar `#eval` in `tests/mechanisms.lean`),
   `certifyCalendarSlotMajor?`, and the leading `false` flag of `odp_lean_space_moment_table_schema`

@@ -16,12 +16,11 @@ states.
 """
 import json
 import math
-import struct
 from array import array
 from collections.abc import Mapping
 
 from ._backend import (
-    Measurement, Transformation, _Value, _bits, _call, _decode, _moment_batch_value,
+    Measurement, Transformation, _Value, _bits, _call, _decode, _pack_table,
     _moment_table_space, _word,
 )
 from ._estimator import MeasurementMixin, TransformationMixin
@@ -29,8 +28,6 @@ from ._privacy import calibrate, privacy_budget, record_budget_certificate, unit
 
 __all__ = ["Model", "Release", "Fit", "EquationFit", "LinearRegression", "Ridge", "StandardScaler", "PCA"]
 
-_OPTIONS = ("weight", "penalty", "series", "rows", "residual_lag", "response_gram", "standardize",
-            "priority", "levels", "estimator", "variances", "clip")
 _KEY_ROLES = {"equality": 0, "index": 1}
 
 
@@ -57,11 +54,19 @@ def _penalty(p):
     raise ValueError("Expected a penalty such as {'ridge': 1.0}, {'lasso': 0.1}, {'elastic_net': [a, r]}")
 
 
+def _statistic(product, by, left, right):
+    """A statistic as the native read names it: column names, or a per-group
+    product over key columns."""
+    if by is None:
+        return list(product)
+    if product:
+        raise ValueError("A per-group read takes `left` and `right`, not a product")
+    return {"by": list(by), "left": list(left), "right": list(right)}
+
+
 def _equation(name, formula, options):
     spec = {"name": name, "formula": formula}
     for key, value in options.items():
-        if key not in _OPTIONS:
-            raise ValueError(f"Unknown equation option '{key}'")
         if value is None:
             continue
         if key == "penalty":
@@ -152,11 +157,13 @@ class Model(MeasurementMixin):
 
     def _pack(self, rows, fill=False):
         """Rows as a moment batch: numeric columns in order, factor labels as
-        level indices (unknown labels as `other`), keys as signed words."""
+        level indices (unknown labels as `other`), keys as signed words.
+        Numeric columns are clamped to their bounds; prediction rows (`fill`)
+        are packed as given."""
         rows = list(rows)
-        numeric = array("d")
-        key_columns = [bytearray() for _ in self.keys]
-        for row in rows:
+
+        def coordinates(row):
+            out = []
             for name, bound in self.columns.items():
                 # Prediction reads only the terms: other columns may be absent.
                 value = row.get(name, 0.) if fill else row[name]
@@ -165,15 +172,11 @@ class Model(MeasurementMixin):
                     levels = list(spec["levels"])
                     label = value if value in levels else spec.get("other", spec.get("reference", levels[0]))
                     value = levels.index(label)
-                number = float(value)
-                if isinstance(value, int) and number != value:
-                    raise ValueError(f"Column '{name}': {value} is not exactly representable as a binary64 float")
-                numeric.append(number)
-            for column, name in zip(key_columns, self.keys):
-                column.extend(struct.pack("<Q", _word(int(row[name]), signed=True)))
-        roles = [_KEY_ROLES[role] for role in self.keys.values()]
-        return _moment_batch_value(len(rows), [1] * len(self.columns), roles, numeric,
-                                   bytearray().join(key_columns))
+                out.append(value)
+            return out
+
+        keys = [[row[name] for name in self.keys] for row in rows]
+        return _pack_table(self._space, map(coordinates, rows), keys, clamp=not fill, flat=True)
 
     def _bounds(self, bounds):
         out = []
@@ -185,14 +188,18 @@ class Model(MeasurementMixin):
 
     # The plan and its measurement
 
+    def _error(self, spec):
+        """Why a specification does not compile on this table, or ""."""
+        error = _text(_Value(_call("model_error", self._space._h, spec._h)))
+        return f"The model does not compile: {error}" if error else ""
+
     def plan(self):
         """The checked plan: the table to the released vector."""
         if self._plan is None:
             spec = _bytes(self._specification())
             handle = _call("compile_model", self._space._h, spec._h)
             if not handle:
-                error = _text(_Value(_call("model_error", self._space._h, spec._h)))
-                raise ValueError(f"The model does not compile: {error}")
+                raise ValueError(self._error(spec))
             self._plan = Transformation(handle)
         return self._plan
 
@@ -226,6 +233,51 @@ class Model(MeasurementMixin):
             measurement = calibrate(self.measurement, distance, budget)
             measurement = record_budget_certificate(measurement, budget)
         return measurement(self._pack(rows)).fit()
+
+    def preview(self, *, bounds=None, scale=None, privacy_loss=None, rows=None):
+        """The noise to expect before fitting, from public information only.
+
+        Give `scale`, or `privacy_loss` and `bounds` to calibrate it as `fit`
+        does. Returns `{"scale": s, "statistics": {equation: [(statistic, sd),
+        ...]}}`: the exact noise standard deviation of each statistic an
+        equation reads, which does not depend on the data. With public or
+        made-up `rows`, also `"coefficients": {equation: {name: sd}}`: the noise
+        standard deviation of each coefficient if the private data had these
+        rows' statistics. That part is approximate, since a coefficient's noise
+        depends on the data through its Gram."""
+        if (scale is None) == (privacy_loss is None):
+            raise ValueError("Give exactly one of scale and privacy_loss")
+        if scale is None:
+            if bounds is None:
+                raise ValueError("Calibrating a scale needs contribution bounds")
+            measure, allowance = privacy_loss
+            chosen = {}
+
+            def make(s):
+                chosen[id(m := self.measurement(s))] = s
+                return m
+            measurement = calibrate(make, self._bounds(bounds), privacy_budget(measure, allowance))
+            scale = chosen[id(measurement)]
+        spec = _bytes(self._specification())
+        handle = _call("model_preview", self._space._h, spec._h, _bits(float(scale)))
+        if not handle:
+            raise ValueError(self._error(spec) or "The model does not compile, or the scale is invalid")
+        out = {"scale": float(scale), "statistics": {
+            e["name"]: [(x["statistic"], x["sd"]) for x in e["statistics"]] for e in json.loads(_text(_Value(handle)))}}
+        if rows is not None:
+            packed = self.pack(rows)
+            draw = self.plan().invoke(packed)
+            equations = {n: (f, {**o, "variances": True}) for n, (f, o) in self.equations.items()}
+            fit = self.release(draw, scale).fit(equations)
+            coefficients = {}
+            for name, state in fit.items():
+                if not state.ok or state.variances is None:
+                    coefficients[name] = None
+                    continue
+                labels = ["intercept"] + list(state.raw.get("terms", []))
+                coefficients[name] = {label: math.sqrt(max(v, 0.)) for label, v in zip(labels, state.variances)}
+            out["coefficients"] = coefficients
+        return out
 
     def release(self, draw, scale):
         """A release from an external draw of this plan and its scale."""
@@ -278,21 +330,35 @@ class Release:
         target = _bytes(self.model._specification(equations))
         handle = _call("fit_release", self.model._space._h, spec._h, vector._h, _bits(self.scale), target._h)
         if not handle:
-            raise ValueError("The draw does not match the plan, or a specification is invalid")
+            raise ValueError(self.model._error(target) or "The draw does not match the plan, or a specification is invalid")
         names = self.model.equations if equations is None else equations
         states = json.loads(_text(_Value(handle)))
         return Fit(self, {s["name"]: EquationFit(s) for s in states}, names, equations)
 
-    def read(self, equation, *product):
-        """The product of columns (one equation's sample and weight): value
-        and noise variance."""
+    def read(self, equation, *product, by=None, left=(), right=()):
+        """A statistic of one equation (its sample and weight): value and
+        noise variance. With column names, the product summed over the
+        sample; with `by` (key columns), the per-group product
+        Σ_g (Σ left)(Σ right) / n_g, as a within (absorbed) fit reads it."""
+        out = self._read({"equation": equation, "product": _statistic(product, by, left, right)})
+        return out["value"], out["variance"]
+
+    def read_joint(self, equation, statistics):
+        """Several statistics of one equation: their values and noise
+        covariance matrix. Each statistic is a list of column names, or a
+        dict with `by`, `left` and `right` as in `read`."""
+        out = self._read({"equation": equation, "products": [
+            _statistic((), s["by"], s.get("left", ()), s.get("right", ())) if isinstance(s, Mapping)
+            else _statistic(s, None, (), ()) for s in statistics]})
+        return out["values"], out["covariance"]
+
+    def _read(self, request):
         spec, vector = self._args()
-        request = _bytes(json.dumps({"equation": equation, "product": list(product)}))
+        request = _bytes(json.dumps(request))
         handle = _call("read_release", self.model._space._h, spec._h, vector._h, _bits(self.scale), request._h)
         if not handle:
-            raise ValueError("The product is not in the release")
-        out = json.loads(_text(_Value(handle)))
-        return out["value"], out["variance"]
+            raise ValueError("The statistic is not in the release")
+        return json.loads(_text(_Value(handle)))
 
 
 class EquationFit:
@@ -310,9 +376,11 @@ class EquationFit:
         self.diagnostics = state.get("diagnostics")
         self.variances = state.get("variances")
         self.levels = state.get("levels")
-        for key in ("mean", "variance", "scale", "components"):
-            if key in state:
-                setattr(self, key, state[key])
+        # every other output of an estimator, by its name (mean, components,
+        # precision, classes, priors, means, ...)
+        for key, value in state.items():
+            if key not in ("name", "error", "terms", "states", "state", "intercept", "coefficients"):
+                setattr(self, key, value)
 
     @property
     def ok(self):
@@ -320,18 +388,29 @@ class EquationFit:
 
     @property
     def intercept(self):
-        return self.states[0]["intercept"][0] if self.states else None
+        """The intercept of the first response; for an estimator of several
+        outputs, one per output."""
+        if not self.states:
+            return self.raw.get("intercept")
+        return self.states[0]["intercept"][0]
 
     @property
     def coefficients(self):
-        """Coefficients by term name (the first response)."""
+        """Coefficients by term name (the first response); for an estimator
+        of several outputs or classes, one row per output or class."""
         if not self.states:
-            return None
+            return self.raw.get("coefficients")
         return dict(zip(self.terms, self.states[0]["coefficients"][0]))
 
     @property
     def rank(self):
         return self.states[0]["rank"] if self.states else None
+
+    @property
+    def r_squared(self):
+        """R² per response from the released summary (1 - RSS/TSS), when the
+        equation reads its response Gram."""
+        return (self.diagnostics or {}).get("r_squared")
 
     def __repr__(self):
         if self.error:
@@ -361,19 +440,22 @@ class Fit(Mapping):
         """Other equations on the same draw (no privacy cost)."""
         return self.release.fit(equations)
 
-    def predict(self, equation, rows, response=0):
+    def predict(self, equation, rows, response=0, forecast=()):
         """Predictions of one response (by position) on public rows, lags read
         from earlier rows of the same series; NaN where a row's window is
-        incomplete."""
+        incomplete. `forecast` lists rows (by index) whose response is
+        unknown: each takes its own prediction as the response, so later
+        rows' lags read it (a recursive multi-step forecast of the first
+        response)."""
         model = self.release.model
-        text = self._state(equation, response)
+        text = self._state(equation, response, forecast=[int(i) for i in forecast])
         data = model._pack(rows, fill=True)
         handle = _call("predict", model._space._h, text._h, data._h)
         if not handle:
             raise ValueError("Rows do not match the table")
         return list(_decode(_Value(handle)))
 
-    def _state(self, equation, response):
+    def _state(self, equation, response, **extra):
         model = self.release.model
         fitted = self[equation]
         if not fitted.ok or not fitted.states:
@@ -383,6 +465,7 @@ class Fit(Mapping):
                  "coefficients": fitted.states[0]["coefficients"][response]}
         if equation not in model.equations:
             state["specification"] = json.loads(model._specification({equation: self._source(equation)}))
+        state.update(extra)
         return _bytes(json.dumps(state))
 
     def inference(self, equation, response=0):
@@ -391,7 +474,9 @@ class Fit(Mapping):
         and the prediction as its last field, clipped to a public bound. An
         equation with lags is refused (a rowwise stage sees one row)."""
         model = self.release.model
-        handle = _call("make_model_inference", model._space._h, self._state(equation, response)._h)
+        # keep the state alive across the call: a temporary's handle is freed first
+        state = self._state(equation, response)
+        handle = _call("make_model_inference", model._space._h, state._h)
         if not handle:
             raise ValueError(f"Equation '{equation}' has no rowwise prediction (lags, or a state that does not match)")
         return Transformation(handle)
@@ -401,14 +486,30 @@ class Fit(Mapping):
             return self._equations[equation]
         raise ValueError(f"Equation '{equation}' is not in the model")
 
-    def contrast(self, equation, weights, response=0):
-        """A linear combination of one response's intercept ("1") and
-        coefficients (by term name): its value and noise standard error. The
-        equation needs `variances=True`."""
+    def _covariance(self, equation, covariance):
+        """The coefficient covariance in state order: "noise" (needs
+        `variances=True`), "sampling" or "total" (sampling plus noise; needs
+        `standard_errors=True`)."""
         fitted = self[equation]
-        cov = fitted.raw.get("noise_covariance")
-        if cov is None:
-            raise ValueError(f"Equation '{equation}' has no noise covariance: fit it with variances=True")
+        noise = fitted.raw.get("noise_covariance")
+        sampling = fitted.raw.get("sampling_covariance")
+        if covariance == "noise":
+            if noise is None:
+                raise ValueError(f"Equation '{equation}' has no noise covariance: fit it with variances=True")
+            return [list(row) for row in noise]
+        if covariance in ("sampling", "total"):
+            if sampling is None or noise is None:
+                raise ValueError(f"Equation '{equation}' has no sampling covariance: fit it with standard_errors=True "
+                                 "(least squares without blocks, instruments, offset, penalty, measurement error or sigma)")
+            if covariance == "sampling":
+                return [list(row) for row in sampling]
+            return [[a + b for a, b in zip(u, v)] for u, v in zip(sampling, noise)]
+        raise ValueError("covariance is 'noise', 'sampling' or 'total'")
+
+    def _weights(self, equation, weights, response):
+        """A linear combination of one response's intercept ("1") and
+        coefficients (by term name), as a vector in state order."""
+        fitted = self[equation]
         state = fitted.states[0]
         r = len(state["intercept"])
         p = len(fitted.terms)
@@ -416,12 +517,112 @@ class Fit(Mapping):
         for name, w in weights.items():
             if name == "1":
                 c[response] += w
-            else:
+            elif name in fitted.terms:
                 c[r + response * p + fitted.terms.index(name)] += w
-        vector = list(state["intercept"]) + [b for row in state["coefficients"] for b in row]
-        value = sum(a * b for a, b in zip(c, vector))
+            else:
+                raise ValueError(f"'{name}' is not a term of equation '{equation}': {fitted.terms}")
+        return c
+
+    def _vector(self, equation):
+        state = self[equation].states[0]
+        return list(state["intercept"]) + [b for row in state["coefficients"] for b in row]
+
+    def contrast(self, equation, weights, response=0, covariance="noise"):
+        """A linear combination of one response's intercept ("1") and
+        coefficients (by term name): its value and standard error under the
+        chosen covariance ("noise", "sampling" or "total")."""
+        cov = self._covariance(equation, covariance)
+        c = self._weights(equation, weights, response)
+        value = sum(a * b for a, b in zip(c, self._vector(equation)))
         variance = sum(c[i] * cov[i][j] * c[j] for i in range(len(c)) for j in range(len(c)))
         return value, math.sqrt(max(variance, 0.))
+
+    def wald(self, equation, hypotheses, response=0, covariance="total"):
+        """The Wald test of linear hypotheses on one response, jointly: each
+        hypothesis is a weights dict (its combination is 0) or a pair
+        (weights, value). Returns the statistic, its degrees of freedom and
+        the chi-square p-value."""
+        import numpy as np
+        cov = np.array(self._covariance(equation, covariance))
+        rows, values = [], []
+        for h in hypotheses:
+            weights, value = (h, 0.) if isinstance(h, Mapping) else h
+            rows.append(self._weights(equation, weights, response))
+            values.append(float(value))
+        L = np.array(rows)
+        d = L @ np.array(self._vector(equation)) - np.array(values)
+        V = L @ cov @ L.T
+        statistic = float(d @ np.linalg.pinv(V) @ d)
+        df = int(np.linalg.matrix_rank(V))
+        return {"statistic": statistic, "df": df, "p_value": _chi2_sf(statistic, df), "estimates": list(L @ np.array(self._vector(equation)))}
+
+    def effects(self, equation, rows, response=0, covariance="total"):
+        """Predictions of one response at public rows with their standard
+        errors under the chosen covariance: (predictions, standard errors).
+        The design at each row is the model's own (factors, products, lags,
+        clips): it is read from predictions with unit states."""
+        import numpy as np
+        fitted = self[equation]
+        cov = np.array(self._covariance(equation, covariance))
+        state = fitted.states[0]
+        r, p = len(state["intercept"]), len(fitted.terms)
+        model = self.release.model
+        data = model._pack(rows, fill=True)
+
+        def column(intercept, coefficients):
+            text = self._state(equation, response, intercept=intercept, coefficients=coefficients)
+            handle = _call("predict", model._space._h, text._h, data._h)
+            if not handle:
+                raise ValueError("Rows do not match the table")
+            return list(_decode(_Value(handle)))
+        # predict may add an affine part (an offset): read it with the zero state
+        base = np.array(column(0., [0.] * p))
+        X = np.array([column(1., [0.] * p)] + [column(0., [float(i == j) for i in range(p)]) for j in range(p)]).T
+        X = X - base[:, None]
+        index = [response] + [r + response * p + j for j in range(p)]
+        C = cov[np.ix_(index, index)]
+        prediction = base + X @ np.array([state["intercept"][response], *state["coefficients"][response]])
+        se = np.sqrt(np.maximum(np.einsum("ij,jk,ik->i", X, C, X), 0.))
+        return list(prediction), list(se)
+
+
+def _chi2_sf(x, df):
+    """P(χ²_df ≥ x): the regularized upper incomplete gamma Q(df/2, x/2)."""
+    if df <= 0:
+        return float("nan")
+    if x <= 0:
+        return 1.
+    a, z = df / 2., x / 2.
+    if z < a + 1:
+        # series for the lower function P, then Q = 1 - P
+        term = total = 1. / a
+        k = a
+        for _ in range(1000):
+            k += 1
+            term *= z / k
+            total += term
+            if abs(term) < abs(total) * 1e-16:
+                break
+        return max(0., 1. - total * math.exp(-z + a * math.log(z) - math.lgamma(a)))
+    # continued fraction for Q (modified Lentz)
+    tiny = 1e-300
+    b = z + 1. - a
+    c = 1. / tiny
+    d = 1. / b
+    h = d
+    for i in range(1, 1000):
+        an = -i * (i - a)
+        b += 2.
+        d = an * d + b
+        d = tiny if abs(d) < tiny else d
+        c = b + an / c
+        c = tiny if abs(c) < tiny else c
+        d = 1. / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.) < 1e-16:
+            break
+    return math.exp(-z + a * math.log(z) - math.lgamma(a)) * h
 
 
 # Thin sklearn-style wrappers that build a model.

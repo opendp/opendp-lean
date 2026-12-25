@@ -258,6 +258,8 @@ def section_temporal_ar():
     formulas = {"ar1": ar1, "gap": gap, "ar2": ar2}
     check("no eligible support: lag(y,6) with 6 slots does not compile (l.278, 479)",
           raises(lambda: ar_model({"a": "y ~ lag(y,6)"}).plan()))
+    why = message(lambda: ar_model({"a": "y ~ lag(y,6)"}).plan())
+    check("the refusal names the lag and the time range", "lag 6 reaches past the time range" in why, why)
     # GAP l.278-284, 478: one row per person leaves no lag-1 window; the old
     # binder refused the plan, the new compiler accepts it.
     check("GAP l.478: ar1 with at most one row per person compiles (old: refused, no eligible support)",
@@ -391,6 +393,12 @@ def section_temporal_ar():
     two = fit.predict("ar1", [H(0, 1), H(1, one), H(2, 0)])[-1]
     check("two-step forecast by feeding back the one-step prediction (l.497)",
           close([two, one], [32/15-.15*(32/15-.15), 32/15-.15], 1e-14), (two, one))
+    rec = fit.predict("ar1", [H(0, 1), H(1, 0), H(2, 0), H(3, 0)], forecast=[1, 2, 3])
+    three = 32/15 - .15 * two
+    check("native recursive forecast (forecast=[1, 2, 3]) = feeding back by hand, three steps",
+          close(rec[1:], [one, two, three], 1e-14), rec)
+    check("without forecast the later rows read the given responses",
+          close(fit.predict("ar1", [H(0, 1), H(1, 0), H(2, 0)])[2], 32/15, 1e-14))
 
     # Calibration (l.503-509): zCDP ρ = 1/2 needs scale ≥ Δ.
     bounds = id_bounds(1, 6)

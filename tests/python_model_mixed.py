@@ -539,7 +539,16 @@ def section_packed_rows():
     edge = exact(model, [dict(x=-0., y=1.), dict(x=2.**-1074, y=1.)])
     check("subnormal survives: Σx = Σxy = 2**-1074 exactly",
           edge.release.read("m", "x")[0] == 2.**-1074 and edge.release.read("m", "x", "y")[0] == 2.**-1074)
-    check("out-of-bound value refused", raises(lambda: exact(model, [dict(x=5., y=1.)])))
+    clamped = exact(model, [dict(x=5., y=-20.), dict(x=-9., y=3.)]).release
+    check("out-of-bound values are clamped when packing: Σx = 4 - 4, Σy = -16 + 3",
+          clamped.read("m", "x")[0] == 0. and clamped.read("m", "y")[0] == -13.)
+    check("a NaN is refused, not clamped", raises(lambda: exact(model, [dict(x=float("nan"), y=1.)])))
+    check("an infinity is refused, not clamped", raises(lambda: exact(model, [dict(x=math.inf, y=1.)])))
+    check("membership still rejects out-of-bound rows", not model.space.member([[[5.], [1.]]]))
+    check("membership accepts in-bound rows", model.space.member([[[4.], [1.]]]))
+    positive = Model({"m": "y ~ x"}, columns={"x": 4., "y": 16.}, nonnegative=["x"], max_rows=2)
+    check("a nonnegative column clamps to [0, bound]",
+          exact(positive, [dict(x=-3., y=1.), dict(x=7., y=1.)]).release.read("m", "x")[0] == 4.)
     # Eight x columns and two responses with cancellation across the sum tree.
     cols = {**{f"x{i}": 2.**55 for i in range(8)}, "y": 2., "z": 2.}
     wide = Model({"m": "y + z ~ " + " + ".join(f"x{i}" for i in range(8))}, columns=cols, max_rows=9)

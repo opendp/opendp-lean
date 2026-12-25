@@ -1,5 +1,8 @@
 # Regression contrast validation
 
+> The script this record runs called the deleted `LinearModel` API and was removed in batch R3
+> (it is in git history). The results below are the record of those runs.
+
 Run `python experiments/regression_contrast_simulation.py build/libopendp.dylib`.
 The table uses seed 845823 and 500 independent row samples and physical noise
 vectors per cell. The 5% Gram and 10% residual-scatter screens were fixed before

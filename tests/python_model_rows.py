@@ -154,6 +154,8 @@ def section_design_rows():
     # compile time (the old clipped version maps it to [0], [1]: GAP).
     huge = Model({"s": "y ~ x:x"}, columns={"x": math.ldexp(1., 600), "y": 1.}, max_rows=2)
     check("design rows: unclipped x:x with |x| ≤ 2^600 does not compile", raises(huge.plan))
+    why = message(huge.plan)
+    check("the refusal names the product and the reason", "x·x" in why and "too large" in why, why)
 
     # Prediction ignores the response and weight values (but the host needs
     # them present: GAP).

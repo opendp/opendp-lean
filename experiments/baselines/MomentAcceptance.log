@@ -1,0 +1,26 @@
+Acceptance: y ~ x + factor(region) + lag(x, 1) + iv(d, z) + (1 + x | id) + (1 | site), weight w, lasso, levels [region].
+  equation: terms [[{ field := 0, offset := 0 }],
+ [{ field := 7, offset := 0 }],
+ [{ field := 8, offset := 0 }],
+ [{ field := 0, offset := 1 }]], endogenous [{ field := 1, offset := 0 }], instruments [{ field := 2, offset := 0 }], blocks 2, sample lags [1]
+| one release | true | 212 columns |
+| all 268 requests read from the release = their reference values on the rows (rel 1e-9) | true | 0 differ |
+| α = 0: fixed effects = weighted 2SLS on the window sample (1e-9) | true | (some #[0.911256, 2.241512, 0.735527, 1.008249, 0.497286, 3.046614]) vs #[0.911256, 2.241512, 0.735527, 1.008249, 0.497286, 3.046614] |
+| α = 1/20: lasso fixed effects satisfy the optimality conditions of the direct system (1e-9) | true | #[1.231471, 2.049750, 0.273129, 0.491982, 0.220721, 2.954683], violation (some 0.000000) |
+| α = 1/20: lasso differs from 2SLS | true |  |
+  variance components: status 3, parameters (some #[0.002863, -0.033520, 0.392395, 0.000000, 0.319555]), rank (some 5)
+| variance components estimated (status 3 or 4) | true |  |
+| level region 1: 2SLS within the region (1e-9) | true | (some #[1.642383, 2.405206, 0.881919, 3.161478]) vs #[1.642383, 2.405206, 0.881919, 3.161478] |
+| level region 2: 2SLS within the region (1e-9) | true | (some #[1.758770, 2.514047, 0.785179, 1.890277]) vs #[1.758770, 2.514047, 0.785179, 1.890277] |
+| level region 0: 2SLS within the region (1e-9) | true | (some #[0.914032, 1.919243, 0.273466, 3.184410]) vs #[0.914032, 1.919243, 0.273466, 3.184410] |
+| level region 1: lasso conditions within the region (1e-9) | true | (some #[1.625498, 2.134372, 0.668776, 3.185401]) |
+| level region 2: lasso conditions within the region (1e-9) | true | (some #[1.694640, 2.384330, 0.667123, 1.584204]) |
+| level region 0: lasso conditions within the region (1e-9) | true | (some #[0.933331, 1.823292, 0.000000, 3.038615]) |
+| adaptive lasso: same requirements as the lasso (requests_penalty) | true |  |
+| adaptive lasso from the same release: optimality conditions with per-coefficient weights (1e-9) | true | (some #[1.280952, 2.041039, 0.159066, 0.433902, 0.119184, 2.963417]), violation (some 0.000000) |
+| adaptive lasso with unit factors = lasso | true | (some #[1.231471, 2.049750, 0.273129, 0.491982, 0.220721, 2.954683]) |
+| weighted mean: noise variance = delta method in closed form (rel 1e-6) | true | #[0.000000] vs 0.000000 |
+| 2SLS: noise variances scale with scale² (ratio 4, rel 1e-4) | true | (some #[0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000]), ratios (some #[4.000000, 4.000000, 4.000000, 4.000000, 4.000000, 4.000000]) |
+| lasso with variance components: noise variances of the fixed effects and θ are finite and nonnegative | true | (some #[0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000003, 0.000000, 0.000001]) |
+| scale 1e-6: fixed effects within 1e-4 of exact | true | #[1.231471, 2.049750, 0.273129, 0.491982, 0.220721, 2.954683] |
+exit 0

@@ -20,7 +20,8 @@ There is no old estimator to compare with. The checks are:
 * the new feature (the adaptive lasso, `experiments/acceptance_feature.diff`):
   the same requirements, its optimality conditions, and unit factors = lasso.
 
-Run with `lake env lean experiments/MomentAcceptance.lean`.
+Compiled, not interpreted: run with `lake exe momentAcceptance` (seconds; the
+interpreter took about 30 minutes on the reads and refits).
 -/
 
 open OpenDP
@@ -29,7 +30,10 @@ namespace Acceptance
 
 def toF (q : Rat) : Float := momentDecodeRat q
 def near (a b : Float) (tol : Float) : Bool := (a - b).abs ≤ tol
-def check (label : String) (ok : Bool) (detail : String := "") : IO Unit :=
+initialize failures : IO.Ref Nat ← IO.mkRef 0
+
+def check (label : String) (ok : Bool) (detail : String := "") : IO Unit := do
+  unless ok do failures.modify (· + 1)
   IO.println s!"| {label} | {ok} | {detail} |"
 
 def keyBytesOf (cols : List (List Int)) : ByteArray :=
@@ -57,7 +61,7 @@ def wgram (W : Array Rat) (X Y : Array (Array Rat)) : Array (Array Rat) :=
   (Array.range p).map fun i => (Array.range q).map fun j =>
     ((Array.range W.size).map fun r => W[r]! * (X[r]!)[i]! * (Y[r]!)[j]!).foldl (· + ·) 0
 
-def matMul (A B : Array (Array Rat)) : Array (Array Rat) :=
+def ratMatMul (A B : Array (Array Rat)) : Array (Array Rat) :=
   A.map fun row => (Array.range (B[0]!).size).map fun j =>
     ((Array.range row.size).map fun k => row[k]! * (B[k]!)[j]!).foldl (· + ·) 0
 
@@ -113,7 +117,7 @@ def batch : Option MomentBatch :=
     ⟨(rows.flatMap fun r => [toF r.x,toF r.d,toF r.z,toF r.w,toF r.y,toF (r.region : Rat)]).toArray⟩
     (keyBytesOf [rows.map (fun r => (r.p : Int)),rows.map (fun r => (r.site : Int)),rows.map (fun r => (r.t : Int))])
 
-def σ : MomentFormulaSchema := ⟨["x","d","z","w","y","region"],["id","site","slot"],[("region",[7,8])],[],[]⟩
+def σ : MomentFormulaSchema := ⟨["x","d","z","w","y","region"],["id","site","slot"],[("region",[7,8])],[],[],[]⟩
 
 def formula := "y ~ x + factor(region) + lag(x, 1) + iv(d, z) + (1 + x | id) + (1 | site)"
 
@@ -149,8 +153,8 @@ def projected (us : List Row) (regions : Bool) : Option (Array (Array Rat) × Ar
   let zy := wgram W Z Y
   let a ← solveCols zz zx
   let b ← solveCols zz zy
-  let xzx := matMul (transpose zx) a
-  let xzy := matMul (transpose zx) b
+  let xzx := ratMatMul (transpose zx) a
+  let xzy := ratMatMul (transpose zx) b
   return (xzx,xzy.map (·[0]!))
 
 def tsls (us : List Row) (regions : Bool) : Option (Array Rat) := do
@@ -263,4 +267,8 @@ def run : IO Unit := do
 
 end Acceptance
 
-#eval Acceptance.run
+def main : IO UInt32 := do
+  Acceptance.run
+  let n ← Acceptance.failures.get
+  if n > 0 then IO.eprintln s!"{n} acceptance checks failed"
+  return if n > 0 then 1 else 0

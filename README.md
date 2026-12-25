@@ -105,6 +105,10 @@ query examples.
   requiring human review and the external trust boundary.
 - [Technical notes](TECHNICAL.md): mathematical framework, native interfaces,
   verification and trusted execution assumptions.
+- [Model guide](MODEL_GUIDE.md): fitting private regression models from Python and R,
+  with examples that run as tests.
+- [Moment models](MOMENTS.md): formulas and estimators fitted from one
+  certified release of sums of products; [experiment records](experiments/README.md).
 - [Numerical experiments](NUMERICS.md): certified numerical arithmetic.
 - [Lean source](OpenDP/): definitions, implementations and proofs.
 - [Integration tests](tests/): examples of the experimental interfaces.

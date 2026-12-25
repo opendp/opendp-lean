@@ -460,7 +460,7 @@ def partH : IO Unit := do
   let rows := pyGroups.zipIdx.flatMap fun (g,p) => g.map fun (t,y) => (p,t,y)
   let some b := MomentBatch.decode? tSchema rows.length ⟨(rows.map fun (_,_,y) => toF y).toArray⟩
     (keyBytes [rows.map (fun r => (r.1 : Int)),rows.map (fun r => (r.2.1 : Int))]) | throw (IO.userError "batch")
-  let σ : MomentFormulaSchema := ⟨["y"],["id","slot"],[],[],[]⟩
+  let σ : MomentFormulaSchema := ⟨["y"],["id","slot"],[],[],[],[]⟩
   let o : MomentFormulaOptions := {series := some (["id"],"slot"), responseGram := true}
   let fitAll (eqs : List (String × MomentFormulaOptions × String)) : IO (List (Option (Array Float))) := do
     let .ok M := parseMomentModel? σ eqs | throw (IO.userError "parse")
@@ -481,7 +481,7 @@ def partH : IO Unit := do
   let some bl := MomentBatch.decode? lagSchema flatL.length ⟨(flatL.flatMap fun (_,_,_,x,y) => [toF x,toF y]).toArray⟩
     (keyBytes [flatL.map (fun r => (r.1 : Int)),flatL.map (fun r => (r.2.2.1 : Int)),flatL.map (fun r => (r.2.1 : Int))])
     | throw (IO.userError "batch")
-  let σl : MomentFormulaSchema := ⟨["x","y"],["id","site","slot"],[],[],[]⟩
+  let σl : MomentFormulaSchema := ⟨["x","y"],["id","site","slot"],[],[],[],[]⟩
   let ol : MomentFormulaOptions := {series := some (["id"],"slot")}
   let .ok M := parseMomentModel? σl [("within",ol,"y ~ lag(x,1) + absorb(id)"),("between",ol,"y ~ lag(x,1) + between(id)")]
     | throw (IO.userError "parse")

@@ -1,0 +1,48 @@
+Part A: each hand-written fixture equation of steps 2 and 3, parsed from its Python formula.
+| formula | equal | |
+|---|---|---|
+| mixed: `y ~ x + t + (1+t | id) + (1 | site)` | true |  |
+| mixed, untimed: `y ~ x + t + (1+t | id) + (1 | site)` | true |  |
+| factor: `y ~ x*factor(g)` | true |  |
+| iv: `y ~ x + iv(d, z1 + z2)` | true |  |
+| iv, no intercept: `y ~ 0 + x + iv(d, z1 + z2)` | true |  |
+| offset: `y ~ x + offset(o)` | true |  |
+| random intercept: `y ~ x + (1 | person)` | true |  |
+| lagged covariance: `y ~ lag(x,1) + (1 | site)` | true |  |
+| absorbed: `y ~ x + absorb(person)` | true |  |
+| two absorbed: `y ~ x + absorb(person) + absorb(key)` | true |  |
+| between: `y ~ x + between(person)` | true |  |
+| window mean (series, no lag): `y ~ 1` | true |  |
+| raw mean (sample rows): `y ~ 1` | true |  |
+| two responses: `y1 + y2 ~ x1` | true |  |
+| tuple responses, rank 0: `(y1, x1) ~ 1` | true |  |
+| nested key: `y ~ x+t+(1 | site)+(1 | site:team)` | true |  |
+| reordered: `y ~ t+x+(1 | site)+(0+t+1 | id)` | true |  |
+| interaction: `y ~ x1:x2 - 1` | true |  |
+
+Errors (syntax and names only):
+  `y ~ x + q`: unknown numeric column 'q'
+  `y ~ between(x)`: unknown key column 'x'
+  `y ~ x ~ o`: expected one response ~ predictors formula
+  `y ~ x + offset(o) + offset(o)`: expected one offset column
+  `y ~ (0 | id)`: expected a nonempty random block
+  `y ~ x + (1 | x)`: unknown key column 'x'
+  `y ~ lag(x, 0)`: lag horizon must be positive
+  `y ~ x +`: unexpected end of formula
+  `y ~ x $ o`: unexpected character '$'
+  `y ~ factor(x)`: unknown factor column 'x'
+
+Part B: check_configured_equations (pandas-blocked in Python): five formulas in one model.
+| iv: y ~ x+iv(d1+d2,z1+z2+z3) = numpy 2SLS (atol 1e-12) | true | (some #[1.000000, 1.000000, 2.000000, -3.000000]) vs #[1.000000, 1.000000, 2.000000, -3.000000] |
+| base: y ~ x = exact least squares | true | (some #[1.000000, 1.000000]) |
+| adjusted: y ~ x+d1 = exact least squares | true | (some #[1.000000, 1.000000, 3.000000]) |
+| second: u ~ x*factor(g) = exact least squares on [1, x, hi, x·hi] | true | (some #[-7.000000, 2.000000, 20.000000, 0.000000]) |
+| reversed equation order: same states | true |  |
+| reversed: the same compiled requirements | true | 46 requests |
+| ridge alpha 3 differs from alpha 2 on the same release | true |  |
+| y ~ iv(d1+d2,z1): fewer instruments than endogenous, refused by the solve (no state) | true |  |
+
+Part C: check_grouped_factor_set: y ~ x * factor(g) * factor(h), pooled and absorb(id), against exact least squares.
+| pooled = least squares on [1, x, g, x:g, h, x:h, g:h, x:g:h] (atol 1e-12) | true | (some #[1.750000, 0.750000, 1.666667, 0.333333, -3.166667, 0.166667, -0.000000, 4.000000]) |
+| within = least squares on person-centered rows (atol 1e-12) | true | (some #[1.000000, 2.000000, 0.000000, -3.000000, 0.000000, 0.000000, 4.000000]) |
+exit 0

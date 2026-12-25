@@ -1,14 +1,458 @@
 module
 
 public import OpenDP.Transformations.MomentTerm
+public import OpenDP.Transformations.MomentGrouped
+public import OpenDP.Transformations.MomentBatch
 public import OpenDP.Transformations.MomentTable
-public import OpenDP.Transformations.MomentPairStability
 public import Mathlib.Logic.Equiv.List
 
 @[expose] public section
 
 /-!
-# Stability of one statistic term under the bounds distance
+# Stability of statistic terms
+
+Grouped-Gram identities and insertion bounds for the cross statistic, then the stability of
+one statistic term under the bounds distance.
+-/
+
+/-! ## Cross statistics as grouped Grams -/
+
+namespace OpenDP
+
+open scoped BigOperators
+
+set_option warningAsError true
+
+theorem momentCrossList_filter_toFinset {n : Nat} (p : Fin n → Prop) [DecidablePred p] :
+    ((List.finRange n).filter (fun i => decide (p i))).toFinset = Finset.univ.filter p := by
+  ext i
+  simp
+
+theorem momentCrossList_filter_sum {n : Nat} (p : Fin n → Prop) [DecidablePred p]
+    (f : Fin n → Rat) :
+    (((List.finRange n).filter (fun i => decide (p i))).map f).sum =
+      ∑ i ∈ Finset.univ.filter p, f i := by
+  rw [← momentCrossList_filter_toFinset p,List.sum_toFinset _ ((List.nodup_finRange n).filter _)]
+
+theorem momentCrossList_filter_length {n : Nat} (p : Fin n → Prop) [DecidablePred p] :
+    ((List.finRange n).filter (fun i => decide (p i))).length =
+      (Finset.univ.filter p).card := by
+  rw [← momentCrossList_filter_toFinset p,List.toFinset_card_of_nodup ((List.nodup_finRange n).filter _)]
+
+/-- One product basis supplies a joint Gram for every selected pair of
+    its coordinates. Its semantics does not depend on the basis width. -/
+def momentCrossGramRows (d : MomentCrossData n) (g h : MomentCrossGroup) (basis : Fin p → List Nat) :
+    List (Nat × (Nat × (Fin p → Rat))) :=
+  (List.finRange n).map fun i => (g.at d i,h.at d i,fun j => momentCrossProduct d i (basis j))
+
+theorem momentCrossGramOuterBucket (d : MomentCrossData n) (g h : MomentCrossGroup) (basis : Fin p → List Nat) (a : Nat) :
+    momentKeyBucket a (momentCrossGramRows d g h basis) =
+      ((List.finRange n).filter (fun i => decide (g.at d i = a))).map
+        (fun i => (h.at d i,(fun i j => momentCrossProduct d i (basis j)) i)) := by
+  simp [momentCrossGramRows,momentKeyBucket,List.filter_map,List.map_map,Function.comp_def]
+
+theorem momentCrossGramInnerBucket (d : MomentCrossData n) (g h : MomentCrossGroup) (basis : Fin p → List Nat)
+    (a b : Nat) :
+    momentKeyBucket b (momentKeyBucket a (momentCrossGramRows d g h basis)) =
+      ((List.finRange n).filter (fun i => decide (g.at d i = a ∧ h.at d i = b))).map
+        ((fun i j => momentCrossProduct d i (basis j))) := by
+  rw [momentCrossGramOuterBucket]
+  simp [momentKeyBucket,List.filter_map,List.map_map,List.filter_filter,Function.comp_def,Bool.and_comm]
+
+/-- The exact occupied-key executor evaluates the cross statistic, including
+    the outer denominator even when several inner buckets are occupied. -/
+theorem momentCrossGram_eq (d : MomentCrossData n) (g h : MomentCrossGroup)
+    (basis : Fin p → List Nat) (i j : Fin p) :
+    momentSharedGram (momentCrossGramRows d g h basis) (finProdFinEquiv (i,j)) =
+      momentCrossValue d g h (basis i) (basis j) := by
+  rw [← momentCrossGroupedValue_eq]
+  let rows := momentCrossGramRows d g h basis
+  let gs := ((List.finRange n).map (g.at d)).dedup
+  let hs := ((List.finRange n).map (h.at d)).dedup
+  let ix : Fin (p*p) := finProdFinEquiv (i,j)
+  have hg : gs.Nodup := List.nodup_dedup _
+  have hh : hs.Nodup := List.nodup_dedup _
+  have hgcover : rows.map Prod.fst ⊆ gs := by
+    intro a ha
+    simp only [rows,momentCrossGramRows,List.map_map,Function.comp_def] at ha
+    exact List.mem_dedup.mpr ha
+  have hhcover (a : Nat) : (momentKeyBucket a rows).map Prod.fst ⊆ hs := by
+    intro b hb
+    rw [show rows = momentCrossGramRows d g h basis from rfl,momentCrossGramOuterBucket] at hb
+    obtain ⟨i,hi,rfl⟩ := List.mem_map.mp (by simpa only [List.map_map,Function.comp_def] using hb)
+    exact List.mem_dedup.mpr (List.mem_map.mpr ⟨i,(List.mem_filter.mp hi).1,rfl⟩)
+  have hgset : gs.toFinset = Finset.univ.image (g.at d) := by
+    ext a
+    simp [gs,List.mem_finRange]
+  have hhset : hs.toFinset = Finset.univ.image (h.at d) := by
+    ext b
+    simp [hs,List.mem_finRange]
+  change momentSharedGram rows ix = _
+  rw [momentSharedGram_roster _ gs hg hgcover]
+  unfold momentCrossGroupedValue
+  rw [Finset.sum_product,← hgset,← hhset,List.sum_toFinset _ hg]
+  congr 1
+  apply List.map_congr_left
+  intro a _
+  rw [momentSharedInner_roster _ hs hh (hhcover a),List.sum_toFinset _ hh]
+  unfold momentGroupedGram
+  rw [momentKeyRoster_mass _ hs hh (hhcover a)]
+  have hmass : (momentKeyBucket a rows).length =
+      (Finset.univ.filter (fun i : Fin n => g.at d i = a)).card := by
+    rw [show rows = momentCrossGramRows d g h basis from rfl,momentCrossGramOuterBucket,List.length_map,
+      momentCrossList_filter_length]
+  rw [hmass]
+  unfold momentGroupedNumerator
+  simp only [List.map_map,Function.comp_def,div_eq_mul_inv]
+  rw [← List.sum_map_mul_right]
+  congr 1
+  apply List.map_congr_left
+  intro b _
+  unfold momentGroupedBucketLift momentOuterProduct
+  simp only [ix,Equiv.symm_apply_apply]
+  rw [show rows = momentCrossGramRows d g h basis from rfl,momentCrossGramInnerBucket]
+  unfold momentGroupedBucketSum
+  simp only [List.map_map,Function.comp_def]
+  rw [momentCrossList_filter_sum,momentCrossList_filter_sum]
+  rfl
+
+end OpenDP
+
+/-! ## Privacy-unit buckets -/
+
+namespace OpenDP
+
+open scoped BigOperators
+
+set_option warningAsError true
+
+theorem momentKeyBucket_absent {A : Type} (rows : List (Nat × A)) (k : Nat)
+    (h : k ∉ rows.map Prod.fst) : momentKeyBucket k rows = [] := by
+  apply List.eq_nil_iff_forall_not_mem.mpr
+  intro x hx
+  obtain ⟨r,hr,rfl⟩ := List.mem_map.mp hx
+  exact h (List.mem_map.mpr ⟨r,(List.mem_filter.mp hr).1,
+    of_decide_eq_true (List.mem_filter.mp hr).2⟩)
+
+theorem momentKeyBucket_append {A : Type} (k : Nat) (xs ys : List (Nat × A)) :
+    momentKeyBucket k (xs++ys) = momentKeyBucket k xs ++ momentKeyBucket k ys := by
+  simp [momentKeyBucket,List.filter_append]
+
+/-- Logical row fields before a protected-unit identity is assigned. -/
+structure MomentCrossObservation where
+  key : Nat → Nat
+  value : Nat → Rat
+
+theorem momentSharedInner_energy {p : Nat} (rows : List (Nat × (Fin p → Rat)))
+    (R : Rat) (hR : 0 ≤ R) (hx : ∀ row ∈ rows,
+      (List.ofFn (fun j => (row.2 j)^2)).sum ≤ R^2) :
+    (List.ofFn (fun i => (momentSharedInner rows i)^2)).sum ≤ ((rows.length : Rat)*R^2)^2 := by
+  let keys := (rows.map Prod.fst).dedup
+  have hk : keys.Nodup := List.nodup_dedup _
+  have hc : rows.map Prod.fst ⊆ keys := fun _ h => List.mem_dedup.mpr h
+  simp only [momentSharedInner_roster rows keys hk hc]
+  have he := momentGroupedGram_energy (keys.map (fun k => momentKeyBucket k rows)) R hR (by
+    intro x hm
+    obtain ⟨bucket,hb,hmem⟩ := List.mem_flatten.mp hm
+    obtain ⟨k,_,rfl⟩ := List.mem_map.mp hb
+    obtain ⟨row,hr,rfl⟩ := List.mem_map.mp hmem
+    exact hx row (List.mem_filter.mp hr).1)
+  rwa [momentKeyRoster_mass rows keys hk hc] at he
+
+end OpenDP
+
+/-! ## Uniqueness of shared Grams -/
+
+namespace OpenDP
+
+open scoped BigOperators
+set_option warningAsError true
+
+/-- A singleton inner grouping is intrinsically fresh for every added
+    observation, even within a shared statistical group. -/
+theorem momentKeyBucket_unique {A : Type} (rows : List (Nat × A)) (hn : (rows.map Prod.fst).Nodup)
+    (r : Nat × A) (hr : r ∈ rows) : momentKeyBucket r.1 rows = [r.2] := by
+  induction rows with
+  | nil => simp at hr
+  | cons x xs ih =>
+    simp only [List.map_cons,List.nodup_cons] at hn
+    rcases List.mem_cons.mp hr with he | he
+    · subst r
+      rw [show x::xs = [x]++xs from rfl,momentKeyBucket_append,momentKeyBucket_absent _ _ hn.1]
+      simp [momentKeyBucket]
+    · have hne : x.1 ≠ r.1 := fun h => hn.1 (List.mem_map.mpr ⟨r,he,h.symm⟩)
+      rw [show x::xs = [x]++xs from rfl,momentKeyBucket_append,ih hn.2 he]
+      simp [momentKeyBucket,hne]
+
+theorem momentSharedInner_unique {p : Nat} (rows : List (Nat × (Fin p → Rat)))
+    (hn : (rows.map Prod.fst).Nodup) (i : Fin (p*p)) :
+    momentSharedInner rows i = momentGroupedGram (rows.map (fun r => [r.2])) i := by
+  rw [momentSharedInner_roster _ _ hn (by rfl)]
+  simp only [List.map_map,Function.comp_def]
+  congr 1
+  exact List.map_congr_left (fun r hr => momentKeyBucket_unique rows hn r hr)
+
+theorem momentSingletonBuckets {p : Nat} (rows : List (Nat × (Fin p → Rat))) (g : Nat) :
+    (((rows.map (fun x => [x])).map (momentPrivacyBucket g)).filter (fun b => !b.isEmpty)) =
+      (momentKeyBucket g rows).map (fun x => [x]) := by
+  induction rows with
+  | nil => rfl
+  | cons r rs ih =>
+    simp only [List.map_cons,momentPrivacyBucket,List.filter_cons,momentKeyBucket] at ih ⊢
+    by_cases h : r.1 = g <;> simp [h] <;> simpa only [List.map_map] using ih
+
+theorem momentSharedGram_unique {p : Nat} (rows : List (Nat × (Nat × (Fin p → Rat))))
+    (hn : (rows.map (fun x => x.2.1)).Nodup) (i : Fin (p*p)) :
+    momentSharedGram rows i =
+      momentGroupedOccupied (rows.map (fun x => [(x.1,x.2.2)])) i := by
+  let keys := (rows.map Prod.fst).dedup
+  let units := rows.map (fun x => [(x.1,x.2.2)])
+  have hcover : momentGroupedKeys units ⊆ keys := by
+    intro k hk
+    obtain ⟨r,hr,he⟩ := List.mem_map.mp (List.mem_dedup.mp hk)
+    obtain ⟨bucket,hb,hr⟩ := List.mem_flatten.mp hr
+    obtain ⟨x,hx,rfl⟩ := List.mem_map.mp hb
+    simp only [List.mem_singleton] at hr
+    subst r
+    exact List.mem_dedup.mpr (List.mem_map.mpr ⟨x,hx,he⟩)
+  rw [momentSharedGram_roster _ keys (List.nodup_dedup _) (fun _ h => List.mem_dedup.mpr h),
+    momentGroupedOccupied,← momentGroupedRoster_eq keys (List.nodup_dedup _) units hcover]
+  unfold momentGroupedByPrivacyUnit momentGroupedPooled
+  simp only [List.map_map,Function.comp_def]
+  congr 1
+  apply List.map_congr_left
+  intro g _
+  have hnd : ((momentKeyBucket g rows).map Prod.fst).Nodup := by
+    unfold momentKeyBucket
+    simp only [List.map_map,Function.comp_def]
+    exact (List.Sublist.map _ List.filter_sublist).nodup hn
+  rw [momentSharedInner_unique _ hnd,
+    ← momentGroupedGram_filter_empty (units.map (momentPrivacyBucket g)) i]
+  congr 1
+  have he := momentSingletonBuckets (rows.map (fun x => (x.1,x.2.2))) g
+  simpa [units,momentKeyBucket,List.filter_map,List.map_map,Function.comp_def] using he.symm
+
+end OpenDP
+
+/-! ## Insertion bounds -/
+
+namespace OpenDP
+
+open scoped BigOperators
+set_option warningAsError true
+set_option maxHeartbeats 2000000
+
+/-- Projection of a whole-vector squared-energy certificate. -/
+theorem momentEnergy_coordinate {n : Nat} (f : Fin n → Rat) (C : Rat) (hC : 0 ≤ C)
+    (he : (List.ofFn (fun i => (f i)^2)).sum ≤ C^2) (i : Fin n) : |f i| ≤ C := by
+  rw [List.sum_ofFn] at he
+  apply (sq_le_sq₀ (abs_nonneg _) hC).mp
+  rw [sq_abs]
+  exact (Finset.single_le_sum (fun j _ => sq_nonneg (f j)) (Finset.mem_univ i)).trans he
+
+/-- Singleton inner buckets are fresh under every inserted row. Telescope
+    their whole-vector certificates rather than charging each coordinate. -/
+theorem momentGroupedOccupied_singletons_insert_energy {p : Nat}
+    (new old : List (Nat × (Fin p → Rat))) (R : Rat) (hR : 0 ≤ R)
+    (hn : ∀ r ∈ new, (List.ofFn (fun j => (r.2 j)^2)).sum ≤ R^2)
+    (ho : ∀ r ∈ old, (List.ofFn (fun j => (r.2 j)^2)).sum ≤ R^2) :
+    (List.ofFn (fun i => (momentGroupedOccupied ((new++old).map (fun x => [x])) i -
+      momentGroupedOccupied (old.map (fun x => [x])) i)^2)).sum ≤ ((new.length : Rat)*R^2)^2 := by
+  induction new with
+  | nil => simp
+  | cons r rs ih =>
+    let before := (rs++old).map (fun x => [x])
+    have hbefore : ∀ rows ∈ before, ∀ x ∈ rows, (List.ofFn (fun j => (x.2 j)^2)).sum ≤ R^2 := by
+      intro rows hr x hx
+      obtain ⟨z,hz,rfl⟩ := List.mem_map.mp hr
+      simp only [List.mem_singleton] at hx
+      subst x
+      exact (List.mem_append.mp hz).elim (fun h => hn z (by simp [h])) (ho z)
+    have he := momentGroupedOccupied_insert_energy before [r] 1 (by simp) R hR hbefore (by
+      intro x hx
+      simp only [List.mem_singleton] at hx
+      subst x
+      exact hn r (by simp))
+    have ht := ih (fun x hx => hn x (by simp [hx]))
+    simp only [Nat.cast_one,one_mul] at he
+    have hs := momentAddScaledEnergy_le
+      (fun i => momentGroupedOccupied ([r]::before) i - momentGroupedOccupied before i)
+      (fun i => momentGroupedOccupied before i - momentGroupedOccupied (old.map (fun x => [x])) i)
+      1 1 (R^2) ((rs.length : Rat)*R^2) (sq_nonneg R) (by positivity) he ht
+    simp only [abs_one,one_mul] at hs
+    have hdiff (i : Fin (p*p)) :
+        momentGroupedOccupied (((r::rs)++old).map (fun x => [x])) i -
+          momentGroupedOccupied (old.map (fun x => [x])) i =
+        (momentGroupedOccupied ([r]::before) i - momentGroupedOccupied before i) +
+          (momentGroupedOccupied before i - momentGroupedOccupied (old.map (fun x => [x])) i) := by
+      simp only [List.cons_append,List.map_cons,before]
+      ring
+    rw [show ((r::rs).length : Rat)*R^2 = R^2+(rs.length : Rat)*R^2 by
+      simp only [List.length_cons,Nat.cast_add,Nat.cast_one]; ring]
+    simpa only [hdiff] using hs
+
+theorem momentGroupedOccupied_singletons_insert {p : Nat}
+    (new old : List (Nat × (Fin p → Rat))) (R : Rat) (hR : 0 ≤ R)
+    (hn : ∀ r ∈ new, (List.ofFn (fun j => (r.2 j)^2)).sum ≤ R^2)
+    (ho : ∀ r ∈ old, (List.ofFn (fun j => (r.2 j)^2)).sum ≤ R^2) (i : Fin (p*p)) :
+    |momentGroupedOccupied ((new++old).map (fun x => [x])) i -
+      momentGroupedOccupied (old.map (fun x => [x])) i| ≤ (new.length : Rat)*R^2 :=
+  momentEnergy_coordinate _ _ (by positivity)
+    (momentGroupedOccupied_singletons_insert_energy new old R hR hn ho) i
+
+theorem momentAbsListSum_le {α : Type} (xs : List α) (f bound : α → Rat)
+    (h : ∀ x ∈ xs, |f x| ≤ bound x) : |(xs.map f).sum| ≤ (xs.map bound).sum := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simpa only [List.map_cons,List.sum_cons] using (abs_add_le (f x) (xs.map f).sum).trans
+      (add_le_add (h x (by simp)) (ih (fun y hy => h y (by simp [hy]))))
+
+theorem momentGroupedGram_cross_le (bs : List (List (Fin 2 → Rat))) (A B : Rat)
+    (hA : 0 ≤ A) (hB : 0 ≤ B)
+    (hx : ∀ x ∈ bs.flatten, |x 0| ≤ A ∧ |x 1| ≤ B) :
+    |momentGroupedGram bs (finProdFinEquiv (0,1))| ≤ (bs.flatten.length : Rat)*A*B := by
+  let n : Rat := bs.flatten.length
+  by_cases hn : n = 0
+  · change |momentGroupedNumerator bs (finProdFinEquiv (0,1)) / n| ≤ n*A*B
+    simp [hn]
+  have hn' : 0 < n := lt_of_le_of_ne (by positivity) (Ne.symm hn)
+  rw [momentGroupedGram,abs_div,abs_of_nonneg (le_of_lt hn'),div_le_iff₀ hn']
+  unfold momentGroupedNumerator
+  refine (momentAbsListSum_le bs _ (fun s => (s.length : Rat)*n*A*B) ?_).trans ?_
+  · intro s hs
+    have hm : (s.length : Rat) ≤ n := by
+      have hsub : List.Sublist [s] bs := List.singleton_sublist.mpr hs
+      change (s.length : Rat) ≤ (bs.flatten.length : Rat)
+      exact_mod_cast (show s.length ≤ bs.flatten.length from by simpa using hsub.flatten.length_le)
+    have h0 := momentAbsListSum_le s (fun x => x 0) (fun _ => A) (fun x h => (hx x (List.mem_flatten.mpr ⟨s,hs,h⟩)).1)
+    have h1 := momentAbsListSum_le s (fun x => x 1) (fun _ => B) (fun x h => (hx x (List.mem_flatten.mpr ⟨s,hs,h⟩)).2)
+    simp [nsmul_eq_mul] at h0 h1
+    simp only [momentGroupedBucketLift,momentOuterProduct,Equiv.symm_apply_apply,
+      momentGroupedBucketSum,abs_mul]
+    have h := mul_le_mul h0 h1 (abs_nonneg _) (by positivity)
+    calc
+      _ ≤ ((s.length : Rat)*A)*((s.length : Rat)*B) := h
+      _ ≤ ((s.length : Rat)*A)*(n*B) :=
+        mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_right hm hB) (by positivity)
+      _ = _ := by ring
+  · clear hx
+    have hsum (ys : List (List (Fin 2 → Rat))) :
+        (ys.map (fun s => (s.length : Rat)*n*A*B)).sum =
+          (ys.flatten.length : Rat)*n*A*B := by
+      induction ys with
+      | nil => simp
+      | cons y ys ih =>
+        simp only [List.map_cons,List.sum_cons,List.flatten_cons,List.length_append,Nat.cast_add,ih]
+        ring
+    rw [hsum]
+    change n*n*A*B ≤ n*A*B*n
+    ring_nf
+    exact le_rfl
+
+/-- Entrywise insertion certificate. Unlike the Gram energy bound, each
+    term in the numerator difference is a left–right product. -/
+theorem momentGroupedGram_insert_cross (bucket : List (Fin 2 → Rat))
+    (rest : List (List (Fin 2 → Rat))) (x : Fin 2 → Rat) (A B : Rat)
+    (hA : 0 ≤ A) (hB : 0 ≤ B) (hx : |x 0| ≤ A ∧ |x 1| ≤ B)
+    (ho : ∀ y ∈ (bucket::rest).flatten, |y 0| ≤ A ∧ |y 1| ≤ B) :
+    |momentGroupedGram ((x::bucket)::rest) (finProdFinEquiv (0,1)) -
+      momentGroupedGram (bucket::rest) (finProdFinEquiv (0,1))| ≤ 3*A*B := by
+  let i : Fin (2*2) := finProdFinEquiv (0,1)
+  let n : Rat := (bucket::rest).flatten.length
+  have hn : 0 ≤ n := by dsimp [n]; positivity
+  have hm : (((x::bucket)::rest).flatten.length : Rat) = n+1 := by
+    simp only [n,List.flatten_cons,List.length_append,List.length_cons,Nat.cast_add,Nat.cast_one]
+    ring
+  let s := momentGroupedBucketSum bucket
+  let G := momentGroupedGram (bucket::rest) i
+  have hG : |G| ≤ n*A*B := momentGroupedGram_cross_le _ A B hA hB ho
+  let q := x 0*s 1 + s 0*x 1 + x 0*x 1
+  have hnum : momentGroupedNumerator ((x::bucket)::rest) i =
+      momentGroupedNumerator (bucket::rest) i + q := by
+    simp only [i,q,s,momentGroupedNumerator,List.map_cons,List.sum_cons,
+      momentGroupedBucketLift,momentOuterProduct,momentGroupedBucketSum,Equiv.symm_apply_apply,
+      List.sum_cons,List.map_cons]
+    ring
+  have hsum (j : Fin 2) (M : Rat) (hM : 0 ≤ M)
+      (hb : ∀ y ∈ bucket, |y j| ≤ M) : |s j| ≤ n*M := by
+    have h := momentAbsListSum_le bucket (fun y => y j) (fun _ => M) hb
+    simp [nsmul_eq_mul] at h
+    refine h.trans (mul_le_mul_of_nonneg_right ?_ hM)
+    simp only [n,List.flatten_cons,List.length_append,Nat.cast_add]
+    exact le_add_of_nonneg_right (by positivity)
+  have h0 := hsum 0 A hA (fun y hy => (ho y (by simp [hy])).1)
+  have h1 := hsum 1 B hB (fun y hy => (ho y (by simp [hy])).2)
+  have hq : |q| ≤ (2*n+1)*A*B := by
+    dsimp [q]
+    refine (abs_add_le _ _).trans (add_le_add (abs_add_le _ _) le_rfl) |>.trans ?_
+    simp only [abs_mul]
+    calc
+      _ ≤ A*(n*B)+(n*A)*B+A*B := add_le_add
+        (add_le_add (mul_le_mul hx.1 h1 (abs_nonneg _) hA)
+          (mul_le_mul h0 hx.2 (abs_nonneg _) (by positivity)))
+        (mul_le_mul hx.1 hx.2 (abs_nonneg _) hA)
+      _ = _ := by ring
+  have hu : momentGroupedNumerator (bucket::rest) i = n*G := by
+    by_cases hz : n = 0
+    · have hf : (bucket::rest).flatten = [] := List.length_eq_zero_iff.mp (by
+        dsimp [n] at hz
+        exact_mod_cast hz)
+      have hzero (bs : List (List (Fin 2 → Rat))) (h : bs.flatten = []) :
+          momentGroupedNumerator bs i = 0 := by
+        induction bs with
+        | nil => rfl
+        | cons ys b ih =>
+          simp only [List.flatten_cons,List.append_eq_nil_iff] at h
+          change momentGroupedBucketLift ys i + momentGroupedNumerator b i = 0
+          rw [h.1,ih h.2]
+          simp [momentGroupedBucketLift,momentOuterProduct,momentGroupedBucketSum]
+      rw [hzero _ hf,hz,zero_mul]
+    · change _ = n*(momentGroupedNumerator (bucket::rest) i / n)
+      field_simp
+  change |momentGroupedGram ((x::bucket)::rest) i - G| ≤ _
+  rw [momentGroupedGram,hm,hnum,hu,show (n*G+q)/(n+1)-G = (q-G)/(n+1) by
+    have hp : 0 < n+1 := by positivity
+    field_simp; ring]
+  rw [abs_div,abs_of_nonneg (by positivity : 0 ≤ n+1),div_le_iff₀ (by positivity)]
+  calc
+    _ ≤ |q|+|G| := by simpa only [sub_eq_add_neg,abs_neg] using abs_add_le q (-G)
+    _ ≤ (2*n+1)*A*B+n*A*B := add_le_add hq hG
+    _ ≤ 3*A*B*(n+1) := by nlinarith only [mul_nonneg hA hB]
+
+theorem momentSharedGram_append_cross (unit rows : List (Nat × (Nat × (Fin 2 → Rat))))
+    (A B : Rat) (hA : 0 ≤ A) (hB : 0 ≤ B)
+    (hu : ∀ x ∈ unit, |x.2.2 0| ≤ A ∧ |x.2.2 1| ≤ B)
+    (ho : ∀ x ∈ rows, |x.2.2 0| ≤ A ∧ |x.2.2 1| ≤ B) :
+    |momentSharedGram (unit++rows) (finProdFinEquiv (0,1)) -
+      momentSharedGram rows (finProdFinEquiv (0,1))| ≤ 3*(unit.length : Rat)*A*B := by
+  let i : Fin (2*2) := finProdFinEquiv (0,1)
+  induction unit with
+  | nil => simp
+  | cons r rs ih =>
+    have ht := ih (fun x hx => hu x (by simp [hx]))
+    have hl : |momentSharedGram (r::(rs++rows)) i - momentSharedGram (rs++rows) i| ≤ 3*A*B := by
+      rw [momentSharedGram_cons_eq]
+      obtain ⟨bucket,rest,hdiff,hsub⟩ := momentSharedInner_insert_eq (momentKeyBucket r.1 (rs++rows)) r.2
+      rw [hdiff]
+      apply momentGroupedGram_insert_cross _ _ _ _ _ hA hB (hu r (by simp))
+      intro x hx
+      obtain ⟨y,hy,rfl⟩ := hsub x hx
+      obtain ⟨z,hz,rfl⟩ := List.mem_map.mp hy
+      exact (List.mem_append.mp (List.mem_filter.mp hz).1).elim
+        (fun hz => hu z (by simp [hz])) (ho z)
+    change |momentSharedGram (r::(rs++rows)) i - momentSharedGram rows i| ≤ _
+    rw [← sub_add_sub_cancel (momentSharedGram (r::(rs++rows)) i)
+      (momentSharedGram (rs++rows) i) (momentSharedGram rows i)]
+    refine (abs_add_le _ _).trans ((add_le_add hl ht).trans ?_)
+    simp only [List.length_cons,Nat.cast_add,Nat.cast_one]
+    ring_nf
+    exact le_rfl
+
+end OpenDP
+
+/-!
+## Stability of one statistic term under the bounds distance
 
 The bound for a single term on raw rows with unweighted mass counted over raw
 rows (MOMENT_MODEL_DESIGN.md, stage 3). With `|left| ≤ A` and `|right| ≤ B` on
@@ -53,31 +497,31 @@ theorem MomentTermGroup.keys_at_ofRows (ls : List Nat) (rs : List (List Nat × (
     (i : Fin rs.length) :
     (MomentTermGroup.keys ls).at (MomentTermData.ofRows rs) i = momentGroupKey ls rs[i].1 := rfl
 
-/-- The two coordinates a pair term reads from one row. -/
+/-- The two coordinates a cross statistic reads from one row. -/
 def momentTermFeature (l r : List MomentFactor) (v : Nat → Rat) : Fin 2 → Rat :=
   ![momentRowProduct v l, momentRowProduct v r]
 
-/-! ## The pair value as an occupied-key Gram -/
+/-! ## The cross statistic as an occupied-key Gram -/
 
-/-- Encode the outer and inner groups as the two key columns of a pair dataset. -/
-def MomentTermData.pairOf (d : MomentTermData n) (g h : MomentTermGroup) (l r : List MomentFactor) :
-    MomentPairData n :=
+/-- Encode the outer and inner groups as the two key columns of a cross dataset. -/
+def MomentTermData.crossOf (d : MomentTermData n) (g h : MomentTermGroup) (l r : List MomentFactor) :
+    MomentCrossData n :=
   ⟨fun k i => if k = 0 then Encodable.encode (g.at d i) else Encodable.encode (h.at d i),
     fun _ => 0, fun i k => if k = 0 then momentRowProduct (d.values i) l else momentRowProduct (d.values i) r⟩
 
-theorem momentTermValue_pairOf (d : MomentTermData n) (g h : MomentTermGroup) (l r : List MomentFactor) :
+theorem momentTermValue_crossOf (d : MomentTermData n) (g h : MomentTermGroup) (l r : List MomentFactor) :
     momentTermValue d .rows g h ⟨.rows,none⟩ l r =
-      momentPairValue (d.pairOf g h l r) (.key 0) (.key 1) [0] [1] := by
+      momentCrossValue (d.crossOf g h l r) (.key 0) (.key 1) [0] [1] := by
   have hmass (i : Fin n) : MomentTermMass.at ⟨.rows,none⟩ d g i =
-      momentPairMass (d.pairOf g h l r) (.key 0) i := by
-    simp [MomentTermMass.at,momentPairMass,MomentTermData.pairOf,MomentPairGroup.at,
+      momentCrossMass (d.crossOf g h l r) (.key 0) i := by
+    simp [MomentTermMass.at,momentCrossMass,MomentTermData.crossOf,MomentCrossGroup.at,
       MomentTermSample.unit,MomentTermMass.weightAt,Finset.sum_boole]
-  unfold momentTermValue momentPairValue
+  unfold momentTermValue momentCrossValue
   apply Finset.sum_congr rfl
   intro i _
   apply Finset.sum_congr rfl
   intro j _
-  simp [MomentTermData.pairOf,MomentPairGroup.at,MomentTermSample.unit,momentPairProduct,
+  simp [MomentTermData.crossOf,MomentCrossGroup.at,MomentTermSample.unit,momentCrossProduct,
     MomentTermSample.rows_product,hmass]
 
 /-- Rows of the occupied-key Gram for a term on any data. -/
@@ -89,19 +533,19 @@ def MomentTermData.gramRows (d : MomentTermData n) (g h : MomentTermGroup) (l r 
 theorem momentTermValue_gram (d : MomentTermData n) (g h : MomentTermGroup) (l r : List MomentFactor) :
     momentTermValue d .rows g h ⟨.rows,none⟩ l r =
       momentSharedGram (d.gramRows g h l r) (finProdFinEquiv (0,1)) := by
-  rw [momentTermValue_pairOf]
+  rw [momentTermValue_crossOf]
   let basis : Fin 2 → List Nat := fun j => [j.val]
-  have he : momentPairGramRows (d.pairOf g h l r) (.key 0) (.key 1) basis = d.gramRows g h l r := by
-    unfold momentPairGramRows MomentTermData.gramRows
+  have he : momentCrossGramRows (d.crossOf g h l r) (.key 0) (.key 1) basis = d.gramRows g h l r := by
+    unfold momentCrossGramRows MomentTermData.gramRows
     apply List.map_congr_left
     intro i _
-    have hv : (fun j : Fin 2 => momentPairProduct (d.pairOf g h l r) i (basis j)) =
+    have hv : (fun j : Fin 2 => momentCrossProduct (d.crossOf g h l r) i (basis j)) =
         momentTermFeature l r (d.values i) := by
       funext j
-      fin_cases j <;> simp [basis,momentPairProduct,MomentTermData.pairOf,momentTermFeature]
-    simp only [MomentPairGroup.at,hv]
-    simp [MomentTermData.pairOf]
-  rw [← he,momentPairGram_eq]
+      fin_cases j <;> simp [basis,momentCrossProduct,MomentTermData.crossOf,momentTermFeature]
+    simp only [MomentCrossGroup.at,hv]
+    simp [MomentTermData.crossOf]
+  rw [← he,momentCrossGram_eq]
   rfl
 
 /-! ## Fresh inner buckets
@@ -474,7 +918,7 @@ theorem momentFinRange_map {α β : Type} (rs : List α) (f : α → β) :
     (List.finRange rs.length).map (fun i => f rs[i]) = rs.map f := by
   apply List.ext_getElem <;> simp
 
-def momentPairRows (g h : List Nat) (l r : List MomentFactor) (rs : MomentTermRows) :
+def momentCrossRows (g h : List Nat) (l r : List MomentFactor) (rs : MomentTermRows) :
     List (Nat × (Nat × (Fin 2 → Rat))) :=
   rs.map fun row => (Encodable.encode (momentGroupKey g row.1),Encodable.encode (momentGroupKey h row.1),
     momentTermFeature l r row.2)
@@ -483,9 +927,9 @@ def momentDiagonalRows (g : List Nat) (l r : List MomentFactor) (rs : MomentTerm
     List (Nat × (Fin 2 → Rat)) :=
   rs.map fun row => (Encodable.encode (momentGroupKey g row.1),momentTermFeature l r row.2)
 
-theorem momentTermValue_rows_pair (g h : List Nat) (l r : List MomentFactor) (rs : MomentTermRows) :
+theorem momentTermValue_rows_cross (g h : List Nat) (l r : List MomentFactor) (rs : MomentTermRows) :
     momentTermValue (MomentTermData.ofRows rs) .rows (.keys g) (.keys h) ⟨.rows,none⟩ l r =
-      momentSharedGram (momentPairRows g h l r rs) (finProdFinEquiv (0,1)) := by
+      momentSharedGram (momentCrossRows g h l r rs) (finProdFinEquiv (0,1)) := by
   rw [momentTermValue_gram]
   congr 1
   exact momentFinRange_map rs fun row => (Encodable.encode (momentGroupKey g row.1),
@@ -654,7 +1098,7 @@ theorem MomentStatTerm.rowsValue_perm (t : MomentStatTerm) (hs : t.sample = .row
       rw [momentTermValue_rows_diagonal,momentTermValue_rows_diagonal]
       exact momentGroupedOccupied_perm _ _ ((hp.map _).map _) _
     | keys h =>
-      rw [momentTermValue_rows_pair,momentTermValue_rows_pair]
+      rw [momentTermValue_rows_cross,momentTermValue_rows_cross]
       exact momentSharedGram_perm _ _ (hp.map _) _
 
 theorem momentGroupKey_append (g h keys : List Nat) :
@@ -700,8 +1144,8 @@ theorem MomentStatTerm.rowsValue_insert (t : MomentStatTerm) (bs : List MomentBo
       · obtain ⟨row,hrow,rfl⟩ := List.mem_map.mp hx
         exact hfeat [row] (fun _ h => by simp at h; exact h ▸ List.mem_append_right _ hrow) _ ⟨row,by simp,rfl⟩
     | keys h =>
-      rw [momentTermValue_rows_pair,momentTermValue_rows_pair,momentPairRows,List.map_append]
-      have hbound : ∀ x ∈ momentPairRows g h l r new ++ momentPairRows g h l r old,
+      rw [momentTermValue_rows_cross,momentTermValue_rows_cross,momentCrossRows,List.map_append]
+      have hbound : ∀ x ∈ momentCrossRows g h l r new ++ momentCrossRows g h l r old,
           |x.2.2 0| ≤ A ∧ |x.2.2 1| ≤ B := by
         intro x hx
         rcases List.mem_append.mp hx with hx | hx
@@ -709,18 +1153,18 @@ theorem MomentStatTerm.rowsValue_insert (t : MomentStatTerm) (bs : List MomentBo
           exact hfeat [row] (fun _ h => by simp at h; exact h ▸ List.mem_append_left _ hrow) _ ⟨row,by simp,rfl⟩
         · obtain ⟨row,hrow,rfl⟩ := List.mem_map.mp hx
           exact hfeat [row] (fun _ h => by simp at h; exact h ▸ List.mem_append_right _ hrow) _ ⟨row,by simp,rfl⟩
-      have hl : (momentPairRows g h l r new).length = new.length := by simp [momentPairRows]
+      have hl : (momentCrossRows g h l r new).length = new.length := by simp [momentCrossRows]
       by_cases he : momentExclusive bs (g++h) = true
-      · refine (momentSharedGram_fresh_cross (momentPairRows g h l r new)
-          (momentPairRows g h l r old) ?_ A B hA hB hbound).trans (le_of_eq (by simp [hl,he]))
+      · refine (momentSharedGram_fresh_cross (momentCrossRows g h l r new)
+          (momentCrossRows g h l r old) ?_ A B hA hB hbound).trans (le_of_eq (by simp [hl,he]))
         intro x hx y hy h1 h2
         obtain ⟨row,hrow,rfl⟩ := List.mem_map.mp hx
         obtain ⟨row',hrow',rfl⟩ := List.mem_map.mp hy
         apply hf g h rfl rfl he row hrow row' hrow'
         rw [momentGroupKey_append,momentGroupKey_append,Encodable.encode_injective h1,
           Encodable.encode_injective h2]
-      · refine (momentSharedGram_append_cross (momentPairRows g h l r new)
-          (momentPairRows g h l r old) A B hA hB
+      · refine (momentSharedGram_append_cross (momentCrossRows g h l r new)
+          (momentCrossRows g h l r old) A B hA hB
           (fun x hx => hbound x (List.mem_append_left _ hx))
           (fun x hx => hbound x (List.mem_append_right _ hx))).trans (le_of_eq (by simp [hl,he]))
 

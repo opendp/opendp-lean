@@ -162,12 +162,22 @@ The grammar covers fixed terms and interactions, `factor(c)` with public
 levels (R-style coding: full coding where a factor's margin is absent),
 `lag(x, k)` on a declared series, `iv(endogenous, instruments)` (lagged
 columns allowed), `offset(o)`, random blocks `(1 + x | id)` (crossed and
-nested keys), `absorb(k)` (within) and `between(k)`. Equation options are
-`weight`, `penalty` (`ridge`, `lasso`, `elastic_net`, a `matrix`), `rows`
-(raw rows instead of complete windows), `residual_lag`, `response_gram`,
-`priority`, `levels`, `estimator` (`scaler`, `pca`), `variances` (noise
-covariance of the coefficients) and `clip` (a design clip, reported in raw
-units).
+nested keys), `absorb(k)` (within), `between(k)`, and the sugar `(1 + x || id)`,
+`(1 | a/b)`, `a/b`, `poly(x, k)` (raw powers), `I(x^2*z)` and `ar(time, gr)`, and the
+spline bases `bs(x, df | knots, degree, Boundary.knots)` and `s(x, k, sp)` (a P-spline with a
+public smoothing parameter), and `me(x, sd)` (Gaussian measurement error: pooled products are
+corrected to the latent column's). Equation options are
+`weight`, `penalty` (`ridge`, `lasso`, `elastic_net`, `adaptive`, a `matrix`), `prior`
+(Gaussian coefficients `mean`, `sd`, optional `sigma`; outputs the conjugate `posterior`),
+`sigma` (a factor: one residual variance per level, feasible GLS coefficients),
+`series`, `rows` (raw rows instead of complete windows), `residual_lag`,
+`response_gram`, `standardize`, `priority`, `levels`, `estimator` (least
+squares by default; `scaler`, `pca`, `covariance`, `graphical_lasso`,
+`factor_analysis`, `lda`, `qda`, `naive_bayes`, `centroid`, `cca`, `pls`,
+`reduced_rank`, `multitask`), `variances` (noise covariance of the
+coefficients), `standard_errors`, `clip` (a design clip, reported in raw units)
+and `response_clip`. Unknown options are refused by name. `MOMENTS.md` describes
+the pipeline and its modules.
 
 Contribution bounds are the input distance: a list of (grouping, L0, L∞)
 pairs (`by`, `num_groups`, `per_group`, optionally `exclusive`), as in OpenDP
@@ -219,51 +229,22 @@ identity on contribution bounds, and a further model can fit on its output
 stage sees one row. Results must pass through a protected measurement before
 release.
 
-### Precision for complete scalar second moments
+### Joint bound for complete scalar second moments
 
-The bounded-row view and fit planners can share a joint certificate when
-the whole deduplicated workload contains each sum, square and distinct
-pair product for at least three signed scalar fields with bounds
-$[-1,1]$. Variable-size workloads also need one unit mass coordinate.
-Fixed-size workloads use the public count. The planner checks unit
-coefficients, field bounds and all monomial identities after normal
-sharing, including squares from separate compact scalar Grams. The
-physical order follows field indices. Consumer order, repeated reads
-and fit summary layouts follow the original requests. Incomplete or
-incompatible workloads, explicit precision allocations, weighted and
-interacted designs, and grouped or temporal programs retain their
-ordinary plans.
-
-Write $q$ for the number of scalar fields, including the responses.
-Under replacement, the sums and distinct products keep unit scale
-and the squares share a binary64 scale $s$. Lean checks $s^2 \le
-(q+3)/2-\epsilon/q$, with $\epsilon=1$ for even $q$ and $0$ for odd
-$q$. The squared diameter is $(q+1)^2-\epsilon$, attained by
-balanced sign flips between corners. The proof expands the distance
-between the distinct pairs of $(1,z)$ and bounds the contributions of
-the deficits $1-z_i^2$. For even $q$, a nearest-sign bound supplies
-the parity correction when the total deficit is below one. The
-program also certifies the squared row radius $q(q+1)/2+qs^2$.
-
-Under add/remove, the squared row radius remains $(q+1)(q+2)/2$.
-The slack in the original energy bounds the joint deficits and the
-differences between them. With $M$ the mass, $T=\sum_i S_i$ the sum
-of squares and $L=T-qM$, the same positions store
-$M'=M-q\alpha L$ and $S_i'=S_i+\alpha L+\beta(qS_i-T)$.
-The sums and distinct products are unchanged. The total $M+T$ stays
-fixed, the mass contrast $L$ scales by $A=1+q(q+1)\alpha$, and
-the square contrasts scale by $B=1+q\beta$. Lean checks the actual
-dyadics against $A^2 \le 1+(q+1)(q+3)/2$ and $B^2 \le q+5/2$
-and certifies a conservative squared replacement bound of four times
-the squared row radius.
-
-The fixed-size inverse divides each square by the exact rational
-value of $s$. The variable-size inverse uses parameters
-$-\alpha/A$ and $-\beta/B$. Lean checks each inverse row against
-the physical polynomials and shares those reads across the generic and
-fit paths. Sparse decoding accumulates rational products and rounds
-once to binary64. Retained covariance, adjoints, and projected refits
-use the inverse for the original physical release.
+When a workload contains each sum, square and distinct pair product of $q$
+signed scalar fields with bounds $[-1,1]$, the compiler can certify the
+coordinates jointly instead of term by term (`MomentStatCompiler`,
+`MomentRowBound`, "Joint replacement for unit coordinates"). This applies to
+fixed-size tables (replacement). The sums and distinct products keep unit
+scale and the squares share a binary64 scale $s$. Lean checks
+$s^2 \le (q+3)/2-\epsilon/q$, with $\epsilon=1$ for even $q$ and $0$ for odd
+$q$, and certifies the squared diameter $(q+1)^2-\epsilon$, attained by
+balanced sign flips between corners. The proof expands the distance between
+the distinct pairs of $(1,z)$ and bounds the contributions of the deficits
+$1-z_i^2$; for even $q$, a nearest-sign bound supplies the parity correction.
+The decoder divides each square by the exact rational value of $s$. The
+add/remove (free-size) version of this bound, which needs a non-diagonal
+output basis, is not implemented (`experiments/improvements.md`, batch (d)).
 
 The evaluator checks that each assembled coefficient is exactly
 representable. The stability map includes the certified error from
@@ -388,7 +369,7 @@ claim for certified children, including nested heterogeneous releases.
 Lean-defined deterministic postprocessing preserves it as well. No
 mathematical witness or certification flag is retained in a native handle.
 The exported noise and selection leaves in `OpenDP/Dynamic/Noise.lean` and
-moment and calendar transformations in `OpenDP.lean` all use typed packing;
+the moment model transformations all use typed packing;
 `ffiSpaceIdentity` certifies identity on built-in spaces. Higher-order FFI
 constructors use the same native combinators as their preservation proofs.
 

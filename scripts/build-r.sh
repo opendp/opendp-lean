@@ -31,3 +31,4 @@ R CMD INSTALL --library="$library" "$stage"
 R_LIBS="$library" Rscript tests/r_api.R
 R_LIBS="$library" Rscript tests/r_parity.R
 R_LIBS="$library" Rscript tests/r_model.R
+R_LIBS="$library" Rscript tests/r_guide.R

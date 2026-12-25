@@ -19,7 +19,7 @@ MOMENT_MODEL_DESIGN.md, "One compiler with bound certificates", stage 3 step 2.
   `certifyMomentSymbolicView?` checks every requested statistic against it,
   for every interpretation of the atoms.
 * **Allocate.** Optional public gains scale the physical coordinates and
-  inverse-scale the decoder (`MomentPairAllocation`).
+  inverse-scale the decoder (`MomentTermAllocation`).
 * **Bound.** The squared radius of the physical vector between tables close
   under a bounds set is the sum of squared request radii, each the
   coefficient-weighted sum of the per-term radii of `MomentStatTerm.close_le`.
@@ -74,7 +74,7 @@ structure CertifiedMomentStatLayout (logical : Array MomentStatRequest) where
 /-- Every requested statistic is checked against the chosen (and optionally
     scaled) physical coordinates. -/
 def compileMomentStatViews? (logical : Array MomentStatRequest)
-    (allocation : Option MomentPairAllocation := none) (seed : Array MomentStatRequest := #[]) :
+    (allocation : Option MomentTermAllocation := none) (seed : Array MomentStatRequest := #[]) :
     Option (CertifiedMomentStatLayout logical) := do
   let (physical,rows) := proposeMomentStatViews logical seed
   let (physical,rows) ← allocation.elim (some (physical,rows)) fun a => do
@@ -452,7 +452,7 @@ def MomentStatTerm.runRows (t : MomentStatTerm) (rs : MomentTermRows) : Rat :=
   | .singleton, _ => (rs.map fun row => momentRowProduct row.2 (t.left++t.right)).sum
   | .keys g, .singleton =>
     momentSharedGram (momentTag 0 (momentDiagonalRows g t.left t.right rs)) (finProdFinEquiv (0,1))
-  | .keys g, .keys h => momentSharedGram (momentPairRows g h t.left t.right rs) (finProdFinEquiv (0,1))
+  | .keys g, .keys h => momentSharedGram (momentCrossRows g h t.left t.right rs) (finProdFinEquiv (0,1))
 
 theorem MomentStatTerm.runRows_eq (t : MomentStatTerm) (hs : t.supported = true ∨ ∃ wf, t.weightedBy wf = true)
     (rs : MomentTermRows) : t.runRows rs = t.value (MomentTermData.ofRows rs) := by
@@ -479,7 +479,7 @@ theorem MomentStatTerm.runRows_eq (t : MomentStatTerm) (hs : t.supported = true 
     | singleton =>
       rw [momentTermValue_rows_diagonal,← momentTag_singles 0,← momentSharedGram_unique _ (momentTag_nodup 0 _)]
       rfl
-    | keys h => rw [momentTermValue_rows_pair]; rfl
+    | keys h => rw [momentTermValue_rows_cross]; rfl
 
 /-- Execute a term: a window term runs its derived term on the derived table. -/
 def MomentStatTerm.run (t : MomentStatTerm) (rs : MomentTermRows) : Rat :=
@@ -521,11 +521,13 @@ theorem MomentStatRequest.value_empty (r : MomentStatRequest) :
 
 /-- A coordinate's bound: its field's radius. -/
 def momentCoordinateBound (d : MomentFieldDomain) : Nat → Rat :=
-  momentPairMagnitude (momentCoordinates d)
+  momentFeatureMagnitude (momentCoordinates d)
 
 def MomentTableDomain.rows (d : MomentTableDomain) {f : MomentFieldDomain}
     (m : MomentBatchRowMap d.schema d.row f) (b : MomentBatch) : MomentTermRows :=
-  b.keyedRows.map fun r => (r.1,m.decode r)
+  -- each row is mapped once: its keyed row is computed before the decoder
+  -- closes over it (a partial `m.decode r` would map it at every read)
+  b.keyedRows.map fun r => let k := m.keyed r; (r.1,momentDecodeRow f k)
 
 theorem momentSqrtUpper_bound {q : Rat} (hq : 0 ≤ q) :
     0 ≤ momentSqrtUpper q ∧ q ≤ momentSqrtUpper q ^ 2 := by
@@ -900,7 +902,7 @@ theorem momentStatRows_close (d : MomentTableDomain) {f : MomentFieldDomain} (m 
   have hT := momentTotal_capped (n) bs
   set T := momentCappedTotal (n) bs with hTdef
   have hv : ∀ row ∈ x ++ y, ∀ j, |m.decode row j| ≤ momentCoordinateBound f j :=
-    fun row hr j => momentPairLift_bound _ _ ((),(m.keyed row).2) (m.keyed_member (hm row hr)) j
+    fun row hr j => momentCrossLift_bound _ _ ((),(m.keyed row).2) (m.keyed_member (hm row hr)) j
   let Δ (i : Fin physical.size) :=
     momentStatRowsExact d m physical x i - momentStatRowsExact d m physical y i
   let rad (i : Fin physical.size) :=
@@ -1123,7 +1125,7 @@ def momentJointGain (f : MomentFieldDomain) (physical : Array MomentStatRequest)
     one replacement. Pass the result back to `compileMomentTable?`;
     elimination is deterministic, so the layout is the same. -/
 def MomentTableProgram.compactGains {d : MomentTableDomain} {logical : Array MomentStatRequest}
-    (p : MomentTableProgram d logical) : MomentPairAllocation :=
+    (p : MomentTableProgram d logical) : MomentTermAllocation :=
   let joint := if d.rowCount.isSome then
       (momentJointGain p.target p.layout.physical).bind fun (v,value) =>
         if value ≤ p.energy [{lanes := [], perGroup := some 2}] then some v else none
@@ -1145,7 +1147,7 @@ def MomentTableProgram.compactGains {d : MomentTableDomain} {logical : Array Mom
 /-- **Compile requested statistics on the moment table.** -/
 def compileMomentTable? (d : MomentTableDomain) {f : MomentFieldDomain}
     (m : MomentBatchRowMap d.schema d.row f) (ind : MomentIndicators m) (logical : Array MomentStatRequest)
-    (allocation : Option MomentPairAllocation := none) : Option (MomentTableProgram d logical) := do
+    (allocation : Option MomentTermAllocation := none) : Option (MomentTableProgram d logical) := do
   let Cs := ind.fields.map fun i => momentFieldPositions f i.val
   if hcols : ∀ i ∈ ind.fields, (momentFieldColumns f i.val).Nodup then
   have hP : ∀ b, Domain.member d b → (MomentTermData.ofRows (d.rows m b)).OneHot Cs := by
@@ -1154,7 +1156,7 @@ def compileMomentTable? (d : MomentTableDomain) {f : MomentFieldDomain}
     have hlt : i.val < b.keyedRows.length := by simpa [MomentTableDomain.rows] using i.isLt
     have hr := d.row_member hb (List.getElem_mem hlt)
     have h := ind.oneHot hr hi0 (hcols i0 hi0)
-    simpa [MomentTermData.ofRows,MomentTableDomain.rows] using h
+    simpa [MomentTermData.ofRows,MomentTableDomain.rows,MomentBatchRowMap.decode] using h
   have hpart : ∀ b, Domain.member d b → ∀ C ∈ Cs, ∀ row ∈ d.rows m b, (C.map row.2).sum = 1 := by
     intro b hb C hC row hrow
     obtain ⟨i0,hi0,rfl⟩ := List.mem_map.mp hC
@@ -1187,13 +1189,15 @@ def compileMomentTable? (d : MomentTableDomain) {f : MomentFieldDomain}
   if hf : ∀ j : Fin (momentCoordinates f).size,
       0 ≤ momentFieldMagnitude f (momentCoordinates f)[j.val] then
   if hlim : M ≤ momentMaxFinite then
-    have hB : ∀ j, 0 ≤ B j := momentPairMagnitude_nonneg _ hf
+    have hB : ∀ j, 0 ≤ B j := momentFeatureMagnitude_nonneg _ hf
     have hM := momentSqrtUpper_bound (momentStatEnergy_nonneg physical d.maxRows d.timeRange B cert false (d.lengthBounds 1))
     have hQ := momentSqrtUpper_bound (Nat.cast_nonneg (α := Rat) k)
     have hE : 0 ≤ E := mul_nonneg hQ.1 (add_nonneg (mul_nonneg (by norm_num [momentRoundoff]) hM.1)
       (by unfold momentUnderflow; positivity))
+    -- the row map runs once per batch, not once per statistic
     let compute (b : MomentBatch) : MomentOutput k :=
-      ⟨Array.ofFn fun i : Fin k => momentDecodeRat (physical[i.val].run (d.rows m b)),by simp⟩
+      let rows := d.rows m b
+      ⟨Array.ofFn fun i : Fin k => momentDecodeRat (physical[i.val].run rows),by simp⟩
     return ⟨f,m,rewrite,fun b hb r => by
         simp only [rewrite]
         rw [momentApplySlices_value sl _ _ (fun p hp => hpart b hb p.1 (List.of_mem_zip hp).1)]

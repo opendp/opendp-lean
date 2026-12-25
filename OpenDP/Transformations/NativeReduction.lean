@@ -44,18 +44,6 @@ theorem nativeReduction_eq (t : ReductionTree Float) :
   | node a b ha hb =>
     simp only [ReductionTree.eval, ReductionTree.map, nativeFloatAdd, ha, hb]
 
-/-- The native packed fold executes one binary64 addition per input. -/
-def nativeLeftSum (xs : FloatArray) : Float :=
-  xs.foldl (· + ·) 0
-
-theorem nativeLeftSum_schedule (xs : FloatArray) :
-    Numerics.ofFloat (nativeLeftSum xs) =
-      ((ReductionTree.leftChain 0 xs.data.toList).map Numerics.ofFloat).eval
-        Model.add id := by
-  rw [← nativeReduction_eq, ReductionTree.eval_leftChain, nativeLeftSum,
-    packedFold, ← Array.foldl_toList]
-  rfl
-
 /-- Bound the absolute-input budget directly from the leaf count. -/
 theorem reductionSumAbs_le {fmt : FloatFormat} (t : ReductionTree (Model fmt))
     (C : ℝ) (h : ∀ x ∈ t.leaves, |Model.toReal x| ≤ C) :
@@ -166,67 +154,6 @@ theorem nativeListSum_error (xs : List Float) (n : Nat) (C : Rat)
   rw [hsum, ← schedule, hqr] at he
   simpa only [mul_assoc] using he
 
-/-- A native packed left fold stays finite and has bounded absolute error
-    under public bounds on input length and exact input magnitude. The
-    extra leaf in the magnitude budget is the public zero seed. -/
-theorem nativeLeftSum_error (xs : FloatArray) (n : Nat) (C : Rat)
-    (hC : 0 ≤ C) (hs : xs.size ≤ n)
-    (hb : ∀ x ∈ xs.data.toList, ∃ q : Rat, decodeFloat x = some q ∧ |q| ≤ C)
-    (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
-    (hlimit : (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-      ((n : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal) :
-    ∃ q : Rat, decodeFloat (nativeLeftSum xs) = some q ∧
-      |(q : ℝ) - ((xs.data.toList.map (fun x => (decodeFloat x).getD 0)).sum : Rat)| ≤
-        2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
-          ((n : ℝ) + 1) * (C : ℝ) := by
-  have hs' : xs.data.toList.length ≤ n := by
-    simpa using (show xs.data.size ≤ n from hs)
-  simpa only [nativeLeftSum, packedFold, ← Array.foldl_toList] using
-    nativeListSum_error xs.data.toList n C hC hs' hb hsmall hlimit
-
-/-- Native sum with a public roundoff allowance. Fixed size reuses the
-    existing domain descriptor; no data-dependent error is exposed. -/
-def makeNativeFloatSum (lo hi : Float) (a b : Rat)
-    (ha : decodeFloat lo = some a) (hb : decodeFloat hi = some b)
-    (n : Nat) (E : Rat)
-    (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
-    (hlimit : (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-      ((n : ℝ) + 1) * (↑(max |a| |b|) : ℝ) ≤
-      (Model.posMaxFinite FloatFormat.binary64).toReal)
-    (hE : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
-      ((n : ℝ) + 1) * (↑(max |a| |b|) : ℝ) ≤ (E : ℝ)) :
-    Transformation FloatArrayDomain SymmetricDistance RatDomain RatAbsoluteDistance := .ofPure
-  (⟨{bounds := ⟨some lo,some hi⟩},some n⟩)
-  (.unit)
-  ({})
-  (.unit)
-  (fun xs => (decodeFloat (nativeLeftSum xs)).getD 0)
-  (fun (d : Nat) => (d : Rat) * max |a| |b| + 2 * E)
-  (True.intro)
-  (True.intro)
-  (fun _ _ => ⟨True.intro,True.intro⟩)
-  (fun (xs : FloatArray) (ys : FloatArray) (d : Nat) hx hy hxy => by
-    let C := max |a| |b|
-    have hC : 0 ≤ C := (abs_nonneg a).trans (le_max_left _ _)
-    let exactSum := makeBoundedFloatSum lo hi a b ha hb (some n)
-    have err (zs : FloatArray) (hz : Domain.member exactSum.inputDomain zs) :
-        |(decodeFloat (nativeLeftSum zs)).getD 0 - exactFloatSum zs| ≤ E := by
-      have hsize : zs.size = n := hz.1
-      obtain ⟨r,hr,he⟩ := nativeLeftSum_error zs n C hC hsize.le
-        (boundedFloatArray_decode lo hi a b ha hb zs hz) hsmall hlimit
-      rw [exactFloatSum_eq,hr]
-      change |r - (zs.data.toList.map (fun x => (decodeFloat x).getD 0)).sum| ≤ E
-      exact_mod_cast he.trans hE
-    have h := exactSum.stable xs ys d hx hy hxy
-    change |exactFloatSum xs - exactFloatSum ys| ≤ (d : Rat) * C at h
-    change |(decodeFloat (nativeLeftSum xs)).getD 0 -
-      (decodeFloat (nativeLeftSum ys)).getD 0| ≤ (d : Rat) * C + 2 * E
-    have hx' := abs_le.mp (err xs hx)
-    have hy' := abs_le.mp (err ys hy)
-    have h' := abs_le.mp h
-    apply abs_le.mpr
-    constructor <;> linarith)
-
 private theorem binary64Roundoff :
     Model.unitRoundoffIn FloatFormat.binary64 .nearest = ((1 / 2^53 : Rat) : ℝ) := by
   norm_num [Model.unitRoundoffIn, Model.IEEERoundingMode.halfUlps,
@@ -239,37 +166,5 @@ private theorem binary64MaxFinite :
     (exponent := 971) (by decide) (by decide)]
   set_option exponentiation.threshold 2048 in
     norm_num
-
-/-- Compute the certificates using public rational arithmetic only. -/
-def makeNativeFloatSum? (lo hi : Float) (n : Nat) :
-    Option (Transformation FloatArrayDomain SymmetricDistance RatDomain RatAbsoluteDistance) :=
-  match ha : decodeFloat lo, hb : decodeFloat hi with
-  | some a, some b =>
-    let C := max |a| |b|
-    let k : Rat := 2 * (n : Rat) * (1 / 2^53)
-    let A : Rat := ((n : Rat) + 1) * C
-    if hsmall : k ≤ 1 then
-      if hlimit : (1 + k) * A ≤ (2^53 - 1) * 2^971 then
-        some (makeNativeFloatSum lo hi a b ha hb n (k * A)
-          (by
-            rw [binary64Roundoff]
-            have h : (↑k : ℝ) ≤ (↑(1 : Rat) : ℝ) := Rat.cast_le.mpr hsmall
-            dsimp only [k] at h
-            simpa only [Rat.cast_mul, Rat.cast_ofNat, Rat.cast_natCast, Rat.cast_one] using h)
-          (by
-            rw [binary64Roundoff, binary64MaxFinite]
-            have h : (↑((1 + k) * A) : ℝ) ≤
-                (↑((2^53 - 1) * 2^971 : Rat) : ℝ) := Rat.cast_le.mpr hlimit
-            dsimp only [k, A, C] at h
-            simpa only [Rat.cast_mul, Rat.cast_add, Rat.cast_one, Rat.cast_ofNat,
-              Rat.cast_natCast, mul_assoc] using h)
-          (by
-            rw [binary64Roundoff]
-            dsimp only [k, A, C]
-            simp only [Rat.cast_mul, Rat.cast_add, Rat.cast_one, Rat.cast_ofNat,
-              Rat.cast_natCast, mul_assoc, le_refl]))
-      else none
-    else none
-  | _, _ => none
 
 end OpenDP

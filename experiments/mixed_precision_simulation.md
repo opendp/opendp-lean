@@ -1,5 +1,8 @@
 # Precision allocation for composed covariance fits
 
+> The script this record runs called the deleted `LinearModel` API and was removed in batch R3
+> (it is in git history). The results below are the record of those runs.
+
 **Result:** Keep gain 1 as the default. A public pooled gain is useful when population prediction matters, but neither boosting the pooled equations nor normalizing products made covariance estimation reliably usable at the original sample sizes. No numerical check was relaxed. The bound-aware candidate and the split comparison are experiments, not new public estimator modes.
 
 ```sh

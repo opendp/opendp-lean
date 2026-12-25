@@ -144,7 +144,7 @@ jobs:
             +OpenDP.Dynamic.NativeSession
           # These independent checks use the already built modules.
           printf '%s\n' tests/mechanisms.lean tests/lazy_uniform.lean tests/bulk.lean \
-            tests/continuous_rounding.lean tests/moment_pair_compiler.lean tests/retirement.lean \
+            tests/continuous_rounding.lean tests/retirement.lean \
             tests/report_transcript.lean tests/registry_availability.lean tests/ownership_transcript.lean \
             tests/admission_replay.lean tests/execution_boundary.lean tests/native_session.lean \
             tests/contextual_measurement.lean tests/packed_interaction.lean experiments/NumericsAxioms.lean |
@@ -154,6 +154,11 @@ jobs:
         run: |
           lake build nativeLinkInfo
           du -sh .lake/build
+
+      - name: Run the moment acceptance model (compiled)
+        run: |
+          lake build momentAcceptance
+          .lake/build/bin/momentAcceptance
 
       - name: Save project artifacts
         if: steps.project-cache.outputs.cache-hit != 'true'

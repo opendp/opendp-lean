@@ -10,8 +10,6 @@ Stage 3 step 4, Part K: temporal fixtures on the moment table.
   raw draw are the Python test's own constants. Old maps were read from the
   Python plan (`plan.transformation.map(d)`, d = 0, 1, 2) with the current
   native library, and are pasted here.
-* K2, `check_lagged_covariance`: y ~ lag(x,1) + (1 | site) against the old
-  mixed layout on the Python-aligned rows and the Python maps.
 * K3, the `windowFactorReaderParity` data: factor indicators read one step back.
 
 Run with `lake env lean experiments/MomentTemporal.lean`.
@@ -21,63 +19,6 @@ open OpenDP OpenDP.Dynamic
 open scoped BigOperators
 
 namespace MomentTemporalExperiment
-
-/-! ## Frozen oracle: values computed by the old modules on 2026-12-23 before stage 7 deleted them
-
-K2's old mixed layout (`ffiMakeMixedFitLayout` of `y ~ x + (1 | site)`, one
-site key, max_rows_per_unit 5, max_units 16, shared person space): its logical
-statistics (`mixedEqualityRequests` of `MixedFitLayout.workload? 2`), its
-physical width (`fitPlanRows?`), its release (Lean, as printed) invoked on
-the Python-aligned rows `lagAligned lagGroups`, decoded by the old decoder
-rows, the first three released coordinates, and its map at d = 0, 1, 2. -/
-
-def k2Requests : List MomentPairRequest :=
-  [[⟨(.key 0),.all,[],[],(1 : Rat)⟩],
-    [⟨(.key 0),.all,[],[0],(1 : Rat)⟩],
-    [⟨(.key 0),.all,[],[1],(1 : Rat)⟩],
-    [⟨(.key 0),.all,[0],[0],(1 : Rat)⟩],
-    [⟨(.key 0),.all,[0],[1],(1 : Rat)⟩],
-    [⟨(.key 0),.all,[1],[1],(1 : Rat)⟩],
-    [⟨.singleton,.all,[],[],(1 : Rat)⟩],
-    [⟨.singleton,.all,[],[0],(1 : Rat)⟩],
-    [⟨.singleton,.all,[],[1],(1 : Rat)⟩],
-    [⟨.singleton,.all,[0],[0],(1 : Rat)⟩],
-    [⟨.singleton,.all,[0],[1],(1 : Rat)⟩],
-    [⟨.singleton,.all,[1],[1],(1 : Rat)⟩],
-    [⟨(.key 0),(.key 0),[],[],(1 : Rat)⟩],
-    [⟨(.key 0),.singleton,[],[],(1 : Rat)⟩],
-    [⟨.singleton,(.key 0),[],[],(1 : Rat)⟩],
-    [⟨.singleton,.singleton,[],[],(1 : Rat)⟩]]
-
-def k2OldWidth : Nat :=
-  10
-
-def k2OldDecoded : List Rat :=
-  [(57 : Rat),
-    (4 : Rat),
-    (-2 : Rat),
-    (7326322664568333/562949953421312 : Rat),
-    (-6534094839801351/70368744177664 : Rat),
-    (6274737575255233/8796093022208 : Rat),
-    (57 : Rat),
-    (4 : Rat),
-    (-2 : Rat),
-    (566 : Rat),
-    (1036 : Rat),
-    (3130 : Rat),
-    (57 : Rat),
-    (3 : Rat),
-    (57 : Rat),
-    (57 : Rat)]
-
-def k2OldReleaseHead : List Float :=
-  [Float.ofBits 0x402a07406bee760d, Float.ofBits 0xc05736b981dae607, Float.ofBits 0x40864ad7303b5cc1]
-
-def k2OldMaps : List (Option Rat) :=
-  [some (486275981311180274781926159962774966617041421445160861767854798363450685847585961447936823945018874463805315124956628545161059693933189276946261118610190818324173129474030907170467412839769093222749279053986452551129847596935123956980228475884999551171929727379401649691912710569126373195197479217541449408961079190004030853705035/1823077425147505684853565505719355547700399569971585245436292814341774517181276032977904794757305735120649472083851964668764442454428558070967603233164865544023051052435655059013062214762447905528904581431800959172490768971289208489330057268032432283309097348745905276287341195449699521008522680657205797358231134211088256337186042022985728 : Rat),
-    some (29885490034203345611613842135481227322344261129990856486133729371692359741695583335460041147166811380531305512008299073185664192671767316744098365082794900560875686416861331945329640816642828624388338428039315812790847541360156738389543442949747709981331198715302551621709230999231814305436987905125907793412184661610600579197301208191865548107/1823077425147505684853565505719355547700399569971585245436292814341774517181276032977904794757305735120649472083851964668764442454428558070967603233164865544023051052435655059013062214762447905528904581431800959172490768971289208489330057268032432283309097348745905276287341195449699521008522680657205797358231134211088256337186042022985728 : Rat),
-    some (59770980068406204947246373090687672718528559485015095930846013582522951628592803220234234708372174824238666005142134341056203428714989472428502796976312854860632762642904339717529807602378486781363837086985408876302641096267762346931489950775538439734186512431053931313691082596813936698163406683878620389345151781771792197315412412352877391179/1823077425147505684853565505719355547700399569971585245436292814341774517181276032977904794757305735120649472083851964668764442454428558070967603233164865544023051052435655059013062214762447905528904581431800959172490768971289208489330057268032432283309097348745905276287341195449699521008522680657205797358231134211088256337186042022985728 : Rat)]
-
 
 def toF (q : Rat) : Float := momentDecodeRat q
 
@@ -215,87 +156,6 @@ def k1 : IO Unit := do
     let m (k : Nat) : Float := toF (q.transformation.map (personBounds k))
     IO.println s!"| {name} | {old[0]!} | {m 0} | {old[1]!} | {m 1} | {m 1/old[1]!} | {old[2]!} | {m 2} | {m 2/old[2]!} |"
 
-
-/-! ## K2: `check_lagged_covariance`: y ~ lag(x,1) + (1 | site)
-
-The mixed model's statistics are those of the old mixed layout (frozen above) of the
-aligned reference `y ~ x + (1 | site)` (one site key, max_rows_per_unit 5),
-translated to terms, then put on person windows with lags {1}: x read one
-step back, y and the site key at the current row. Python's own constants:
-13 persons, x in [-5,5], y in [-32,32], person 0 with a missing slot and a
-duplicated slot, sites 2^54 + {0,1,2}. -/
-
-def site0 : Nat := 2^54
-
-def pyMod (a : Int) (m : Nat) : Nat := (a % m).toNat
-
-/-- Rows (person, slot, site, x, y), in the Python test's order. -/
-def lagGroups : List (List (Nat × Nat × Int × Int)) := Id.run do
-  let mut groups : List (List (Nat × Nat × Int × Int)) := []
-  for person in List.range 12 do
-    let xs : List Int := (List.range 6).map fun t => (pyMod (person*3 + t*t) 11 : Int) - 5
-    let rows := (List.range 6).map fun t =>
-      let site := (person + t*(1 + person % 3) + t/2) % 3
-      let prev := xs[(t+5) % 6]!
-      let y : Int := 1 + 2*prev + ((site : Int)-1)*6 + ((person+2*t) % 5 : Nat) - 2
-      (t,site0+site,xs[t]!,y)
-    groups := groups ++ [rows.reverse]
-  let g0 := groups[0]!
-  groups := groups.set 0 (g0.filter (·.1 != 2) ++ [g0.getLast!])
-  return groups ++ [[(0,site0,0,0),(2,site0,5,20)]]
-
-def lagFields : MomentFieldDomain := ⟨#[⟨1,5,false⟩,⟨1,32,false⟩]⟩
-def lagSchema : MomentInputSchema := ⟨[1,1],[.equality,.equality,.index],[]⟩
-/-- max_units 16, max_rows_per_unit 6, slots 6. -/
-def lagTable : MomentTableDomain := ⟨lagSchema,lagFields,96,
-  [{lanes := [0], maxLength := some 6},{lanes := [2], keyRange := some [6]}]⟩
-
-def lagFlat (groups : List (List (Nat × Nat × Int × Int))) : List (Nat × Nat × Nat × Int × Int) :=
-  groups.zipIdx.flatMap fun (g,p) => g.map fun (t,s,x,y) => (p,t,s,x,y)
-
-def lagBatch (groups : List (List (Nat × Nat × Int × Int))) : Option MomentBatch :=
-  let rows := lagFlat groups
-  MomentBatch.decode? lagSchema rows.length ⟨(rows.flatMap fun (_,_,_,x,y) => [toF x,toF y]).toArray⟩
-    (keyBytes [rows.map (fun r => (r.1 : Int)),rows.map (fun r => (r.2.2.1 : Int)),rows.map (fun r => (r.2.1 : Int))])
-
-def lagTermRows (groups : List (List (Nat × Nat × Int × Int))) : MomentTermRows :=
-  (lagFlat groups).map fun (p,t,s,x,y) => ([p,s,t],fun j => if j = 0 then (x : Rat) else if j = 1 then (y : Rat) else 0)
-
-/-- The Python test's alignment: a row with a unique slot and exactly one
-    row one slot earlier gives ([its site], [earlier x, its y]). -/
-def lagAligned (groups : List (List (Nat × Nat × Int × Int))) : List (List (List Nat × Array FloatArray)) :=
-  groups.map fun g => g.filterMap fun (t,s,_,y) =>
-    let prior := g.filter (fun r => r.1 + 1 == t)
-    if prior.length == 1 && (g.filter (·.1 == t)).length == 1 then
-      some ([s],#[⟨#[toF prior[0]!.2.2.1]⟩,⟨#[toF y]⟩]) else none
-
-def onWindows (t : MomentStatTerm) : MomentStatTerm :=
-  let sample := MomentTermSample.windows [0] 2 [1]
-  let factor (f : MomentFactor) : MomentFactor := if f.field = 0 then ⟨0,1⟩ else ⟨f.field,0⟩
-  {t with sample, mass := {sample}, left := t.left.map factor, right := t.right.map factor}
-
-def k2 : IO Unit := do
-  IO.println ""
-  IO.println "K2: lagged covariance, y ~ lag(x,1) + (1 | site) (Python check_lagged_covariance)."
-  let width := k2OldWidth
-  let requests := k2Requests.toArray
-  let logical := requests.map fun r => r.toTerms.map onWindows
-  let some p := compile? lagTable logical | throw (IO.userError "refused")
-  let some b := lagBatch lagGroups | throw (IO.userError "batch")
-  let reference := logical.map fun r => r.value (MomentTermData.ofRows (lagTermRows lagGroups))
-  let oldDecoded := k2OldDecoded.toArray
-  let released := (decodeReleased p b).getD #[]
-  IO.println s!"  {logical.size} statistics; width old {width} (Python draw 10), new {p.layout.physical.size}"
-  IO.println s!"  member {@decide _ (lagTable.memberDecidable b)}, exact decode = term reference {decodeExact p b == reference}, released near reference {near released reference}, old decode on Python-aligned rows near reference {near oldDecoded reference}"
-  IO.println s!"  old release (Lean) {k2OldReleaseHead} (Python 13.014163372859025, -92.85507246376811, 713.3550724637681)"
-  IO.println "| bounds | old d=k (Python) | old (Lean) | new | ratio |"
-  IO.println "|---|---|---|---|---|"
-  let py : List Float := [2.667335871770973e-10, 16392.88031433185, 32785.76062866344]
-  for k in [0,1,2] do
-    let n := toF (p.transformation.map [{lanes := [0], groups := some k, perGroup := some 6, exclusive := true}])
-    let o : Float := match k2OldMaps[k]! with | some q => toF q | none => 0
-    IO.println s!"| person exclusive, num_groups {k}, per_group 6 | {py[k]!} | {o} | {n} | {n/py[k]!} |"
-
 /-! ## K3: a factor read at a lagged row (`windowFactorReaderParity`)
 
 One person, slots [3,0,1,3,2,5] (slot 3 duplicated), x = slot, factor codes
@@ -335,5 +195,4 @@ end MomentTemporalExperiment
 
 #eval show IO Unit from do
   MomentTemporalExperiment.k1
-  MomentTemporalExperiment.k2
   MomentTemporalExperiment.k3

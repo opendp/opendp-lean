@@ -502,17 +502,54 @@ def _moment_batch_value(n, fields, roles, numeric, keys, *, factors=()):
     return _Value(_call("value_moment_batch", _word(n), schema._h, xs._h, ks._h))
 
 
-def _encode_moment_batch(space, data):
-    """Rows of a table space as an unsegmented moment batch: each row is its
-    list of fields (factor fields carry one level code)."""
-    widths, (roles, factor_slots) = _decode(_Value(_call("space_moment_table_schema", space._h)))
+def _clamp_field(values, radius, nonnegative):
+    """One numeric field clamped into its declared bound: a scalar to
+    [-r, r] ([0, r] when nonnegative), a wider field radially into its L2
+    ball. `radius` is the field's radius rounded down to a float. NaN and
+    infinities raise: clamping them would hide bad data."""
+    xs = [_exact_f64(v) for v in values]
+    if not all(math.isfinite(x) for x in xs):
+        raise ValueError("moment table values must be finite")
+    if nonnegative:
+        xs = [max(x, 0.) for x in xs]
+    if len(xs) == 1:
+        return [math.copysign(min(abs(xs[0]), radius), xs[0])]
+    top = max(map(abs, xs), default=0.)
+    if top == 0.:
+        return xs
+    norm = top * math.sqrt(math.fsum((x / top) ** 2 for x in xs))
+    # A relative margin far above the rounding error of the norm, so the
+    # clamped field passes the exact membership check.
+    limit = radius * (1 - 1e-12)
+    if norm <= limit:
+        return xs
+    return [x * (limit / norm) for x in xs]
+
+
+def _pack_table(space, rows, keys=None, *, clamp=True, flat=False):
+    """Rows of a table space as a moment batch, the one packer of both the
+    model and the generic `invoke`/`member` paths. Each row is its list of
+    fields (a factor field carries one level code), or with `flat` its
+    coordinates in order. `keys` gives each row's words for the key columns
+    that are not factors. With `clamp`, numeric fields are clamped into their
+    bounds (`_clamp_field`); membership itself still checks the bounds."""
+    widths, (radii, (nonnegative, (roles, factor_slots))) = _decode(
+        _Value(_call("space_moment_table_schema", space._h)))
     factor_columns = dict(zip(factor_slots, (i for i, role in enumerate(roles) if role == 2), strict=True))
-    if any(role != 2 for role in roles):
+    key_lanes = [i for i, role in enumerate(roles) if role != 2]
+    if key_lanes and keys is None:
         raise ValueError("A table with key columns packs through its model (Model.pack)")
+    key_rows = iter(keys) if key_lanes else None
     numeric = array('d')
     columns = [bytearray() for _ in roles]
     n = 0
-    for fields in data:
+    for fields in rows:
+        if flat:
+            fields = list(fields)
+            ends = [sum(widths[:i + 1]) for i in range(len(widths))]
+            if len(fields) != (ends[-1] if ends else 0):
+                raise ValueError("Inconsistent moment row layout")
+            fields = [fields[e - w:e] for e, w in zip(ends, widths)]
         for i, (width, field) in enumerate(zip(widths, fields, strict=True)):
             if i in factor_columns:
                 level, = field
@@ -524,7 +561,10 @@ def _encode_moment_batch(space, data):
                 continue
             if len(field) != width:
                 raise ValueError("Inconsistent moment row layout")
-            numeric.extend(_exact_f64(x) for x in field)
+            numeric.extend(_clamp_field(field, radii[i], nonnegative[i]) if clamp else map(_exact_f64, field))
+        if key_lanes:
+            for lane, word in zip(key_lanes, next(key_rows), strict=True):
+                columns[lane].extend(struct.pack("<Q", _word(int(word), signed=True)))
         n += 1
     return _moment_batch_value(n, widths, roles, numeric, bytearray().join(columns), factors=factor_slots)
 
@@ -831,7 +871,7 @@ class Space(_Owned):
         if self._carrier != _Code.MOMENT_BATCH:
             return self.domain.member(value)
         try:
-            encoded = _encode_moment_batch(self, value)
+            encoded = _pack_table(self, value, clamp=False)
         except (TypeError, ValueError, OverflowError):
             return False
         domain = _NativeDomain(_call("space_domain", self._h))
@@ -1047,7 +1087,7 @@ class _Computation(_Owned):
     def invoke(self, data):
         space = self._input_space
         if space._carrier == _Code.MOMENT_BATCH:
-            v = data if isinstance(data, _Value) else _encode_moment_batch(space, data)
+            v = data if isinstance(data, _Value) else _pack_table(space, data)
         else:
             v = _encode(space._carrier, data)
         return _decode(_Value(_result(self._prefix + "_invoke", self._h, v._h)))

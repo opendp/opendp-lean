@@ -1,10 +1,8 @@
 module
 
 public import OpenDP.Transformations.MomentRowBound
-public import OpenDP.Measurements.MultipleFactorRows
-public import OpenDP.Measurements.FactorRows
-public import OpenDP.Transformations.MomentBatchReference
-public import OpenDP.Transformations.MomentDatasetProgram
+public import OpenDP.Measurements.DesignRows
+public import OpenDP.Transformations.MomentBatch
 public import Mathlib.Data.Nat.Pairing
 
 @[expose] public section
@@ -221,7 +219,7 @@ theorem momentDecodeRow_position (f : MomentFieldDomain) (r : MomentKeyedRow) {i
   have hi : ((momentCoordinates f)[j]'hlt).1.val = i := by
     simpa [Array.getElem?_eq_getElem hlt] using he
   refine ⟨hlt,hi,?_⟩
-  simp [momentDecodeRow,momentPairLift,hlt,momentFieldCoordinate,hi]
+  simp [momentDecodeRow,momentCrossLift,hlt,momentFieldCoordinate,hi]
 
 /-- On a member row, the positions of an indicator field are one-hot. -/
 theorem MomentIndicators.oneHot {s : MomentInputSchema} {src f : MomentFieldDomain}

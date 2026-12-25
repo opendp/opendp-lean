@@ -3,8 +3,8 @@ module
 public import OpenDP.Metrics
 public import OpenDP.Accounting
 public import OpenDP.Transformations.MomentBlocks
-public import OpenDP.Transformations.MomentGroupedProgram
-public import OpenDP.Transformations.MomentBatchReference
+public import OpenDP.Transformations.MomentGrouped
+public import OpenDP.Transformations.MomentBatch
 public import OpenDP.Transformations.MomentTable
 
 @[expose] public section

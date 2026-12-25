@@ -119,7 +119,7 @@ def MomentReading.weights {R : MomentRelease} {r : MomentStatRequest} (x : Momen
     atoms. A column that elimination reduces to zero gives one. -/
 def MomentRelease.nullSpace (R : MomentRelease) : List (List (Nat × Rat)) := Id.run do
   let cs := R.requests.map (List.map MomentStatTerm.representative)
-  let mut pivots : Array (MomentPairPivot MomentTermAtom) := #[]
+  let mut pivots : Array (MomentViewPivot MomentTermAtom) := #[]
   let mut nulls : List (List (Nat × Rat)) := []
   for j in [:cs.size] do
     -- invariant: p is the combination ws of the columns, reduced
@@ -128,11 +128,11 @@ def MomentRelease.nullSpace (R : MomentRelease) : List (List (Nat × Rat)) := Id
     for pivot in pivots do
       let q := ((p.find? (fun t => t.2 == pivot.atom)).map Prod.fst).getD 0
       if q != 0 then
-        p := momentCollectMonomials (p ++ momentPairScale (-q) pivot.polynomial)
-        ws := momentPairCompactWeights (ws ++ momentPairWeightScale (-q) pivot.source)
+        p := momentCollectMonomials (p ++ momentViewScale (-q) pivot.polynomial)
+        ws := momentViewCompactWeights (ws ++ momentViewWeightScale (-q) pivot.source)
     match p with
     | [] => nulls := nulls ++ [ws]
-    | (q,a)::_ => pivots := pivots.push ⟨a,momentPairScale (1/q) p,momentPairWeightScale (1/q) ws⟩
+    | (q,a)::_ => pivots := pivots.push ⟨a,momentViewScale (1/q) p,momentViewWeightScale (1/q) ws⟩
   return nulls
 
 /-- Solutions `X` of the consistent systems `M X = B` by Gauss-Jordan
@@ -338,7 +338,7 @@ theorem MomentRelease.read_noise (R : MomentRelease) (S : MomentSearch) (r : Mom
 /-- The compiler keeps the row map it was given. -/
 theorem compileMomentTable?_rows {d : MomentTableDomain} {f : MomentFieldDomain}
     {m : MomentBatchRowMap d.schema d.row f} {ind : MomentIndicators m} {logical : Array MomentStatRequest}
-    {allocation : Option MomentPairAllocation} {p : MomentTableProgram d logical}
+    {allocation : Option MomentTermAllocation} {p : MomentTableProgram d logical}
     (h : compileMomentTable? d m ind logical allocation = some p) : ∀ b, d.rows p.map b = d.rows m b := by
   unfold compileMomentTable? at h
   simp only [Option.bind_eq_bind, Option.pure_def, guard] at h
@@ -364,7 +364,7 @@ structure MomentTableBlock (d : MomentTableDomain) {f : MomentFieldDomain}
 /-- Compile a block on the row map `m`, before its draw. -/
 def MomentTableBlock.compile? (d : MomentTableDomain) {f : MomentFieldDomain}
     (m : MomentBatchRowMap d.schema d.row f) (ind : MomentIndicators m) (logical : Array MomentStatRequest)
-    (allocation : Option MomentPairAllocation := none) :
+    (allocation : Option MomentTermAllocation := none) :
     Option {p : MomentTableProgram d logical // ∀ b, d.rows p.map b = d.rows m b} :=
   match h : compileMomentTable? d m ind logical allocation with
   | some p => some ⟨p,compileMomentTable?_rows h⟩

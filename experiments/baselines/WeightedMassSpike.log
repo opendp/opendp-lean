@@ -1,0 +1,6 @@
+'WeightedMassSpike.weightedInsert_core' depends on axioms: [propext, Classical.choice, Quot.sound]
+'WeightedMassSpike.weightedGram_insert_row' depends on axioms: [propext, Classical.choice, Quot.sound]
+'WeightedMassSpike.weightedGram_insert_unit_capped' depends on axioms: [propext, Classical.choice, Quot.sound]
+'WeightedMassSpike.weightedGram_insert_fresh' depends on axioms: [propext, Classical.choice, Quot.sound]
+'WeightedMassSpike.weightedStat_insert_unit' depends on axioms: [propext, Classical.choice, Quot.sound]
+exit 0

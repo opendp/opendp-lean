@@ -1,0 +1,71 @@
+Part A: T and D by position against covariance_reference.
+| data | lag | T entries equal | D entries equal | differing D positions |
+|---|---|---|---|---|
+| ragged | true | true (60) | true (36) | [] |
+| ragged | false | true (50) | true (25) | [] |
+| ragged[1:] | true | true (60) | true (36) | [] |
+| ragged[1:] | false | true (50) | true (25) | [] |
+| [[ragged[0][0]], *ragged[1:]] | true | true (60) | true (36) | [] |
+| [[ragged[0][0]], *ragged[1:]] | false | true (50) | true (25) | [] |
+| duplicate | true | true (60) | true (36) | [] |
+| duplicate | false | true (50) | true (25) | [] |
+  Python literals on ragged: D[0][3] = 13/3: true, D[3][0] = 3: true; new: true, true
+
+Part B: old MixedFitLayout.fit? and new fitMixedWith? on the same statistics.
+| data | lag | identical | new |
+|---|---|---|---|
+| ragged (exact) | true | true | status 3, a [1.457746], b [[0.253521, -0.549296]], θ (some [0.103611, 0.111266, 0.119486, 0.000000, 1.722909, -0.861454]) |
+| ragged (exact) | false | true | status 3, a [1.457746], b [[0.253521, -0.549296]], θ (some [0.038179, 0.067507, 0.119367, 0.000000, 1.688983]) |
+| ragged[1:] (exact) | true | true | status 3, a [1.829146], b [[-0.005025, -1.030151]], θ (some [0.004349, 0.003017, 0.002093, 0.000000, 1.564839, -0.782420]) |
+| ragged[1:] (exact) | false | true | status 3, a [1.829146], b [[-0.005025, -1.030151]], θ (some [0.092470, 0.027615, 0.008247, 0.000000, 1.041791]) |
+| [[ragged[0][0]], *ragged[1:]] (exact) | true | true | status 3, a [1.545455], b [[-0.136364, -0.772727]], θ (some [0.013393, 0.007300, 0.003979, 0.000000, 1.389210, -0.694605]) |
+| [[ragged[0][0]], *ragged[1:]] (exact) | false | true | status 3, a [1.545455], b [[-0.136364, -0.772727]], θ (some [0.078054, -0.004455, 0.000254, 0.299175, 0.814462]) |
+| duplicate (exact) | true | true | status 3, a [1.457746], b [[0.253521, -0.549296]], θ (some [0.049355, 0.076598, 0.118878, 0.000000, 1.878431, -0.939216]) |
+| duplicate (exact) | false | true | status 3, a [1.457746], b [[0.253521, -0.549296]], θ (some [0.038179, 0.067507, 0.119367, 0.000000, 1.688983]) |
+| Python perturbed release, timed | true | true | status 3, a [1.458084], b [[0.253361, -0.549393]], θ (some [0.103429, 0.111270, 0.119706, 0.000000, 1.721368, -0.860684]) |
+| Python perturbed release, plain | false | true | status 3, a [1.458084], b [[0.253361, -0.549393]], θ (some [0.037857, 0.067312, 0.119682, 0.000000, 1.687489]) |
+  Python literals (timed): components [0.103429, 0.111270, 0.119706, 0.000000, 1.721368, -0.860684] within 1e-8: true; prediction at x = t = 1: 1.162052 vs 1.1620516427607817: true; rank 6: true
+
+Part C: fitted from the compiled release by term reads.
+| data | lag | statistics | fit near exact | status | noise ratio, scale 1e-6 | scale 1e6: status |
+|---|---|---|---|---|---|---|
+| ragged | true | 64 columns | true | (some 3) | (some 0.000005) | (some 5) |
+| ragged | false | 46 columns | true | (some 3) | (some 0.000002) | (some 5) |
+| ragged[1:] | true | 64 columns | true | (some 3) | (some 0.000010) | (some 5) |
+| ragged[1:] | false | 46 columns | true | (some 3) | (some 0.000004) | (some 5) |
+| [[ragged[0][0]], *ragged[1:]] | true | 64 columns | true | (some 3) | (some 0.000007) | (some 5) |
+| [[ragged[0][0]], *ragged[1:]] | false | 46 columns | true | (some 3) | (some 0.000003) | (some 5) |
+| duplicate | true | 64 columns | true | (some 3) | (some 0.000003) | (some 5) |
+| duplicate | false | 46 columns | true | (some 3) | (some 0.000002) | (some 5) |
+  clean fit (ragged, lag): residual cross product (some 17.943662) vs 17.943662: true; R² (some 0.184379) vs 0.184379: true; condition reported: true
+
+Part D: absorbed blocks (y ~ x + absorb(person)) against the old unit panel's within slope.
+| data | slope | old within | equal |
+|---|---|---|---|
+| pfData | (some 5.000000) | 5.000000 | true |
+| pfData, between(person) | (some 3.800000) | old between 3.800000 | true |
+| pfInterleaved | (some 4.076923) | 4.076923 | true |
+| pfInterleaved, between(person) | (some 4.333333) | old between 4.333333 | true |
+| pfData, absorb(person) + absorb(key), balanced | (some 4.333333) | two-way within 4.333333 | true |
+
+Part E: check_grouped_formula_fits, y ~ x + (1 | person), the test's literal values.
+  state: a [0.250000], b [[0.500000]] = (0.25, 0.5): true
+  status interior (4): true; person 17/80, residual 1/10 exactly: true ([0.212500, 0.100000])
+  scale 64: noise dominated (5): true, same coefficients: true
+  no shifts (boundary): status (some 3) = 3: true, finite intercept: true
+  every row its own person (unavailable_counts): status (some 6) = 6: true, finite intercept: true
+  x = (0, 0) (fixed_rank): status (some 0) = 0: true, finite intercept: true
+  x = (0, 0), every row its own person (fixed_rank): status (some 0) = 0: true, finite intercept: true
+
+Part F: check_lagged_covariance: y ~ lag(x,1) + (1 | site) on complete windows equals y ~ x + (1 | site) on the aligned rows.
+  identical: true; status 4, a [-0.163617], b [[1.831545]], θ (some [19.088337, 2.529070]); site component > 0: true; no lag component: true
+
+Part G: y ~ x + offset(o) + (1 | person) equals y - o ~ x + (1 | person), exactly.
+  identical: true; status 4, a [0.031250], b [[0.802083]], θ (some [0.191797, 0.079687])
+
+Part H: check_temporal_regression, parsed, compiled and fitted from the release.
+  ar1, gap, ar2 = (32/15, -3/20), (64/21, 25/28), (17/4, -3/4, 5/4) within 1e-14: true ([(some #[2.133333, -0.150000]), (some #[3.047619, 0.892857]), (some #[4.250000, -0.750000, 1.250000])])
+  window mean, ar1 intercept, raw mean = 34/12, 32/15, 49/14: true ([(some #[2.833333]), (some #[2.133333, -0.150000]), (some #[3.500000])])
+  within on windows = aligned within 1.860700: true ((some 1.860700))
+  between on windows = aligned between (-0.143284, 1.541791): true ((some (-0.143284, 1.541791)))
+exit 0

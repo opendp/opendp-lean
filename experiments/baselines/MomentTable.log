@@ -1,0 +1,86 @@
+## Row workloads: table vs old `.rows`
+| workload | fixed | membership (old/member) | map k=1,2,3 (old) |
+|---|---|---|---|
+| scalar Gram, intercept | false | n rows: true/true, n-1 rows: true/true, n+1 rows: false/false, empty: true/true, field out of bound: false/false | 4.472136, 8.944272, 13.416408 |
+| scalar Gram, intercept | true | n rows: true/true, n-1 rows: false/false, n+1 rows: false/false, empty: false/false, field out of bound: false/false | 0.000000, 8.717798, 8.717798 |
+| vector Gram + y², one equality key lane | false | n rows: true/true, n-1 rows: true/true, n+1 rows: false/false, empty: true/true, field out of bound: false/false | 5.196152, 10.392305, 15.588457 |
+| vector Gram + y², one equality key lane | true | n rows: true/true, n-1 rows: false/false, n+1 rows: false/false, empty: false/false, field out of bound: false/false | 0.000000, 7.348469, 7.348469 |
+| scalar Gram radius 2, no intercept, equality + index lanes | false | n rows: true/true, n-1 rows: true/true, n+1 rows: false/false, empty: true/true, field out of bound: false/false | 12.000000, 24.000000, 36.000000 |
+| scalar Gram radius 2, no intercept, equality + index lanes | true | n rows: true/true, n-1 rows: false/false, n+1 rows: false/false, empty: false/false, field out of bound: false/false | 0.000000, 24.000000, 24.000000 |
+| weighted Gram, weight ≤ 3 | false | n rows: true/true, n-1 rows: true/true, n+1 rows: false/false, empty: true/true, field out of bound: false/false | 11.224972, 22.449944, 33.674916 |
+| weighted Gram, weight ≤ 3 | true | n rows: true/true, n-1 rows: false/false, n+1 rows: false/false, empty: false/false, field out of bound: false/false | 0.000000, 22.449944, 22.449944 |
+| clipped design (radius 2 of 4 scalars radius 10) | false | n rows: true/true, n-1 rows: true/true, n+1 rows: false/false, empty: true/true, field out of bound: false/false | 22.825424, 45.650849, 68.476273 |
+| clipped design (radius 2 of 4 scalars radius 10) | true | n rows: true/true, n-1 rows: false/false, n+1 rows: false/false, empty: false/false, field out of bound: false/false | 0.000000, 44.721360, 44.721360 |
+
+## Keyed fixtures: bounds on the explicit symmetric difference
+| pair | |D| | per bound set: holds (close), derived bounds sound |
+|---|---|---|
+| drop id -7 (3 rows) | 3 | {∅: per_group 1}: false; {∅: per_group 2}: false; {id: L0 1, L∞ 3}: true; {id: L0 2, L∞ 3}: true; {id: L0 2, L∞ 3}, {id,period: L∞ 1}: true; {id: L0 2, L∞ 3}, {∅: per_group 4}: true |
+| drop id -7, change one row of id 2 | 5 | {∅: per_group 1}: false; {∅: per_group 2}: false; {id: L0 1, L∞ 3}: false; {id: L0 2, L∞ 3}: true; {id: L0 2, L∞ 3}, {id,period: L∞ 1}: false; {id: L0 2, L∞ 3}, {∅: per_group 4}: false |
+| replace one row | 2 | {∅: per_group 1}: false; {∅: per_group 2}: true; {id: L0 1, L∞ 3}: true; {id: L0 2, L∞ 3}: true; {id: L0 2, L∞ 3}, {id,period: L∞ 1}: false; {id: L0 2, L∞ 3}, {∅: per_group 4}: true |
+| add one row | 1 | {∅: per_group 1}: true; {∅: per_group 2}: true; {id: L0 1, L∞ 3}: true; {id: L0 2, L∞ 3}: true; {id: L0 2, L∞ 3}, {id,period: L∞ 1}: true; {id: L0 2, L∞ 3}, {∅: per_group 4}: true |
+| reorder only | 0 | {∅: per_group 1}: true; {∅: per_group 2}: true; {id: L0 1, L∞ 3}: true; {id: L0 2, L∞ 3}: true; {id: L0 2, L∞ 3}, {id,period: L∞ 1}: true; {id: L0 2, L∞ 3}, {∅: per_group 4}: true |
+
+## Derivation, reading and covers
+- total from L0·L∞ = 6: true
+- total from ∅ per_group = 4: true
+- min over derivations = 4: true
+- per_group on finer {id,period} ≤ 3: true
+- per_group on coarser ∅ is the total 6: true
+- L0 on coarser ∅ = 1: true
+- L0 on {id} from {id,period} L0 5: true
+- L0 on finer {id,period} is the total 6: true
+- no total without L∞: true
+- read round trip: true
+- read rejects trailing words: true
+- read rejects bad option tag: true
+- read round trip with exclusive: true
+- read rejects a bad exclusive flag: true
+- exclusive {id} makes {id,period} exclusive: true
+- exclusive {id} does not make ∅ exclusive: true
+- exclusive {id} does not make {period} exclusive: true
+- no flag, not exclusive: true
+- covers: exclusive covers the same bound without the flag: true
+- covers: no flag does not cover exclusive: true
+- covers: exclusive {id} covers exclusive {id,period: L∞ 3}: true
+- read rejects a column that is not a key column: true
+- valid: derivable total: true
+- invalid: L0 only: true
+- invalid: L∞ on {id} only: true
+- invalid: empty set: true
+- covers: {id: 2,3} covers {∅: 6}: true
+- covers: {∅: 6} does not cover {id: 2,3}: true
+- covers: {id: 2,3} covers {id,period: L∞ 3}: true
+- covers: {id: 2,3} does not cover {∅: 5}: true
+- covers: {∅: 1} covers {∅: 2}: true
+- covers: {∅: 2} does not cover {∅: 1}: true
+
+## Exclusive groupings
+- drop id -7 is within exclusive {id: L0 1, L∞ 3}: true
+- one more row for id 2 is within {id: L0 1, L∞ 3} without the flag: true
+- with the flag it is not: id 2's two kept rows are charged too: true
+- with the flag it is within L∞ 5 (2 removed + 3 added): true
+- with the flag it is not within L∞ 4: true
+
+## Invariants
+- length table with a negative id: matching data is a member: true
+- length table: one row short is not: true
+- length table: unlisted id is not: true
+- key range on index lane 1 accepted: true
+- key range on index lane: period 3 < 4 is a member: true
+- key range on index lane: period 4 is not: true
+- key range on equality lane 0 refused: true
+- key range of wrong arity refused: true
+- lane out of range refused: true
+- repeated group in length table refused: true
+
+failures: 0
+'OpenDP.MomentTableDomain.mapRows' depends on axioms: [propext, Classical.choice, Quot.sound]
+'OpenDP.MomentBoundsClose.map' depends on axioms: [propext, Quot.sound]
+'OpenDP.MomentBoundsClose.symmetric' depends on axioms: [propext, Classical.choice, Quot.sound]
+'OpenDP.MomentBoundsClose.weaken' depends on axioms: [propext, Classical.choice, Quot.sound]
+'OpenDP.momentExclusive_holds' depends on axioms: [propext, Quot.sound]
+'OpenDP.momentPerGroup_le' depends on axioms: [propext, Classical.choice, Quot.sound]
+'OpenDP.momentGroups_le' depends on axioms: [propext, Classical.choice, Quot.sound]
+'OpenDP.Dynamic.ffiDomainMomentTable' depends on axioms: [propext, Classical.choice, Quot.sound]
+exit 0

@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Transformations.MomentBatchReference
+public import OpenDP.Transformations.MomentBatch
 public import Mathlib.Data.List.Dedup
 public import Mathlib.Algebra.Order.BigOperators.Group.List
 public import Mathlib.Data.Finset.Image
@@ -375,14 +375,6 @@ theorem MomentTableDomain.ofRows_rowsDomain (s : MomentInputSchema)
   rcases rows with ⟨⟨e,size⟩,m⟩
   cases size <;> rfl
 
-theorem MomentBatch.designRows_keyed (b : MomentBatch) (s : MomentInputSchema) :
-    b.designRows s = b.keyedRows.map fun r =>
-      (s.discrete.zipIdx.map (fun (kind,j) => if kind == .factor then (r.1[j]?).getD 0 else 0), r.2) := by
-  rw [keyedRows, designRows, List.map_map]
-  apply List.map_congr_left
-  intro i _
-  simp [designAt, keyAt_eq, keyedAt]
-
 theorem MomentTableDomain.rowCount_eq (d : MomentTableDomain) {b : MomentBatch}
     (hv : ∀ v ∈ d.invariants, v.Holds b) {n : Nat} (hn : d.rowCount = some n) : b.n = n := by
   obtain ⟨v,hv',hc⟩ := List.exists_of_findSome?_eq_some hn
@@ -396,26 +388,5 @@ theorem MomentTableDomain.rowCount_eq (d : MomentTableDomain) {b : MomentBatch}
 
 theorem MomentBatch.keyedRows_length (b : MomentBatch) : b.keyedRows.length = b.n := by
   simp [keyedRows]
-
-/-- A table built from an old row domain has exactly the old membership. -/
-theorem MomentTableDomain.ofRows_member_iff (s : MomentInputSchema)
-    (rows : MomentDatasetDomain MomentFieldDomain) (b : MomentBatch) :
-    Domain.member (ofRows s rows) b ↔ Domain.member (MomentBatchDomain.rows rows s) b := by
-  change (b.schema = s ∧ b.n ≤ rows.maxRows ∧
-      (∀ i ∈ List.range b.n, Domain.member rows.vector.elementDomain (b.fieldsAt i)) ∧
-      ∀ v ∈ (ofRows s rows).invariants, v.Holds b) ↔
-    (b.schema = s ∧ Domain.member rows b.rows)
-  rw [MomentBatch.rows, ← momentIndexedMember_iff, momentIndexedMember]
-  have hr : (∀ i ∈ List.range b.n, Domain.member rows.vector.elementDomain (b.fieldsAt i)) ↔
-      ∀ i : Fin b.n, Domain.member rows.vector.elementDomain (b.fieldsAt i.val) :=
-    ⟨fun h i => h i.val (List.mem_range.mpr i.isLt), fun h i hi => h ⟨i, List.mem_range.mp hi⟩⟩
-  have hv : (∀ v ∈ (ofRows s rows).invariants, v.Holds b) ↔ ∀ exact ∈ rows.vector.size, b.n = exact := by
-    unfold ofRows
-    cases rows.vector.size with
-    | none => simp
-    | some n =>
-      simp [MomentInvariant.Holds, momentGroupKey_nil, List.countP_true, eq_comm]
-  rw [hr, hv]
-  tauto
 
 end OpenDP

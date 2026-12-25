@@ -1,5 +1,8 @@
 # Direct sensitivity of grouped products
 
+> A record of the stack before the rebuild; the code it describes was deleted in stage 7. The
+> same insertion analysis lives on in `MomentTermStability`.
+
 This comparison changes the certificate, not the statistic. When both groupings are shared (`all` or a key), each outer group with mass $n$ contributes an entry $G=\sum_j S_j T_j/n$, where $j$ ranges over inner buckets. Inserting $(x,y)$ into one bucket changes that entry by
 
 \[

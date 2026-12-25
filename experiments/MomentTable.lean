@@ -381,5 +381,4 @@ open MomentTableExperiment in
 #print axioms OpenDP.momentExclusive_holds
 #print axioms OpenDP.momentPerGroup_le
 #print axioms OpenDP.momentGroups_le
-#print axioms OpenDP.MomentTableDomain.ofRows_member_iff
 #print axioms OpenDP.Dynamic.ffiDomainMomentTable

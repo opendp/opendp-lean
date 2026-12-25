@@ -37,45 +37,45 @@ def partA : IO Unit := do
   IO.println "| formula | equal | |"
   IO.println "|---|---|---|"
   let cases : List (String × MomentFormulaSchema × MomentFormulaOptions × String × MomentEquation) := [
-    ("mixed", ⟨["x","t","y"],["id","site","slot"],[],[],[]⟩, {responseGram := true, series := some (["id"],"slot"), residualLag := true},
+    ("mixed", ⟨["x","t","y"],["id","site","slot"],[],[],[],[]⟩, {responseGram := true, series := some (["id"],"slot"), residualLag := true},
       "y ~ x + t + (1+t | id) + (1 | site)",
       { responses := [2], terms := [v 0,v 1], responseGram := true
         blocks := [{keys := [0], terms := [[],v 1]},{keys := [1]}], residualLag := some ([0],2) }),
-    ("mixed, untimed", ⟨["x","t","y"],["id","site","slot"],[],[],[]⟩, {responseGram := true},
+    ("mixed, untimed", ⟨["x","t","y"],["id","site","slot"],[],[],[],[]⟩, {responseGram := true},
       "y ~ x + t + (1+t | id) + (1 | site)",
       { responses := [2], terms := [v 0,v 1], responseGram := true, blocks := [{keys := [0], terms := [[],v 1]},{keys := [1]}] }),
-    ("factor", ⟨["g","x","y","w"],[],[("g",[4,5])],[],[]⟩, {weight := some "w"}, "y ~ x*factor(g)",
+    ("factor", ⟨["g","x","y","w"],[],[("g",[4,5])],[],[],[]⟩, {weight := some "w"}, "y ~ x*factor(g)",
       { responses := [2], terms := [v 1,v 4,v 5,[⟨1,0⟩,⟨4,0⟩],[⟨1,0⟩,⟨5,0⟩]], weight := some 3 }),
-    ("iv", ⟨["x","z1","z2","d","y"],[],[],[],[]⟩, {}, "y ~ x + iv(d, z1 + z2)",
+    ("iv", ⟨["x","z1","z2","d","y"],[],[],[],[],[]⟩, {}, "y ~ x + iv(d, z1 + z2)",
       { responses := [4], terms := [v 0], endogenous := [⟨3,0⟩], instruments := [⟨1,0⟩,⟨2,0⟩] }),
-    ("iv, no intercept", ⟨["x","z1","z2","d","y"],[],[],[],[]⟩, {}, "y ~ 0 + x + iv(d, z1 + z2)",
+    ("iv, no intercept", ⟨["x","z1","z2","d","y"],[],[],[],[],[]⟩, {}, "y ~ 0 + x + iv(d, z1 + z2)",
       { responses := [4], terms := [v 0], endogenous := [⟨3,0⟩], instruments := [⟨1,0⟩,⟨2,0⟩], intercept := false }),
-    ("offset", ⟨["x","z","o","y"],[],[],[],[]⟩, {penalty := .ridge 2, responseGram := true}, "y ~ x + offset(o)",
+    ("offset", ⟨["x","z","o","y"],[],[],[],[],[]⟩, {penalty := .ridge 2, responseGram := true}, "y ~ x + offset(o)",
       { responses := [3], terms := [v 0], offset := some 2, penalty := .ridge 2, responseGram := true }),
-    ("random intercept", ⟨["x","y"],["person"],[],[],[]⟩, {responseGram := true}, "y ~ x + (1 | person)",
+    ("random intercept", ⟨["x","y"],["person"],[],[],[],[]⟩, {responseGram := true}, "y ~ x + (1 | person)",
       { responses := [1], terms := [v 0], responseGram := true, blocks := [{keys := [0]}] }),
-    ("lagged covariance", ⟨["x","y"],["person","site","slot"],[],[],[]⟩, {responseGram := true, series := some (["person"],"slot")},
+    ("lagged covariance", ⟨["x","y"],["person","site","slot"],[],[],[],[]⟩, {responseGram := true, series := some (["person"],"slot")},
       "y ~ lag(x,1) + (1 | site)",
       { responses := [1], terms := [[⟨0,1⟩]], responseGram := true, series := some ([0],2), blocks := [{keys := [1]}] }),
-    ("absorbed", ⟨["x","y"],["person","key"],[],[],[]⟩, {}, "y ~ x + absorb(person)",
+    ("absorbed", ⟨["x","y"],["person","key"],[],[],[],[]⟩, {}, "y ~ x + absorb(person)",
       { responses := [1], terms := [v 0], blocks := [{keys := [0], kind := .absorbed}] }),
-    ("two absorbed", ⟨["x","y"],["person","key"],[],[],[]⟩, {}, "y ~ x + absorb(person) + absorb(key)",
+    ("two absorbed", ⟨["x","y"],["person","key"],[],[],[],[]⟩, {}, "y ~ x + absorb(person) + absorb(key)",
       { responses := [1], terms := [v 0], blocks := [{keys := [0], kind := .absorbed},{keys := [1], kind := .absorbed}] }),
-    ("between", ⟨["x","y"],["person"],[],[],[]⟩, {}, "y ~ x + between(person)",
+    ("between", ⟨["x","y"],["person"],[],[],[],[]⟩, {}, "y ~ x + between(person)",
       { responses := [1], terms := [v 0], blocks := [{keys := [0], kind := .between}] }),
-    ("window mean (series, no lag)", ⟨["y"],["id","slot"],[],[],[]⟩, {series := some (["id"],"slot")}, "y ~ 1",
+    ("window mean (series, no lag)", ⟨["y"],["id","slot"],[],[],[],[]⟩, {series := some (["id"],"slot")}, "y ~ 1",
       { responses := [0], terms := [], series := some ([0],1) }),
-    ("raw mean (sample rows)", ⟨["y"],["id","slot"],[],[],[]⟩, {series := some (["id"],"slot"), rows := true}, "y ~ 1",
+    ("raw mean (sample rows)", ⟨["y"],["id","slot"],[],[],[],[]⟩, {series := some (["id"],"slot"), rows := true}, "y ~ 1",
       { responses := [0], terms := [] }),
-    ("two responses", ⟨["x1","x2","y1","y2"],[],[],[],[]⟩, {weight := some "x2"}, "y1 + y2 ~ x1",
+    ("two responses", ⟨["x1","x2","y1","y2"],[],[],[],[],[]⟩, {weight := some "x2"}, "y1 + y2 ~ x1",
       { responses := [2,3], terms := [v 0], weight := some 1 }),
-    ("tuple responses, rank 0", ⟨["x1","y1"],[],[],[],[]⟩, {}, "(y1, x1) ~ 1",
+    ("tuple responses, rank 0", ⟨["x1","y1"],[],[],[],[],[]⟩, {}, "(y1, x1) ~ 1",
       { responses := [1,0], terms := [] }),
-    ("nested key", ⟨["x","t","y"],["id","site","team"],[],[],[]⟩, {}, "y ~ x+t+(1 | site)+(1 | site:team)",
+    ("nested key", ⟨["x","t","y"],["id","site","team"],[],[],[],[]⟩, {}, "y ~ x+t+(1 | site)+(1 | site:team)",
       { responses := [2], terms := [v 0,v 1], blocks := [{keys := [1]},{keys := [1,2]}] }),
-    ("reordered", ⟨["x","t","y"],["id","site"],[],[],[]⟩, {}, "y ~ t+x+(1 | site)+(0+t+1 | id)",
+    ("reordered", ⟨["x","t","y"],["id","site"],[],[],[],[]⟩, {}, "y ~ t+x+(1 | site)+(0+t+1 | id)",
       { responses := [2], terms := [v 1,v 0], blocks := [{keys := [1]},{keys := [0], terms := [[],v 1]}] }),
-    ("interaction", ⟨["x1","x2","y"],[],[],[],[]⟩, {}, "y ~ x1:x2 - 1",
+    ("interaction", ⟨["x1","x2","y"],[],[],[],[],[]⟩, {}, "y ~ x1:x2 - 1",
       { responses := [2], terms := [[⟨0,0⟩,⟨1,0⟩]], intercept := false })]
   for (label,σ,o,f,expected) in cases do
     match parseMomentEquation? σ o f with
@@ -83,7 +83,7 @@ def partA : IO Unit := do
     | .error m => check s!"{label}: `{f}`" false m
   IO.println ""
   IO.println "Errors (syntax and names only):"
-  let σ : MomentFormulaSchema := ⟨["x","y","o"],["id"],[],[],[]⟩
+  let σ : MomentFormulaSchema := ⟨["x","y","o"],["id"],[],[],[],[]⟩
   for f in ["y ~ x + q", "y ~ between(x)", "y ~ x ~ o", "y ~ x + offset(o) + offset(o)", "y ~ (0 | id)", "y ~ x + (1 | x)",
       "y ~ lag(x, 0)", "y ~ x +", "y ~ x $ o", "y ~ factor(x)"] do
     match parseMomentEquation? σ {} f with
@@ -129,7 +129,7 @@ def partB : IO Unit := do
     let d2 := z2 - z3 + x*z2
     let y := 1 + x + 2*d1 - 3*d2 + x*z1*z2
     [x,z1,z2,z3,d1,d2,y,2*y+1,if z3 < 0 then 0 else 1]
-  let σ : MomentFormulaSchema := ⟨["x","z1","z2","z3","d1","d2","y","u"],[],[("g",[10])],[],[]⟩
+  let σ : MomentFormulaSchema := ⟨["x","z1","z2","z3","d1","d2","y","u"],[],[("g",[10])],[],[],[]⟩
   let equations (alpha : Rat) : List (String × MomentFormulaOptions × String) :=
     [("base",{},"y ~ x"),("adjusted",{responseGram := true},"y ~ x+d1"),("ridge",{penalty := .ridge alpha},"y ~ x+d1"),
      ("iv",{},"y ~ x+iv(d1+d2,z1+z2+z3)"),("second",{},"u ~ x*factor(g)")]
@@ -210,7 +210,7 @@ def partC : IO Unit := do
   let ident := MomentBatchRowMap.identity t.schema t.row
   let some ⟨m1,i1⟩ := (⟨1,"g",["A","B"],0,1⟩ : FitFactor).appendIndicators? ident (MomentIndicators.empty _) | throw (IO.userError "g")
   let some ⟨m2,i2⟩ := (⟨2,"h",["A","B"],0,1⟩ : FitFactor).appendIndicators? m1 i1 | throw (IO.userError "h")
-  let σ : MomentFormulaSchema := ⟨["x","g","h","y"],["id"],[("g",[5]),("h",[7])],[],[]⟩
+  let σ : MomentFormulaSchema := ⟨["x","g","h","y"],["id"],[("g",[5]),("h",[7])],[],[],[]⟩
   let .ok M := parseMomentModel? σ [("pooled",{},"y ~ x * factor(g) * factor(h)"),("within",{},"y ~ x * factor(g) * factor(h) + absorb(id)")]
     | throw (IO.userError "parse")
   let some p := compileMomentTable? t m2 i2 M.requests.toArray | throw (IO.userError "compile")

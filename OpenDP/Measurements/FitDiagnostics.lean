@@ -31,16 +31,16 @@ def LinearFitLayout.residualCross? (l : LinearFitLayout) (s : FitSummary)
     let x ← s.featureSums
     let y ← s.responseSums
     let b := b.mapIdx fun j row =>
-      let intercept := a[j]! + (clip.map (fun c => fitDot c.center row)).getD 0
+      let intercept := a[j]! + (clip.map (fun c => ratDot c.center row)).getD 0
       #[intercept] ++ (clip.elim row (fun c => row.zipWith (· * ·) c.scale))
     let xx := #[#[n] ++ x] ++ xx.mapIdx (fun i row => #[x[i]!] ++ row)
     let yx := yx.mapIdx fun j row => #[y[j]!] ++ row
     pure (xx,yx,b)
   else
     pure (xx,yx,b.map fun row => clip.elim row (fun c => row.zipWith (· * ·) c.scale))
-  let fitted := b.map fun row => xx.map (fitDot row)
+  let fitted := b.map fun row => xx.map (ratDot row)
   return yy.mapIdx fun i row => row.mapIdx fun j q =>
-    q - fitDot b[i]! yx[j]! - fitDot b[j]! yx[i]! + fitDot b[j]! fitted[i]!
+    q - ratDot b[i]! yx[j]! - ratDot b[j]! yx[i]! + ratDot b[j]! fitted[i]!
 
 /-- Slope-design condition number on its positive, estimable subspace.
     For a design with an intercept, use the centered slope Gram. -/
@@ -52,11 +52,11 @@ def LinearFitLayout.condition? (l : LinearFitLayout) (s : FitSummary)
     let mass ← (l.design.centeringMass grouped).denominator? s.mass
     pure (linearCenteredGram gram (← s.featureSums) mass)
   else some gram
-  let spectrum ← fitSymmetricSpectrum? scatter
+  let spectrum ← symmetricSpectrum? scatter
   let magnitude := spectrum.foldl (fun m pair => max m |pair.value|) (0 : Rat)
   let cutoff : Rat := magnitude * (max 1 spectrum.size : Nat) / 2^46
   let positive := spectrum.filter (fun pair => pair.value > cutoff)
-  let q ← fitRound? ((← positive[0]?).value / (← positive.back?).value)
+  let q ← ratToFloat? ((← positive[0]?).value / (← positive.back?).value)
   return q.sqrt
 
 def LinearFitLayout.rSquared? (l : LinearFitLayout) (s : FitSummary) (residual : Array (Array Rat)) :
