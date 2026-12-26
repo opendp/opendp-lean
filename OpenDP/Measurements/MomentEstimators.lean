@@ -38,12 +38,14 @@ def momentRd (rd : MomentModelTerm → MomentModelTerm → Option Rat) (a b : Mo
 
 def momentMomentsOf? (rd : MomentModelTerm → MomentModelTerm → Option Rat) (xs : List MomentModelTerm)
     (diagonal : Bool := false) : Option MomentMoments := do
-  let n ← momentRd rd [] []
+  let f ← momentFeatureSummary? (momentRd rd) xs diagonal
+  let n ← f.mass
   if n ≤ 0 then none
-  let sums ← xs.toArray.mapM fun a => momentRd rd [] a
+  let sums ← f.featureSums
+  let squares ← f.featureSquares
   -- with `diagonal`, only the squares are read and the covariance is diagonal
-  let second ← xs.toArray.mapIdxM fun i a => xs.toArray.mapIdxM fun j b =>
-    if diagonal && i != j then some (sums[i]! * sums[j]! / n) else momentRd rd a b
+  let second := f.featureGram.getD (squares.mapIdx fun i q =>
+    sums.mapIdx fun j sj => if i == j then q else sums[i]! * sj / n)
   let cov := second.mapIdx fun i row => row.mapIdx fun j s => momentDecodeRat ((s - sums[i]! * sums[j]! / n) / n)
   return ⟨momentDecodeRat n,sums.map fun s => momentDecodeRat (s / n),cov⟩
 
@@ -59,24 +61,6 @@ def momentShrunkCovariance? (m : MomentMoments) (shrinkage : Float) : Option (Fl
   let c := m.covariance.mapIdx fun i row => row.mapIdx fun j x =>
     (1 - shrinkage) * x + (if i == j then shrinkage * mu else 0)
   return (c,← pinv? c)
-
-/-- The l1-penalized Gram problem min ½ βᵀQβ − qᵀβ + α‖β‖₁ by cyclic
-    coordinate descent from `start`. -/
-def momentLassoGram (Q : FloatMatrix) (q : Array Float) (alpha : Float) (start : Array Float)
-    (iterations : Nat := 1000) (tol : Float := 1e-12) : Array Float := Id.run do
-  let mut beta := start
-  for _ in [0:iterations] do
-    let mut change : Float := 0
-    for j in [0:beta.size] do
-      let qjj := (Q[j]!)[j]!
-      if qjj > 0 then
-        let rest := (Array.range beta.size).foldl (fun t k => if k == j then t else t + (Q[j]!)[k]! * beta[k]!) 0
-        let r := q[j]! - rest
-        let next := if r > alpha then (r - alpha) / qjj else if r < -alpha then (r + alpha) / qjj else 0
-        change := max change (next - beta[j]!).abs
-        beta := beta.set! j next
-    if change ≤ tol then break
-  return beta
 
 /-- The graphical lasso by block coordinate descent (scikit-learn's `cd`
     mode): the covariance W and precision Θ maximizing
@@ -96,7 +80,8 @@ def momentGraphicalLasso? (S : FloatMatrix) (alpha : Float) (iterations : Nat :=
       let sub := others.map fun a => others.map fun b => (W[a]!)[b]!
       let row := others.map fun a => (S[idx]!)[a]!
       let start := others.map fun a => -((Theta[a]!)[idx]! / ((Theta[idx]!)[idx]! + 1000 * 2.2e-16))
-      let coefs := momentLassoGram sub row alpha start
+      -- the l1-penalized Gram problem min ½ βᵀQβ − qᵀβ + α‖β‖₁
+      let coefs := coordinateDescent sub row (others.map fun _ => alpha) 0 start 1000 1e-12
       let w := matVec sub coefs
       let diag := (W[idx]!)[idx]! - vecDot (others.map fun a => (W[a]!)[idx]!) coefs
       if diag ≤ 0 then none

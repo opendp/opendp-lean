@@ -1,4 +1,5 @@
 import OpenDP.Transformations
+import OpenDP.Transformations.MomentStatCompiler
 import Lean
 import Mathlib.Data.Nat.Basic
 import OpenDP.Measurements
@@ -1223,16 +1224,28 @@ example (lo hi : Float) (a b : Rat)
 
 -- One person creates new inner buckets in two occupied outer groups.
 -- The old sibling buckets retain their sums, but not their denominators.
+-- The reference statistic and the bucketed executor agree exactly.
 #eval show IO Unit from do
-  let x (q : Rat) : Fin 1 → Rat := fun _ => q
-  let first := [(0,x 1),(0,x 1),(1,x 0)]
-  let second := [(0,x (-1)),(1,x 1)]
-  let added := [(0,x (-1)),(1,x 1),(1,x 1)]
-  let keys := [0,1,2]
-  let before := momentGroupedByPrivacyUnit keys [first,second] 0
-  let after := momentGroupedByPrivacyUnit keys [first,second,added] 0
-  unless before == 13/6 && after == 11/4 && after-before == 7/12 &&
-      momentGroupedGram ([x (-1),x 1,x 1] :: [[x (-1)]]) 0 == 1/2 &&
-      momentGroupedGram ([] : List (List (Fin 1 → Rat))) 0 == 0 &&
-      momentGroupedGram [[x 1,x 1]] 0 == 2 do
+  let unit (p : Nat) (rs : List (Nat × Rat)) : List MomentWRow := rs.map fun (g,v) => ⟨[g],some [p],1,v,v⟩
+  let stat (rs : List MomentWRow) : Rat × Rat := (momentWStat rs,momentWRun rs)
+  let first := unit 0 [(0,1),(0,1),(1,0)]
+  let second := unit 1 [(0,-1),(1,1)]
+  let added := unit 2 [(0,-1),(1,1),(1,1)]
+  unless stat (first ++ second) == (13/6,13/6) && stat (first ++ second ++ added) == (11/4,11/4) &&
+      stat (unit 0 [(0,-1),(0,1),(0,1)] ++ unit 1 [(0,-1)]) == (1/2,1/2) &&
+      stat [] == (0,0) && stat (unit 0 [(0,1),(0,1)]) == (2,2) do
     throw (IO.userError "normalized inner-bucket Gram mismatch")
+
+-- A weighted diagonal on exclusive outer groups is charged min(T, G) groups, not T rows.
+#eval show IO Unit from do
+  let w : MomentFactor := ⟨0,0⟩
+  let v : MomentFactor := ⟨1,0⟩
+  let diag (ω : Option Nat) (l : List MomentFactor) : MomentStatTerm :=
+    {outer := .keys [2], inner := .singleton, left := l, right := l, mass := {sample := .rows, weight := ω}}
+  let B : Nat → Rat := fun j => if j = 0 then 5 else 2
+  let exclusive : List MomentBound := [{lanes := [2], groups := some 3, exclusive := true}]
+  let shared : List MomentBound := [{lanes := [2], groups := some 3}]
+  unless (diag (some 0) [w,v]).rowsRadius exclusive 10 B == 3*5*2*2 &&
+      (diag none [v]).rowsRadius exclusive 10 B == 3*2*2 &&
+      (diag (some 0) [w,v]).rowsRadius shared 10 B == 10*5*2*2 do
+    throw (IO.userError "weighted exclusive diagonal radius")

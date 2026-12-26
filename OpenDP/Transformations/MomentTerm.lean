@@ -7,138 +7,18 @@ public import OpenDP.Transformations.MomentBlocks
 /-!
 # Statistic terms
 
-The cross statistic (two monomials summed over rows that share an outer and an inner group,
-divided by the outer group's mass), its symbolic views and allocation; then the statistic
-term that extends it.
+Symbolic views of requested statistics against a physical basis and their
+allocation, then the statistic term: two monomials summed over units that share
+an outer and an inner group, divided by the outer group's mass.
 -/
 
-/-! ## The cross statistic, its views and allocation -/
+/-! ## Symbolic views and allocation -/
 
 namespace OpenDP
 
 open scoped BigOperators
 
 set_option warningAsError true
-
-/-- A public grouping expression. Ordinary keys may have arbitrary private
-    values; protected units and singleton groups use structural identities. -/
-inductive MomentCrossGroup
-  | all
-  | key (index : Nat)
-  | privacyUnit
-  | singleton
-  deriving DecidableEq, Ord, Repr
-
-structure MomentCrossData (n : Nat) where
-  keys : Nat → Fin n → Nat
-  unit : Fin n → Nat
-  values : Fin n → Nat → Rat
-
-def MomentCrossGroup.at (g : MomentCrossGroup) (d : MomentCrossData n) (i : Fin n) : Nat :=
-  match g with
-  | .all => 0
-  | .key k => d.keys k i
-  | .privacyUnit => d.unit i
-  | .singleton => i.val
-
-def momentCrossMass (d : MomentCrossData n) (g : MomentCrossGroup) (i : Fin n) : Rat :=
-  ((Finset.univ.filter (fun j : Fin n => g.at d j = g.at d i)).card : Rat)
-
-def momentCrossProduct (d : MomentCrossData n) (i : Fin n) (m : List Nat) : Rat :=
-  (m.map (d.values i)).prod
-
-/-- Ordered pair semantics, with the denominator attached only to the
-    outer grouping expression. Inner equality restricts the numerator. -/
-def momentCrossValue (d : MomentCrossData n) (g h : MomentCrossGroup) (l r : List Nat) : Rat :=
-  ∑ i, ∑ j : Fin n, if g.at d i = g.at d j ∧ h.at d i = h.at d j then
-    momentCrossProduct d i l * momentCrossProduct d j r / momentCrossMass d g i else 0
-
-/-- The same statistic on a proof-only Cartesian roster of outer and
-    inner keys, with one outer mass for all sibling buckets. Empty
-    intersections contribute zero. -/
-def momentCrossGroupedValue (d : MomentCrossData n) (g h : MomentCrossGroup) (l r : List Nat) : Rat :=
-  let key (i : Fin n) := (g.at d i,h.at d i)
-  ∑ k ∈ (Finset.univ.image (g.at d)) ×ˢ (Finset.univ.image (h.at d)),
-    ((∑ i ∈ Finset.univ.filter (fun i => key i = k), momentCrossProduct d i l) *
-      (∑ j ∈ Finset.univ.filter (fun j => key j = k), momentCrossProduct d j r)) /
-      ((Finset.univ.filter (fun i : Fin n => g.at d i = k.1)).card : Rat)
-
-theorem momentCrossGroupedValue_eq (d : MomentCrossData n) (g h : MomentCrossGroup) (l r : List Nat) :
-    momentCrossGroupedValue d g h l r = momentCrossValue d g h l r := by
-  let key (i : Fin n) := (g.at d i,h.at d i)
-  unfold momentCrossGroupedValue momentCrossValue
-  change (∑ k ∈ (Finset.univ.image (g.at d)) ×ˢ (Finset.univ.image (h.at d)),
-    ((∑ i ∈ Finset.univ.filter (fun i => key i = k), momentCrossProduct d i l) *
-     (∑ j ∈ Finset.univ.filter (fun j => key j = k), momentCrossProduct d j r)) /
-      ((Finset.univ.filter (fun i : Fin n => g.at d i = k.1)).card : Rat)) = _
-  have hkey (i : Fin n) (hi : i ∈ Finset.univ) :
-      key i ∈ (Finset.univ.image (g.at d)) ×ˢ (Finset.univ.image (h.at d)) :=
-    Finset.mem_product.mpr ⟨Finset.mem_image_of_mem (g.at d) hi,
-      Finset.mem_image_of_mem (h.at d) hi⟩
-  rw [← Finset.sum_fiberwise_of_maps_to hkey]
-  apply Finset.sum_congr rfl
-  intro k _
-  rw [Finset.sum_mul_sum,Finset.sum_div]
-  apply Finset.sum_congr rfl
-  intro i hi
-  have he : key i = k := (Finset.mem_filter.mp hi).2
-  have hg : g.at d i = k.1 := congrArg Prod.fst he
-  have hh : h.at d i = k.2 := congrArg Prod.snd he
-  rw [Finset.sum_div,Finset.sum_filter]
-  apply Finset.sum_congr rfl
-  intro j _
-  have hm : momentCrossMass d g i = ((Finset.univ.filter (fun z : Fin n =>
-      g.at d z = k.1)).card : Rat) := by simp [momentCrossMass,hg]
-  have hc : (g.at d i = g.at d j ∧ h.at d i = h.at d j) ↔ key j = k := by
-    constructor
-    · rintro ⟨h1,h2⟩
-      exact Prod.ext (h1.symm.trans hg) (h2.symm.trans hh)
-    · intro h1
-      exact ⟨hg.trans (congrArg Prod.fst h1).symm,
-        hh.trans (congrArg Prod.snd h1).symm⟩
-  simp only [hc,hm]
-
-theorem momentCrossMass_pos (d : MomentCrossData n) (g : MomentCrossGroup) (i : Fin n) :
-    0 < momentCrossMass d g i := by
-  unfold momentCrossMass
-  exact_mod_cast Finset.card_pos.mpr ⟨i,by simp⟩
-
-theorem momentCrossMass_eq (d : MomentCrossData n) (g : MomentCrossGroup) (i j : Fin n)
-    (h : g.at d i = g.at d j) : momentCrossMass d g i = momentCrossMass d g j := by
-  simp [momentCrossMass,h]
-
-theorem momentCrossMass_singleton (d : MomentCrossData n) (i : Fin n) :
-    momentCrossMass d .singleton i = 1 := by
-  have he : Finset.univ.filter (fun j : Fin n => j.val = i.val) = {i} := by
-    ext j
-    simp [Fin.ext_iff]
-  unfold momentCrossMass
-  change (((Finset.univ.filter (fun j : Fin n => j.val = i.val)).card : Nat) : Rat) = 1
-  rw [he]
-  simp
-
-theorem momentCrossProduct_append (d : MomentCrossData n) (i : Fin n) (l r : List Nat) :
-    momentCrossProduct d i (l++r) = momentCrossProduct d i l * momentCrossProduct d i r := by
-  simp [momentCrossProduct]
-
-theorem momentCrossValue_swap (d : MomentCrossData n) (g h : MomentCrossGroup) (l r : List Nat) :
-    momentCrossValue d g h l r = momentCrossValue d g h r l := by
-  unfold momentCrossValue
-  rw [Finset.sum_comm]
-  apply Finset.sum_congr rfl
-  intro i _
-  apply Finset.sum_congr rfl
-  intro j _
-  by_cases he : g.at d i = g.at d j ∧ h.at d i = h.at d j
-  · have he' : g.at d j = g.at d i ∧ h.at d j = h.at d i := ⟨he.1.symm,he.2.symm⟩
-    rw [ite_eq_left he',ite_eq_left he,momentCrossMass_eq d g i j he.1,mul_comm]
-  · have he' : ¬ (g.at d j = g.at d i ∧ h.at d j = h.at d i) :=
-      fun h' => he ⟨h'.1.symm,h'.2.symm⟩
-    rw [ite_eq_right he',ite_eq_right he]
-
-theorem momentCrossValue_same (d : MomentCrossData n) (g : MomentCrossGroup) (l r : List Nat) :
-    momentCrossValue d g g l r = momentCrossValue d g .all l r := by
-  simp [momentCrossValue,MomentCrossGroup.at]
 
 /-- Verify a proposed row against the symbolic expressions of the actual
     physical coordinates, for every interpretation of their atoms. -/
@@ -520,40 +400,6 @@ theorem momentTermValue_intercept (d : MomentTermData n) (s : MomentTermSample)
     rw [hsum,← Finset.sum_mul,ite_eq_left hi]
     field_simp [ne_of_gt hpos]
   · simp [hi]
-
-/-! ## Agreement with the cross statistic
-
-With raw rows, zero offsets and unweighted mass on raw rows, the term is
-exactly the cross statistic `momentCrossValue`. The protected unit becomes key lane 0 and key `k`
-becomes lane `k + 1`. -/
-
-def MomentTermData.ofCross (d : MomentCrossData n) : MomentTermData n :=
-  ⟨fun l i => if l = 0 then d.unit i else d.keys (l-1) i, d.values⟩
-
-def MomentTermGroup.ofCross : MomentCrossGroup → MomentTermGroup
-  | .all => .keys []
-  | .key k => .keys [k+1]
-  | .privacyUnit => .keys [0]
-  | .singleton => .singleton
-
-def momentFactorsOfCross (m : List Nat) : List MomentFactor := m.map (⟨·,0⟩)
-
-theorem MomentTermGroup.ofCross_at (g : MomentCrossGroup) (d : MomentCrossData n) (i j : Fin n) :
-    (MomentTermGroup.ofCross g).at (MomentTermData.ofCross d) i =
-      (MomentTermGroup.ofCross g).at (MomentTermData.ofCross d) j ↔ g.at d i = g.at d j := by
-  cases g <;> simp [MomentTermGroup.ofCross,MomentTermGroup.at,MomentCrossGroup.at,MomentTermData.ofCross]
-
-theorem MomentTermSample.product_ofCross (d : MomentCrossData n) (i : Fin n) (m : List Nat) :
-    MomentTermSample.rows.product (MomentTermData.ofCross d) i (momentFactorsOfCross m) =
-      momentCrossProduct d i m := by
-  simp [MomentTermSample.product,MomentTermSample.lag?,momentFactorsOfCross,momentCrossProduct,
-    MomentTermData.ofCross,Function.comp_def]
-
-theorem MomentTermMass.at_ofCross (d : MomentCrossData n) (g : MomentCrossGroup) (i : Fin n) :
-    ({sample := .rows} : MomentTermMass).at (MomentTermData.ofCross d) (.ofCross g) i =
-      momentCrossMass d g i := by
-  simp [MomentTermMass.at,MomentTermMass.weightAt,MomentTermSample.unit,
-    MomentTermGroup.ofCross_at,momentCrossMass,Finset.sum_boole]
 
 /-! ## Normalization -/
 

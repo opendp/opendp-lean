@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Measurements.FloatMatrix
+public import OpenDP.Measurements.LinearAlgebra
 public import OpenDP.Transformations.MomentTerm
 
 @[expose] public section

@@ -38,7 +38,7 @@ public import TorchLean.Tensor.Reduce.Order
 public import Mathlib.Logic.Equiv.Fin.Basic
 import all Init.Data.FloatArray.Basic
 
-public import OpenDP.Transformations.MomentGrouped
+public import OpenDP.Transformations.MomentKeyBuckets
 
 
 

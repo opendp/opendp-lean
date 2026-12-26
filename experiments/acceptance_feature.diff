@@ -1,0 +1,32 @@
+--- OpenDP/Measurements/MomentModel.lean	2026-12-23 16:21:40
++++ /Users/shoebox/OpenDP/opendp-lean-2/OpenDP/Measurements/MomentModel.lean	2026-12-23 16:22:36
+@@ -70,6 +70,8 @@
+   | matrix (m : List (List Rat))
+   | lasso (alpha : Rat)
+   | elasticNet (alpha l1Ratio : Rat)
++  /-- The adaptive lasso: coefficient j's l1 weight is `alpha` times its factor. -/
++  | adaptive (alpha : Rat) (factors : List Rat)
+   deriving DecidableEq, Repr
+ 
+ /-- One equation. Coordinates index the table's fields after the row map
+@@ -360,6 +362,10 @@
+     apply Finset.sum_congr rfl
+     intro i _
+     split <;> ring
++
++/-- **Penalties.** A penalty reads no statistics: the requirements do not
++    depend on it. -/
++theorem requests_penalty (p : MomentPenalty) : {e with penalty := p}.requests = e.requests := rfl
+ 
+ end MomentEquation
+ 
+--- OpenDP/Measurements/MomentModelFit.lean	2026-12-23 16:22:17
++++ /Users/shoebox/OpenDP/opendp-lean-2/OpenDP/Measurements/MomentModelFit.lean	2026-12-23 16:22:36
+@@ -104,6 +104,7 @@
+ def MomentPenalty.sparse? : MomentPenalty → Option (Rat × Rat × Option (List Rat))
+   | .lasso a => some (a,1,Option.none)
+   | .elasticNet a r => some (a,r,Option.none)
++  | .adaptive a fs => some (a,1,some fs)
+   | _ => Option.none
+ 
+ namespace MomentEquation

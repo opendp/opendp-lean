@@ -25,10 +25,6 @@ def model(equations):
     return Model(equations, columns=COLUMNS, factors=FACTORS, max_rows=N)
 
 
-def coef(f):
-    return np.array([f.intercept, *f.coefficients.values()])
-
-
 def design(*cols):
     return np.c_[np.ones(N), np.column_stack(cols)]
 

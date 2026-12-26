@@ -5,26 +5,27 @@ public import OpenDP.Transformations.MomentTermStability
 @[expose] public section
 
 /-!
-# Weighted mass
+# Keyed terms as weighted Grams
 
-A normalized term whose mass sums a weight field: with the weight once in
-each monomial, its value is
+Every keyed term on raw rows is one statistic over weighted rows: with weight
+`w` (1 when the mass counts rows, else a weight field taken once out of each
+monomial) and endpoints `a`, `b`,
 
-  Σ_g ( Σ_h (Σ_{(g,h)} w·a) (Σ_{(g,h)} w·b) ) / (Σ_g w)
+  Σ_g ( Σ_h (Σ_{(g,h)} w·a) (Σ_{(g,h)} w·b) + Σ_{self} w²·a·b ) / (Σ_g w)
 
-with the convention x/0 = 0. A diagonal (inner singleton) puts each row in its
-own bucket. This is the stage 0 spike (`experiments/WeightedMassSpike.lean`)
-on keyed rows, with weights in [0, W] and the endpoints without the weight
-bounded by `A` and `B`:
+with the convention x/0 = 0; a diagonal (inner singleton) puts each row in its
+own bucket. With weights in [0, W] and `|a| ≤ A`, `|b| ≤ B`:
 
 * inserting one row into a shared bucket moves the statistic by at most
-  `3·w·A·B` (`momentWStat_insert_row`);
+  `3·w·A·B` (`momentWGram_insert_row`);
 * inserting rows whose buckets hold no other row (diagonals, or pairs whose
   outer and inner keys contain an exclusive grouping) moves it by at most
-  `(Σ w)·A·B` (`momentWStat_insert_fresh`).
+  `(Σ w)·A·B` (`momentWGram_insert_fresh`);
+* a diagonal on exclusive outer groups moves by at most `2·W·A·B` per touched
+  group, `W·A·B` when the products are nonnegative (`momentWStat_exclusive`).
 
-`MomentStatTerm.weightedRadius?` and `MomentStatTerm.close_le_weighted`
-state these on the bounds distance.
+`MomentStatTerm.close_le_keyed` states these on the bounds distance, and
+`momentWRun` executes the statistic by buckets (`momentWRun_eq`).
 -/
 
 namespace OpenDP
@@ -116,7 +117,7 @@ theorem momentWMass_nonneg (rows : List MomentWRow) (hr : ∀ r ∈ rows, 0 ≤ 
   exact hr r (List.mem_filter.mp hr').1
 
 /-- Weighted endpoint sums over the inner roster are at most mass times the bound. -/
-theorem momentWBuckets_abs_le (rows : List MomentWRow) (hr : ∀ r ∈ rows, 0 ≤ r.w)
+theorem momentKeyGroups_abs_le (rows : List MomentWRow) (hr : ∀ r ∈ rows, 0 ≤ r.w)
     (H : Finset (List Nat)) (g : List Nat) (f : MomentWRow → Rat) (C : Rat)
     (hf : ∀ r ∈ rows, |f r| ≤ r.w*C) :
     (∑ h ∈ H, |momentWBucket rows g h f|) ≤ momentWMass rows g * C := by
@@ -159,7 +160,7 @@ theorem momentWBuckets_abs_le (rows : List MomentWRow) (hr : ∀ r ∈ rows, 0 �
 theorem momentWBucket_abs_le (rows : List MomentWRow) (hr : ∀ r ∈ rows, 0 ≤ r.w)
     (g h : List Nat) (f : MomentWRow → Rat) (C : Rat) (hf : ∀ r ∈ rows, |f r| ≤ r.w*C) :
     |momentWBucket rows g h f| ≤ momentWMass rows g * C := by
-  have := momentWBuckets_abs_le rows hr {h} g f C hf
+  have := momentKeyGroups_abs_le rows hr {h} g f C hf
   simpa using this
 
 theorem momentWSelf_abs_le (rows : List MomentWRow) (W A B : Rat) (hA : 0 ≤ A) (hB : 0 ≤ B)
@@ -235,7 +236,7 @@ theorem momentWNum_abs_le (rows : List MomentWRow) (W A B : Rat) (hA : 0 ≤ A) 
   have hkeyed : |∑ h ∈ H, momentWBucket rows g h (fun r => r.w*r.a) * momentWBucket rows g h (fun r => r.w*r.b)| ≤
       momentWMass K g ^ 2 * (A*B) := by
     simp only [hbK]
-    have hsum := momentWBuckets_abs_le K hwK H g _ A hfa
+    have hsum := momentKeyGroups_abs_le K hwK H g _ A hfa
     calc _ ≤ ∑ h ∈ H, |momentWBucket K g h (fun r => r.w*r.a) * momentWBucket K g h (fun r => r.w*r.b)| :=
           Finset.abs_sum_le_sum_abs _ _
       _ = ∑ h ∈ H, |momentWBucket K g h (fun r => r.w*r.a)| * |momentWBucket K g h (fun r => r.w*r.b)| := by
@@ -552,19 +553,23 @@ theorem momentWStat_insert (new old : List MomentWRow) (W A B : Rat) (hA : 0 ≤
     simpa [mul_assoc] using momentWGram_insert_shared G H new old W A B hA hB hr
       (fun x hx => ⟨hG x (List.mem_append_left _ hx),hH x (List.mem_append_left _ hx)⟩)
 
-/-! ## Terms with weighted mass -/
+/-! ## Terms as weighted rows -/
 
 /-- The inner key of a keyed row: its key columns, or its own bucket. -/
 def MomentTermGroup.keyOf : MomentTermGroup → List Nat → Option (List Nat)
   | .keys h, ks => some (momentGroupKey h ks)
   | .singleton, _ => none
 
-/-- A keyed row as a row of the weighted statistic: the weight factor is
-    taken out of each monomial. -/
-def momentWRowOf (g : List Nat) (h : MomentTermGroup) (wf : Nat) (l r : List MomentFactor)
+/-- A monomial without the mass weight `ω` (unchanged when the mass counts rows). -/
+def momentWeightOff (ω : Option Nat) (m : List MomentFactor) : List MomentFactor :=
+  ω.elim m fun wf => m.erase ⟨wf,0⟩
+
+/-- A keyed row as a row of the weighted statistic: weight 1 when the mass
+    counts rows, else the weight field, which is taken out of each monomial. -/
+def momentWRowOf (g : List Nat) (h : MomentTermGroup) (ω : Option Nat) (l r : List MomentFactor)
     (row : List Nat × (Nat → Rat)) : MomentWRow :=
-  ⟨momentGroupKey g row.1,h.keyOf row.1,row.2 wf,
-    momentRowProduct row.2 (l.erase ⟨wf,0⟩),momentRowProduct row.2 (r.erase ⟨wf,0⟩)⟩
+  ⟨momentGroupKey g row.1,h.keyOf row.1,ω.elim 1 row.2,
+    momentRowProduct row.2 (momentWeightOff ω l),momentRowProduct row.2 (momentWeightOff ω r)⟩
 
 theorem momentRowProduct_weight (v : Nat → Rat) {wf : Nat} {l : List MomentFactor} (hl : ⟨wf,0⟩ ∈ l) :
     momentRowProduct v l = v wf * momentRowProduct v (l.erase ⟨wf,0⟩) := by
@@ -572,44 +577,40 @@ theorem momentRowProduct_weight (v : Nat → Rat) {wf : Nat} {l : List MomentFac
   rw [((List.perm_cons_erase hl).map _).prod_eq]
   simp
 
-theorem momentList_filter_sum_fin {α : Type} (rs : List α) (p : α → Bool) (f : α → Rat) :
-    ((rs.filter p).map f).sum = ∑ i : Fin rs.length, if p rs[i] = true then f rs[i] else 0 := by
-  rw [← List.sum_ofFn]
-  simp only [Fin.getElem_fin]
-  rw [List.ofFn_getElem_eq_map rs (fun x => if p x = true then f x else 0)]
-  induction rs with
-  | nil => simp
-  | cons x xs ih =>
-    by_cases hx : p x = true
-    · simp [hx,ih]
-    · simp [hx,ih]
+theorem momentRowProduct_off (v : Nat → Rat) (ω : Option Nat) {l : List MomentFactor}
+    (hl : ∀ wf, ω = some wf → ⟨wf,0⟩ ∈ l) :
+    momentRowProduct v l = ω.elim 1 v * momentRowProduct v (momentWeightOff ω l) := by
+  cases ω with
+  | none => simp [momentWeightOff]
+  | some wf => exact momentRowProduct_weight v (hl wf rfl)
 
-theorem momentTermValue_weighted (g : List Nat) (h : MomentTermGroup) (wf : Nat) (l r : List MomentFactor)
-    (hl : ⟨wf,0⟩ ∈ l) (hr : ⟨wf,0⟩ ∈ r) (rs : MomentTermRows) :
-    momentTermValue (MomentTermData.ofRows rs) .rows (.keys g) h ⟨.rows,some wf⟩ l r =
-      momentWStat (rs.map (momentWRowOf g h wf l r)) := by
+/-- A keyed term on raw rows is the weighted statistic of its rows. -/
+theorem momentTermValue_wrows (g : List Nat) (h : MomentTermGroup) (ω : Option Nat) (l r : List MomentFactor)
+    (hω : ∀ wf, ω = some wf → ⟨wf,0⟩ ∈ l ∧ ⟨wf,0⟩ ∈ r) (rs : MomentTermRows) :
+    momentTermValue (MomentTermData.ofRows rs) .rows (.keys g) h ⟨.rows,ω⟩ l r =
+      momentWStat (rs.map (momentWRowOf g h ω l r)) := by
   set d := MomentTermData.ofRows rs
-  let t := momentWRowOf g h wf l r
+  let t := momentWRowOf g h ω l r
   let G := ((rs.map t).map (·.g)).toFinset
   let H := ((rs.map t).filterMap (·.h)).toFinset
   have hGi (i : Fin rs.length) : (t rs[i]).g ∈ G := by
     simp only [G,List.mem_toFinset,List.mem_map]; exact ⟨t rs[i],⟨rs[i],List.getElem_mem _,rfl⟩,rfl⟩
   -- the mass of row i's group
-  have hmass (i : Fin rs.length) : MomentTermMass.at ⟨.rows,some wf⟩ d (.keys g) i =
+  have hmass (i : Fin rs.length) : MomentTermMass.at ⟨.rows,ω⟩ d (.keys g) i =
       momentWMass (rs.map t) (t rs[i]).g := by
     unfold momentWMass
-    rw [List.filter_map,List.map_map,momentList_filter_sum_fin]
+    rw [List.filter_map,List.map_map,listSum_filter_fin]
     unfold MomentTermMass.at
     apply Finset.sum_congr rfl
     intro j _
-    simp [MomentTermSample.unit,MomentTermMass.weightAt,MomentTermGroup.at,momentGroupKey,t,momentWRowOf,d,
-      MomentTermData.ofRows]
+    cases ω <;> simp [MomentTermSample.unit,MomentTermMass.weightAt,MomentTermGroup.at,momentGroupKey,t,
+      momentWRowOf,d,MomentTermData.ofRows]
   have hprod (i : Fin rs.length) : (MomentTermSample.rows.product d i l) = (t rs[i]).w * (t rs[i]).a := by
     rw [MomentTermSample.rows_product]
-    exact momentRowProduct_weight _ hl
+    exact momentRowProduct_off _ ω (fun wf h => (hω wf h).1)
   have hprod' (i : Fin rs.length) : (MomentTermSample.rows.product d i r) = (t rs[i]).w * (t rs[i]).b := by
     rw [MomentTermSample.rows_product]
-    exact momentRowProduct_weight _ hr
+    exact momentRowProduct_off _ ω (fun wf h => (hω wf h).2)
   have hstat : momentWStat (rs.map t) = momentWGram G H (rs.map t) := rfl
   rw [hstat]
   unfold momentTermValue momentWGram momentWNum
@@ -625,7 +626,7 @@ theorem momentTermValue_weighted (g : List Nat) (h : MomentTermGroup) (wf : Nat)
     have hself (k : List Nat) : momentWSelf (rs.map t) k =
         ∑ i : Fin rs.length, if (t rs[i]).g = k then (t rs[i]).w^2*((t rs[i]).a*(t rs[i]).b) else 0 := by
       unfold momentWSelf
-      rw [List.filter_map,List.map_map,momentList_filter_sum_fin]
+      rw [List.filter_map,List.map_map,listSum_filter_fin]
       apply Finset.sum_congr rfl
       intro i _
       simp [t,momentWRowOf,MomentTermGroup.keyOf]
@@ -660,7 +661,7 @@ theorem momentTermValue_weighted (g : List Nat) (h : MomentTermGroup) (wf : Nat)
     have hbucket (k k' : List Nat) (f : MomentWRow → Rat) : momentWBucket (rs.map t) k k' f =
         ∑ i : Fin rs.length, if (t rs[i]).g = k ∧ momentGroupKey hk rs[i].1 = k' then f (t rs[i]) else 0 := by
       unfold momentWBucket
-      rw [List.filter_map,List.map_map,momentList_filter_sum_fin]
+      rw [List.filter_map,List.map_map,listSum_filter_fin]
       apply Finset.sum_congr rfl
       intro i _
       simp [t,momentWRowOf,MomentTermGroup.keyOf]
@@ -704,15 +705,6 @@ theorem momentTermValue_weighted (g : List Nat) (h : MomentTermGroup) (wf : Nat)
     intro k' _
     rw [← Finset.sum_div,← Finset.sum_mul]
 
-/-! ## One weighted term under the bounds distance -/
-
-/-- The insertion factor of a weighted term: 1 for a diagonal or when the outer
-    and inner key columns contain an exclusive grouping, else 3. -/
-def MomentStatTerm.weightFactor (t : MomentStatTerm) (bs : List MomentBound) : Rat :=
-  match t.outer, t.inner with
-  | .keys g, .keys h => if momentExclusive bs (g++h) then 1 else 3
-  | _, _ => 1
-
 /-- Whether `t` is a keyed term on raw rows whose mass sums the weight field
     `wf`, with the weight once in each monomial. -/
 def MomentStatTerm.weightedBy (t : MomentStatTerm) (wf : Nat) : Bool :=
@@ -721,95 +713,272 @@ def MomentStatTerm.weightedBy (t : MomentStatTerm) (wf : Nat) : Bool :=
     | .keys _ => true
     | .singleton => false
 
-/-- How far a weighted term moves, with weights in `[0, W]` and the monomials
-    without the weight bounded by `A` and `B`. -/
-def MomentStatTerm.weightedRadius? (t : MomentStatTerm) (bs : List MomentBound) (W A B : Rat) : Option Rat :=
-  match t.mass.weight with
-  | some wf => if t.weightedBy wf then (momentTotal? bs).map fun T : Nat => t.weightFactor bs*T*W*A*B else none
-  | none => none
+/-! ## Diagonals on exclusive outer groups
 
-theorem MomentStatTerm.close_le_weighted_rows (t : MomentStatTerm) (bs : List MomentBound)
-    {X Y : MomentTermRows} (hxy : MomentRowsClose X Y bs)
-    (W A B : Rat) (hW : 0 ≤ W) (hA : 0 ≤ A) (hB : 0 ≤ B) {wf : Nat} (hwf : t.mass.weight = some wf)
-    (hw : ∀ row ∈ X++Y, 0 ≤ row.2 wf ∧ row.2 wf ≤ W)
-    (hb : ∀ row ∈ X++Y, |momentRowProduct row.2 (t.left.erase ⟨wf,0⟩)| ≤ A ∧
-      |momentRowProduct row.2 (t.right.erase ⟨wf,0⟩)| ≤ B)
-    {ρ : Rat} (hr : t.weightedRadius? bs W A B = some ρ) :
-    |t.rowsValue X - t.rowsValue Y| ≤ ρ := by
-  unfold MomentStatTerm.weightedRadius? at hr
-  rw [hwf] at hr
-  simp only at hr
-  split at hr
-  · next hby =>
-    obtain ⟨T,hT,rfl⟩ := Option.map_eq_some_iff.mp hr
-    rcases t with ⟨s,go,h,l,r,m,c'⟩
-    simp only [MomentStatTerm.weightedBy,Bool.and_eq_true,beq_iff_eq,List.contains_iff_mem] at hby
-    obtain ⟨⟨⟨⟨hs,hm⟩,hl⟩,hr'⟩,ho⟩ := hby
-    subst hs hm
-    cases go with
-    | singleton => simp at ho
-    | keys g =>
-    simp only at hb hw ⊢
-    let tw := momentWRowOf g h wf l r
-    have hval (u : MomentTermRows) : MomentStatTerm.rowsValue ⟨.rows,.keys g,h,l,r,⟨.rows,some wf⟩,c'⟩ u =
-        momentWStat (u.map tw) := momentTermValue_weighted g h wf l r hl hr' _
-    obtain ⟨c,a,b,hx,hy,hd,he⟩ := hxy
-    have hlen := MomentRowsClose.total_le hd hT
-    let fresh : Bool := match h with
-      | .keys hk => momentExclusive bs (g++hk)
-      | .singleton => true
-    have hfac : MomentStatTerm.weightFactor ⟨.rows,.keys g,h,l,r,⟨.rows,some wf⟩,c'⟩ bs =
-        if fresh then 1 else 3 := by
-      cases h <;> simp [MomentStatTerm.weightFactor,fresh]
-    have hmx : ∀ row ∈ c++a, row ∈ X++Y := fun row h => List.mem_append_left _ (hx.mem_iff.mpr h)
-    have hmy : ∀ row ∈ c++b, row ∈ X++Y := fun row h => List.mem_append_right _ (hy.mem_iff.mpr h)
-    have hbd : ∀ row ∈ X++Y, MomentWBounded W A B (tw row) := fun row hrow =>
-      ⟨(hw row hrow).1,(hw row hrow).2,(hb row hrow).1,(hb row hrow).2⟩
-    have hins (u : MomentTermRows) (hu : ∀ row ∈ u, row ∈ a++b) (hm' : ∀ row ∈ u++c, row ∈ X++Y) :
-        |momentWStat (u.map tw ++ c.map tw) - momentWStat (c.map tw)| ≤
-          (if fresh then 1 else 3)*u.length*W*A*B := by
-      have h := momentWStat_insert (u.map tw) (c.map tw) W A B hA hB ?_ fresh ?_
-      · refine h.trans ?_
-        have hsum : ((u.map tw).map (·.w)).sum ≤ u.length*W := by
-          have := List.sum_le_length_nsmul ((u.map tw).map (·.w)) W (fun v hv => by
-            simp only [List.map_map,List.mem_map] at hv
-            obtain ⟨row,hrow,rfl⟩ := hv
-            exact (hw row (hm' row (List.mem_append_left _ hrow))).2)
-          simpa using this
-        have hf : (0 : Rat) ≤ if fresh then 1 else 3 := by split <;> norm_num
-        calc _ ≤ (if fresh then 1 else 3)*(u.length*W)*(A*B) :=
-              mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left hsum hf) (mul_nonneg hA hB)
-          _ = _ := by ring
-      · intro v hv
-        rw [← List.map_append] at hv
-        obtain ⟨row,hrow,rfl⟩ := List.mem_map.mp hv
-        exact hbd row (hm' row hrow)
-      · intro hfr v hv v' hv' hg hh
-        obtain ⟨row,hrow,rfl⟩ := List.mem_map.mp hv
-        obtain ⟨row',hrow',rfl⟩ := List.mem_map.mp hv'
-        cases h with
-        | singleton => rfl
-        | keys hk =>
-          exfalso
-          simp only [fresh] at hfr
-          refine momentRowsExclusive_holds he hfr row (hu row hrow) row' hrow' ?_
-          simp only [tw,momentWRowOf,MomentTermGroup.keyOf,Option.some.injEq] at hg hh
-          rw [momentGroupKey_append,momentGroupKey_append,hg,hh]
-    have hpx : momentWStat (X.map tw) = momentWStat (a.map tw ++ c.map tw) := by
-      apply momentWStat_perm
-      rw [← List.map_append]
-      exact (hx.trans List.perm_append_comm).map tw
-    have hpy : momentWStat (Y.map tw) = momentWStat (b.map tw ++ c.map tw) := by
-      apply momentWStat_perm
-      rw [← List.map_append]
-      exact (hy.trans List.perm_append_comm).map tw
+When no changed row shares an outer group with an unchanged row, each touched
+group's diagonal is a weighted average over changed rows only: it moves by at
+most `2·W·A·B` (by `W·A·B` when the products are nonnegative), whatever the
+number of rows. -/
+
+/-- One outer group's diagonal: `Σ w²·a·b / Σ w` over its rows. -/
+def momentWDiag (rows : List MomentWRow) (g : List Nat) : Rat :=
+  momentWSelf rows g / momentWMass rows g
+
+theorem momentWSelf_absent (rows : List MomentWRow) (g : List Nat) (h : ∀ x ∈ rows, x.g ≠ g) :
+    momentWSelf rows g = 0 := by
+  unfold momentWSelf
+  rw [List.filter_eq_nil_iff.mpr (fun x hx => by simp [h x hx])]
+  simp
+
+theorem momentWMass_absent (rows : List MomentWRow) (g : List Nat) (h : ∀ x ∈ rows, x.g ≠ g) :
+    momentWMass rows g = 0 := by
+  unfold momentWMass
+  rw [List.filter_eq_nil_iff.mpr (fun x hx => by simp [h x hx])]
+  simp
+
+theorem momentWDiag_append_absent (xs ys : List MomentWRow) (g : List Nat) (h : ∀ y ∈ ys, y.g ≠ g) :
+    momentWDiag (xs++ys) g = momentWDiag xs g := by
+  simp [momentWDiag,momentWSelf_append,momentWMass_append,momentWSelf_absent ys g h,
+    momentWMass_absent ys g h]
+
+theorem momentWSelf_abs_le_mass (rows : List MomentWRow) (W A B : Rat) (hA : 0 ≤ A) (hB : 0 ≤ B)
+    (hr : ∀ r ∈ rows, MomentWBounded W A B r) (g : List Nat) :
+    |momentWSelf rows g| ≤ W*momentWMass rows g*(A*B) := by
+  have hAB := mul_nonneg hA hB
+  induction rows with
+  | nil => simp [momentWSelf,momentWMass]
+  | cons r rs ih =>
+    have ih' := ih (fun x hx => hr x (by simp [hx]))
+    have hb := hr r (by simp)
+    have hW : 0 ≤ W := hb.w_nonneg.trans hb.w_le
+    have hab : |r.a*r.b| ≤ A*B := by rw [abs_mul]; exact mul_le_mul hb.a_le hb.b_le (abs_nonneg _) hA
+    have hone : |(if r.g = g ∧ r.h = none then r.w^2*(r.a*r.b) else 0)| ≤
+        W*(if r.g = g then r.w else 0)*(A*B) := by
+      by_cases h1 : r.g = g ∧ r.h = none
+      · rw [ite_eq_left h1,ite_eq_left h1.1,abs_mul,abs_of_nonneg (sq_nonneg _)]
+        calc r.w^2*|r.a*r.b| ≤ r.w^2*(A*B) := mul_le_mul_of_nonneg_left hab (sq_nonneg _)
+          _ ≤ W*r.w*(A*B) := by
+              nlinarith [mul_nonneg (mul_nonneg (sub_nonneg.mpr hb.w_le) hb.w_nonneg) hAB]
+      · rw [ite_eq_right h1,abs_zero]
+        split
+        · exact mul_nonneg (mul_nonneg hW hb.w_nonneg) hAB
+        · simp
+    rw [momentWSelf_cons,momentWMass_cons]
+    calc _ ≤ _ := abs_add_le _ _
+      _ ≤ W*(if r.g = g then r.w else 0)*(A*B) + W*momentWMass rs g*(A*B) := add_le_add hone ih'
+      _ = _ := by ring
+
+theorem momentWDiag_abs_le (rows : List MomentWRow) (W A B : Rat) (hW : 0 ≤ W) (hA : 0 ≤ A) (hB : 0 ≤ B)
+    (hr : ∀ r ∈ rows, MomentWBounded W A B r) (g : List Nat) :
+    |momentWDiag rows g| ≤ W*(A*B) := by
+  have hm := momentWMass_nonneg rows (fun r h => (hr r h).w_nonneg) g
+  have hs := momentWSelf_abs_le_mass rows W A B hA hB hr g
+  unfold momentWDiag
+  rcases hm.lt_or_eq with hpos | hz
+  · rw [abs_div,abs_of_pos hpos,div_le_iff₀ hpos]
+    calc _ ≤ W*momentWMass rows g*(A*B) := hs
+      _ = _ := by ring
+  · rw [← hz,div_zero,abs_zero]
+    exact mul_nonneg hW (mul_nonneg hA hB)
+
+theorem momentWDiag_nonneg (rows : List MomentWRow) (hw : ∀ r ∈ rows, 0 ≤ r.w)
+    (hab : ∀ r ∈ rows, 0 ≤ r.a*r.b) (g : List Nat) : 0 ≤ momentWDiag rows g := by
+  apply div_nonneg _ (momentWMass_nonneg rows hw g)
+  apply List.sum_nonneg
+  intro x hx
+  obtain ⟨r,hr,rfl⟩ := List.mem_map.mp hx
+  exact mul_nonneg (sq_nonneg _) (hab r (List.mem_filter.mp hr).1)
+
+/-- Two edits of an exclusive table of diagonal rows: every touched outer group
+    holds changed rows only, so each moves by at most `κ`. -/
+theorem momentWStat_exclusive (a b c : List MomentWRow) (hd : ∀ x ∈ a++b++c, x.h = none)
+    (hex : ∀ x ∈ a++b, ∀ y ∈ c, x.g ≠ y.g) (κ : Rat) (hκ : 0 ≤ κ)
+    (hpair : ∀ g, |momentWDiag a g - momentWDiag b g| ≤ κ) :
+    |momentWStat (a++c) - momentWStat (b++c)| ≤ (((a++b).map (·.g)).dedup.length : Rat)*κ := by
+  let K := ((a++b++c).map (·.g)).toFinset
+  let S := ((a++b).map (·.g)).toFinset
+  have hdiag (u : List MomentWRow) (hu : ∀ x ∈ u, x ∈ a++b++c) :
+      momentWStat u = ∑ g ∈ K, momentWDiag u g := by
+    rw [momentWStat_eq_gram u K ∅ (fun x hx => by simp only [K,List.mem_toFinset,List.mem_map]; exact ⟨x,hu x hx,rfl⟩)
+      (fun x hx h he => by rw [hd x (hu x hx)] at he; simp at he)]
+    simp [momentWGram,momentWNum,momentWDiag]
+  rw [hdiag (a++c) (fun x hx => by simp at hx ⊢; tauto),hdiag (b++c) (fun x hx => by simp at hx ⊢; tauto),
+    ← Finset.sum_sub_distrib]
+  calc _ ≤ ∑ g ∈ K, |momentWDiag (a++c) g - momentWDiag (b++c) g| := Finset.abs_sum_le_sum_abs _ _
+    _ ≤ ∑ g ∈ K, if g ∈ S then κ else 0 := by
+        apply Finset.sum_le_sum
+        intro g _
+        by_cases hg : g ∈ S
+        · have hc : ∀ y ∈ c, y.g ≠ g := by
+            intro y hy he
+            obtain ⟨x,hx,hxg⟩ := List.mem_map.mp (List.mem_toFinset.mp hg)
+            exact hex x hx y hy (hxg.trans he.symm)
+          rw [ite_eq_left hg,momentWDiag_append_absent _ _ _ hc,momentWDiag_append_absent _ _ _ hc]
+          exact hpair g
+        · have ha : ∀ x ∈ a, x.g ≠ g := fun x hx he =>
+            hg (List.mem_toFinset.mpr (List.mem_map.mpr ⟨x,List.mem_append_left _ hx,he⟩))
+          have hb : ∀ x ∈ b, x.g ≠ g := fun x hx he =>
+            hg (List.mem_toFinset.mpr (List.mem_map.mpr ⟨x,List.mem_append_right _ hx,he⟩))
+          rw [ite_eq_right hg]
+          simp [momentWDiag,momentWSelf_append,momentWMass_append,momentWSelf_absent a g ha,
+            momentWMass_absent a g ha,momentWSelf_absent b g hb,momentWMass_absent b g hb]
+    _ = ((K.filter (· ∈ S)).card : Rat)*κ := by
+        rw [← Finset.sum_filter,Finset.sum_const,nsmul_eq_mul]
+    _ ≤ (S.card : Rat)*κ := by
+        apply mul_le_mul_of_nonneg_right _ hκ
+        exact_mod_cast Finset.card_le_card (fun g h => (Finset.mem_filter.mp h).2)
+    _ = _ := by rw [List.card_toFinset]
+
+/-! ## Executing by buckets
+
+The executor groups rows into buckets once, by outer and then by inner key,
+instead of scanning every row for every key. -/
+
+/-- One outer group, bucketed by inner key. -/
+def momentWGroup (rs : List MomentWRow) : Rat :=
+  ((((momentKeyGroups (fun r => r.h.getD []) (rs.filter fun r => r.h.isSome)).map fun e =>
+      (e.map fun r => r.w*r.a).sum * (e.map fun r => r.w*r.b).sum).sum +
+    ((rs.filter fun r => r.h.isNone).map fun r => r.w^2*(r.a*r.b)).sum)) / (rs.map (·.w)).sum
+
+/-- The weighted statistic, executed by buckets. -/
+def momentWRun (rows : List MomentWRow) : Rat :=
+  ((momentKeyGroups (·.g) rows).map momentWGroup).sum
+
+theorem momentWGroup_eq (rows : List MomentWRow) (g : List Nat) :
+    momentWGroup (rows.filter fun r => r.g = g) =
+      momentWNum (rows.filterMap (·.h)).toFinset rows g / momentWMass rows g := by
+  let rs := rows.filter fun r => r.g = g
+  have hmass : (rs.map (·.w)).sum = momentWMass rows g := by
+    unfold momentWMass
+    simp only [rs]
+    rw [List.filter_congr (q := fun r => r.g == g) (fun r _ => by
+      by_cases h : r.g = g <;> simp [h])]
+  have hself : ((rs.filter fun r => r.h.isNone).map fun r => r.w^2*(r.a*r.b)).sum = momentWSelf rows g := by
+    unfold momentWSelf
+    rw [List.filter_filter,List.filter_congr (q := fun r => r.g == g && r.h == none) (fun r _ => by
+      rw [Bool.eq_iff_iff]; cases r.h <;> simp)]
+  have hbucket (k : List Nat) : ((rs.filter fun r => r.h.isSome).filter fun r => r.h.getD [] = k) =
+      rows.filter fun r => r.g == g && r.h == some k := by
+    rw [List.filter_filter,List.filter_filter]
+    apply List.filter_congr
+    intro r _
+    rw [Bool.eq_iff_iff]
+    cases r.h with
+    | none => simp
+    | some k => simp; tauto
+  let F (e : List MomentWRow) : Rat := (e.map fun r => r.w*r.a).sum * (e.map fun r => r.w*r.b).sum
+  have hinner : ((momentKeyGroups (fun r => r.h.getD []) (rs.filter fun r => r.h.isSome)).map F).sum =
+      ∑ h ∈ (rows.filterMap (·.h)).toFinset,
+        momentWBucket rows g h (fun r => r.w*r.a) * momentWBucket rows g h (fun r => r.w*r.b) := by
+    rw [momentKeyGroups_sum _ _ F (by simp [F])]
+    refine (Finset.sum_subset ?_ ?_).trans (Finset.sum_congr rfl fun k _ => by
+      simp only [F,momentWBucket]; rw [hbucket k])
+    · intro k hk
+      simp only [rs,List.mem_toFinset,List.mem_map,List.mem_filter,List.mem_filterMap] at hk ⊢
+      obtain ⟨r,⟨⟨hr,_⟩,hs⟩,rfl⟩ := hk
+      cases hh : r.h with
+      | none => simp [hh] at hs
+      | some k => exact ⟨r,hr,by simp [hh]⟩
+    · intro k _ hk
+      have h0 : ((rs.filter fun r => r.h.isSome).filter fun r => r.h.getD [] = k) = [] := by
+        apply List.filter_eq_nil_iff.mpr
+        intro r hr he
+        exact hk (List.mem_toFinset.mpr (List.mem_map.mpr ⟨r,hr,by simpa using he⟩))
+      simp only [F]
+      rw [h0]
+      simp
+  unfold momentWGroup momentWNum
+  rw [hinner,hself,hmass]
+
+theorem momentWRun_eq (rows : List MomentWRow) : momentWRun rows = momentWStat rows := by
+  unfold momentWRun momentWStat momentWGram
+  rw [momentKeyGroups_sum _ _ momentWGroup (by simp [momentWGroup,momentKeyGroups,momentKeyBuckets])]
+  apply Finset.sum_congr rfl
+  intro g _
+  exact momentWGroup_eq rows g
+
+/-! ## One keyed term under the bounds distance -/
+
+/-- **One keyed term under the bounds distance.** A term on raw rows with an
+    outer grouping and mass counting rows (`ω = none`, weight 1) or summing the
+    weight field `ω = some wf` (weight once in each monomial), with weights in
+    `[0, W]` and monomials without the weight bounded by `A` and `B`, moves by at
+    most `factor·reach·W·A·B`. -/
+theorem MomentStatTerm.close_le_keyed (t : MomentStatTerm) (bs : List MomentBound)
+    {X Y : MomentTermRows} (hxy : MomentRowsClose X Y bs) {g : List Nat} {ω : Option Nat}
+    (hs : t.sample = .rows) (hm : t.mass = ⟨.rows,ω⟩) (ho : t.outer = .keys g)
+    (hω : ∀ wf, ω = some wf → ⟨wf,0⟩ ∈ t.left ∧ ⟨wf,0⟩ ∈ t.right)
+    (W A B : Rat) (hW : 0 ≤ W) (hA : 0 ≤ A) (hB : 0 ≤ B)
+    (hw : ∀ row ∈ X++Y, 0 ≤ ω.elim 1 row.2 ∧ ω.elim 1 row.2 ≤ W)
+    (hb : ∀ row ∈ X++Y, |momentRowProduct row.2 (momentWeightOff ω t.left)| ≤ A ∧
+      |momentRowProduct row.2 (momentWeightOff ω t.right)| ≤ B)
+    {T : Nat} (hT : momentTotal? bs = some T) :
+    |t.rowsValue X - t.rowsValue Y| ≤ t.factor bs*t.reach bs T*W*A*B := by
+  rcases t with ⟨s,go,h,l,r,m,c'⟩
+  simp only at hs hm ho hω hb ⊢
+  subst hs hm ho
+  let tw := momentWRowOf g h ω l r
+  have hval (u : MomentTermRows) : MomentStatTerm.rowsValue ⟨.rows,.keys g,h,l,r,⟨.rows,ω⟩,c'⟩ u =
+      momentWStat (u.map tw) := momentTermValue_wrows g h ω l r hω _
+  obtain ⟨c,a,b,hx,hy,hd,he⟩ := hxy
+  have hlen := MomentRowsClose.total_le hd hT
+  have hbd : ∀ row ∈ X++Y, MomentWBounded W A B (tw row) := fun row hrow =>
+    ⟨(hw row hrow).1,(hw row hrow).2,(hb row hrow).1,(hb row hrow).2⟩
+  have hmx : ∀ row ∈ c++a, row ∈ X++Y := fun row h => List.mem_append_left _ (hx.mem_iff.mpr h)
+  have hmy : ∀ row ∈ c++b, row ∈ X++Y := fun row h => List.mem_append_right _ (hy.mem_iff.mpr h)
+  have hpx : momentWStat (X.map tw) = momentWStat (a.map tw ++ c.map tw) := by
+    apply momentWStat_perm
+    rw [← List.map_append]
+    exact (hx.trans List.perm_append_comm).map tw
+  have hpy : momentWStat (Y.map tw) = momentWStat (b.map tw ++ c.map tw) := by
+    apply momentWStat_perm
+    rw [← List.map_append]
+    exact (hy.trans List.perm_append_comm).map tw
+  rw [hval,hval,hpx,hpy]
+  have hWAB : 0 ≤ W*A*B := mul_nonneg (mul_nonneg hW hA) hB
+  -- through the unchanged rows: each side's changed rows are inserted
+  let fresh : Bool := match h with
+    | .keys hk => momentExclusive bs (g++hk)
+    | .singleton => true
+  have hfac : MomentStatTerm.factor ⟨.rows,.keys g,h,l,r,⟨.rows,ω⟩,c'⟩ bs = if fresh then 1 else 3 := by
+    cases h <;> simp [MomentStatTerm.factor,fresh]
+  have hf : (0 : Rat) ≤ if fresh then 1 else 3 := by split <;> norm_num
+  have hins (u : MomentTermRows) (hu : ∀ row ∈ u, row ∈ a++b) (hm' : ∀ row ∈ u++c, row ∈ X++Y) :
+      |momentWStat (u.map tw ++ c.map tw) - momentWStat (c.map tw)| ≤
+        (if fresh then 1 else 3)*u.length*W*A*B := by
+    have h := momentWStat_insert (u.map tw) (c.map tw) W A B hA hB ?_ fresh ?_
+    · refine h.trans ?_
+      have hsum : ((u.map tw).map (·.w)).sum ≤ u.length*W := by
+        have := List.sum_le_length_nsmul ((u.map tw).map (·.w)) W (fun v hv => by
+          simp only [List.map_map,List.mem_map] at hv
+          obtain ⟨row,hrow,rfl⟩ := hv
+          exact (hbd row (hm' row (List.mem_append_left _ hrow))).w_le)
+        simpa using this
+      calc _ ≤ (if fresh then 1 else 3)*(u.length*W)*(A*B) :=
+            mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left hsum hf) (mul_nonneg hA hB)
+        _ = _ := by ring
+    · intro v hv
+      rw [← List.map_append] at hv
+      obtain ⟨row,hrow,rfl⟩ := List.mem_map.mp hv
+      exact hbd row (hm' row hrow)
+    · intro hfr v hv v' hv' hg hh
+      obtain ⟨row,hrow,rfl⟩ := List.mem_map.mp hv
+      obtain ⟨row',hrow',rfl⟩ := List.mem_map.mp hv'
+      cases h with
+      | singleton => rfl
+      | keys hk =>
+        exfalso
+        simp only [fresh] at hfr
+        refine momentRowsExclusive_holds he hfr row (hu row hrow) row' hrow' ?_
+        simp only [tw,momentWRowOf,MomentTermGroup.keyOf,Option.some.injEq] at hg hh
+        rw [momentGroupKey_append,momentGroupKey_append,hg,hh]
+  have htot : |momentWStat (a.map tw ++ c.map tw) - momentWStat (b.map tw ++ c.map tw)| ≤
+      MomentStatTerm.factor ⟨.rows,.keys g,h,l,r,⟨.rows,ω⟩,c'⟩ bs*T*(W*A*B) := by
     have ha := hins a (fun r h => List.mem_append_left _ h)
       (fun r h => hmx r ((List.perm_append_comm).mem_iff.mp h))
     have hb' := hins b (fun r h => List.mem_append_right _ h)
       (fun r h => hmy r ((List.perm_append_comm).mem_iff.mp h))
-    rw [hval,hval,hpx,hpy,hfac]
-    have hf : (0 : Rat) ≤ if fresh then 1 else 3 := by split <;> norm_num
-    have hWAB : 0 ≤ W*A*B := mul_nonneg (mul_nonneg hW hA) hB
+    rw [hfac]
     calc _ ≤ |momentWStat (a.map tw ++ c.map tw) - momentWStat (c.map tw)| +
           |momentWStat (b.map tw ++ c.map tw) - momentWStat (c.map tw)| := by
           have h := abs_sub_le (momentWStat (a.map tw ++ c.map tw))
@@ -819,23 +988,78 @@ theorem MomentStatTerm.close_le_weighted_rows (t : MomentStatTerm) (bs : List Mo
       _ = (if fresh then 1 else 3)*(a.length+b.length)*(W*A*B) := by ring
       _ ≤ (if fresh then 1 else 3)*T*(W*A*B) := mul_le_mul_of_nonneg_right
           (mul_le_mul_of_nonneg_left hlen hf) hWAB
-      _ = _ := by ring
-  · exact absurd hr (by simp)
-
-theorem MomentStatTerm.close_le_weighted (t : MomentStatTerm) (bs : List MomentBound)
-    (φ : MomentKeyedRow → Nat → Rat) {x y : List MomentKeyedRow} (hxy : MomentBoundsClose x y bs)
-    (W A B : Rat) (hW : 0 ≤ W) (hA : 0 ≤ A) (hB : 0 ≤ B) {wf : Nat} (hwf : t.mass.weight = some wf)
-    (hw : ∀ row ∈ x++y, 0 ≤ φ row wf ∧ φ row wf ≤ W)
-    (hb : ∀ row ∈ x++y, |momentRowProduct (φ row) (t.left.erase ⟨wf,0⟩)| ≤ A ∧
-      |momentRowProduct (φ row) (t.right.erase ⟨wf,0⟩)| ≤ B)
-    {ρ : Rat} (hr : t.weightedRadius? bs W A B = some ρ) :
-    |t.rowsValue (x.map fun row => (row.1,φ row)) - t.rowsValue (y.map fun row => (row.1,φ row))| ≤ ρ := by
-  have hmem {P : List Nat × (Nat → Rat) → Prop} (h : ∀ row ∈ x++y, P (row.1,φ row)) :
-      ∀ row ∈ x.map (fun row => (row.1,φ row)) ++ y.map (fun row => (row.1,φ row)), P row := by
-    intro row hrow
-    rw [← List.map_append] at hrow
-    obtain ⟨row',hrow',rfl⟩ := List.mem_map.mp hrow
-    exact h row' hrow'
-  exact t.close_le_weighted_rows bs (hxy.rows φ) W A B hW hA hB hwf (hmem hw) (hmem hb) hr
+  have hgen (hreach : MomentStatTerm.reach ⟨.rows,.keys g,h,l,r,⟨.rows,ω⟩,c'⟩ bs T = T) :
+      |momentWStat (a.map tw ++ c.map tw) - momentWStat (b.map tw ++ c.map tw)| ≤
+        MomentStatTerm.factor ⟨.rows,.keys g,h,l,r,⟨.rows,ω⟩,c'⟩ bs *
+          MomentStatTerm.reach ⟨.rows,.keys g,h,l,r,⟨.rows,ω⟩,c'⟩ bs T*W*A*B := by
+    rw [hreach]; simpa [mul_assoc] using htot
+  cases h with
+  | keys hk => exact hgen rfl
+  | singleton =>
+    simp only [MomentStatTerm.reach,MomentStatTerm.factor] at htot ⊢
+    split
+    · next G hex hG =>
+      -- each touched group is an average over changed rows
+      have hrows (row : List Nat × (Nat → Rat)) (h : row ∈ a ∨ row ∈ b) : row ∈ X++Y := by
+        rcases h with h | h
+        · exact List.mem_append_left _ (hx.mem_iff.mpr (List.mem_append_right _ h))
+        · exact List.mem_append_right _ (hy.mem_iff.mpr (List.mem_append_right _ h))
+      have hκ : 0 ≤ (if l = r then 1 else 2)*(W*(A*B)) :=
+        mul_nonneg (by split <;> norm_num) (mul_nonneg hW (mul_nonneg hA hB))
+      have hgroup (u : MomentTermRows) (hu : ∀ row ∈ u, row ∈ a ∨ row ∈ b) (k : List Nat) :
+          |momentWDiag (u.map tw) k| ≤ W*(A*B) ∧ (l = r → 0 ≤ momentWDiag (u.map tw) k) := by
+        refine ⟨momentWDiag_abs_le _ W A B hW hA hB (fun v hv => ?_) k,fun hlr => ?_⟩
+        · obtain ⟨row,hrow,rfl⟩ := List.mem_map.mp hv
+          exact hbd row (hrows row (hu row hrow))
+        · subst hlr
+          apply momentWDiag_nonneg
+          · intro v hv
+            obtain ⟨row,hrow,rfl⟩ := List.mem_map.mp hv
+            exact (hbd row (hrows row (hu row hrow))).w_nonneg
+          · intro v hv
+            obtain ⟨row,_,rfl⟩ := List.mem_map.mp hv
+            exact mul_self_nonneg _
+      have hpair : ∀ k, |momentWDiag (a.map tw) k - momentWDiag (b.map tw) k| ≤
+          (if l = r then 1 else 2)*(W*(A*B)) := by
+        intro k
+        have h1 := hgroup a (fun row h => Or.inl h) k
+        have h2 := hgroup b (fun row h => Or.inr h) k
+        split
+        · next hlr =>
+          have p1 := h1.2 hlr
+          have p2 := h2.2 hlr
+          have q1 := (abs_le.mp h1.1).2
+          have q2 := (abs_le.mp h2.1).2
+          rw [abs_le]
+          constructor <;> linarith
+        · calc _ ≤ |momentWDiag (a.map tw) k| + |momentWDiag (b.map tw) k| := abs_sub _ _
+            _ ≤ W*(A*B) + W*(A*B) := add_le_add h1.1 h2.1
+            _ = _ := by ring
+      have hdg : ∀ x ∈ a.map tw ++ b.map tw ++ c.map tw, x.h = none := by
+        intro x hx
+        simp only [List.mem_append,List.mem_map] at hx
+        rcases hx with (⟨row,_,rfl⟩ | ⟨row,_,rfl⟩) | ⟨row,_,rfl⟩ <;> rfl
+      have hexw : ∀ x ∈ a.map tw ++ b.map tw, ∀ y ∈ c.map tw, x.g ≠ y.g := by
+        intro x hx y hy
+        rw [← List.map_append] at hx
+        obtain ⟨row,hrow,rfl⟩ := List.mem_map.mp hx
+        obtain ⟨srow,hsrow,rfl⟩ := List.mem_map.mp hy
+        exact momentRowsExclusive_holds he hex row hrow srow hsrow
+      have hmain := momentWStat_exclusive (a.map tw) (b.map tw) (c.map tw) hdg hexw _ hκ hpair
+      have hS : ((((a.map tw ++ b.map tw).map (·.g)).dedup.length : Nat) : Rat) ≤ G := by
+        have he' : (a.map tw ++ b.map tw).map (·.g) =
+            (MomentTermRows.keyed (a++b)).map fun row => momentGroupKey g row.1 := by
+          simp [tw,momentWRowOf,MomentTermRows.keyed,List.map_map,Function.comp_def]
+        rw [he']
+        exact_mod_cast momentGroups_le hd hG
+      have hgrp : |momentWStat (a.map tw ++ c.map tw) - momentWStat (b.map tw ++ c.map tw)| ≤
+          (if l = r then 1 else 2)*(G : Rat)*(W*A*B) :=
+        hmain.trans (by
+          calc _ ≤ (G : Rat)*((if l = r then 1 else 2)*(W*(A*B))) := mul_le_mul_of_nonneg_right hS hκ
+            _ = _ := by ring)
+      rw [show (1 : Rat)*min (T : Rat) ((if l = r then 1 else 2)*(G : Rat))*W*A*B =
+          min (T : Rat) ((if l = r then 1 else 2)*(G : Rat))*(W*A*B) by ring,min_mul_of_nonneg _ _ hWAB]
+      exact le_min (by simpa using htot) hgrp
+    · simpa [mul_assoc] using htot
 
 end OpenDP

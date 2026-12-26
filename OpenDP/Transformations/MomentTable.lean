@@ -358,10 +358,6 @@ def MomentInvariant.rowCount (v : MomentInvariant) : Option Nat :=
 def MomentTableDomain.rowCount (d : MomentTableDomain) : Option Nat :=
   d.invariants.findSome? (·.rowCount)
 
-/-- The row domain with the same fields, cap and fixed row count. -/
-def MomentTableDomain.rowsDomain (d : MomentTableDomain) : MomentDatasetDomain MomentFieldDomain :=
-  ⟨⟨d.row, d.rowCount⟩, d.maxRows⟩
-
 /-- The table of an old row domain. -/
 def MomentTableDomain.ofRows (s : MomentInputSchema) (rows : MomentDatasetDomain MomentFieldDomain) :
     MomentTableDomain :=
@@ -369,11 +365,6 @@ def MomentTableDomain.ofRows (s : MomentInputSchema) (rows : MomentDatasetDomain
     match rows.vector.size with
     | some n => [{lanes := [], lengths := some [([], n)]}]
     | none => []⟩
-
-theorem MomentTableDomain.ofRows_rowsDomain (s : MomentInputSchema)
-    (rows : MomentDatasetDomain MomentFieldDomain) : (ofRows s rows).rowsDomain = rows := by
-  rcases rows with ⟨⟨e,size⟩,m⟩
-  cases size <;> rfl
 
 theorem MomentTableDomain.rowCount_eq (d : MomentTableDomain) {b : MomentBatch}
     (hv : ∀ v ∈ d.invariants, v.Holds b) {n : Nat} (hn : d.rowCount = some n) : b.n = n := by

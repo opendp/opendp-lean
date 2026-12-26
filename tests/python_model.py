@@ -29,6 +29,11 @@ def check(label, ok, detail=""):
         raise AssertionError(f"{label}: {detail}")
 
 
+def coef(f):
+    """An equation fit's intercept, then its coefficients."""
+    return np.array([f.intercept, *f.coefficients.values()])
+
+
 def close(a, b, atol=1e-10):
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
     return a.shape == b.shape and bool(np.all(np.abs(a - b) <= atol))

@@ -5,12 +5,14 @@ public import OpenDP.Transformations.MomentFloat
 @[expose] public section
 
 /-!
-# Float linear algebra
+# Linear algebra
 
-Plain binary64 matrices for the estimators that postprocess released moments:
-products, a cyclic Jacobi eigensolver for symmetric matrices, spectral
-functions (pseudo-inverse, inverse square root) and the spectral solve used by
-the linear fits. Nothing here adds a statistic or a proof obligation.
+The matrix code of the fits and estimators that postprocess released moments:
+a cyclic Jacobi eigensolver for symmetric matrices, the spectral solves of
+the linear fits (one rank cutoff for all of them), an exact PSD check,
+binary64 matrix products and spectral functions (pseudo-inverse, inverse
+square root), and cyclic coordinate descent for l1 penalties. Nothing here
+adds a statistic or a proof obligation.
 -/
 
 namespace OpenDP
@@ -97,12 +99,15 @@ def symmetricSpectrum? (scatter : Array (Array Rat)) : Option (Array Eigenpair) 
 def ratDot (a b : Array Rat) : Rat :=
   (a.zipWith (· * ·) b).foldl (· + ·) 0
 
+/-- The rank cutoff of a spectrum: eigenvalues at or below it count as zero. -/
+def spectralCutoff (spectrum : Array Eigenpair) : Rat :=
+  spectrum.foldl (fun m pair => max m |pair.value|) 0 * (max 1 spectrum.size : Nat) / 2^46
+
 /-- Spectral PSD repair for ridge, and a minimum-norm positive-eigenspace
     solve for OLS. Right-hand sides and output slopes are response-major. -/
 def spectralSolve? (spectrum : Array Eigenpair) (penalty : Rat)
     (rhs : Array (Array Rat)) : Option (Nat × Array (Array Rat)) := do
-  let magnitude := spectrum.foldl (fun m pair => max m |pair.value|) 0
-  let cutoff := magnitude * (max 1 spectrum.size : Nat) / 2^46
+  let cutoff := spectralCutoff spectrum
   let rank := spectrum.foldl (fun n pair => if pair.value > cutoff then n+1 else n) 0
   let mut slopes := rhs.map (fun c => Array.replicate c.size (0 : Rat))
   for pair in spectrum do
@@ -113,6 +118,52 @@ def spectralSolve? (spectrum : Array Eigenpair) (penalty : Rat)
         let coefficient := ratDot v c / denominator
         b.zipWith (fun bi vi => bi + coefficient*vi) v) rhs
   return (rank,slopes)
+
+/-- Require every eigenvalue to exceed the rank cutoff.
+    This rejects indefinite and numerically singular systems. -/
+def positiveSolve? (matrix rhs : Array (Array Rat)) : Option (Array (Array Rat)) := do
+  let spectrum ← symmetricSpectrum? matrix
+  let cutoff := spectralCutoff spectrum
+  if spectrum.isEmpty || spectrum.any (fun pair => pair.value ≤ cutoff) then none else
+  let (rank,solution) ← spectralSolve? spectrum 0 rhs
+  if rank != matrix.size then none else some solution
+
+/-- The solve with a quadratic penalty matrix `M` on the scatter given by
+    its spectrum: a multiple of the identity is a ridge on the spectrum,
+    any other matrix is added to the scatter and solved again. The rank is
+    the scatter's. -/
+def quadraticSolve? (spectrum : Array Eigenpair) (penalty rhs : Array (Array Rat)) :
+    Option (Nat × Array (Array Rat)) := do
+  let alpha := penalty[0]?.bind (·[0]?) |>.getD 0
+  if (penalty.mapIdx fun i row => row.mapIdx fun j q => q == (if i == j then alpha else 0)).all (·.all id) then
+    return ← spectralSolve? spectrum alpha rhs
+  let (rank,_) ← spectralSolve? spectrum 0 #[]
+  let basis ← spectrum.mapM fun pair => do
+    return (max 0 pair.value, ← pair.direction.mapM decodeFloat)
+  let system := penalty.mapIdx fun i row => row.mapIdx fun j q =>
+    basis.foldl (fun a (value,v) => a + value*v[i]!*v[j]!) q
+  let (_,slopes) ← spectralSolve? (← symmetricSpectrum? system) 0 rhs
+  return (rank,slopes)
+
+/-- Whether a `p × p` matrix is symmetric and positive semidefinite, checked
+    exactly by elimination: a zero pivot in a PSD Schur complement must have
+    a zero remaining row. -/
+def exactPsd (p : Nat) (a : Array (Array Rat)) : Bool := Id.run do
+  if a.size != p || a.any (·.size != p) then return false
+  let mut a := a
+  for i in [:p] do
+    for j in [i+1:p] do
+      if (a[i]!)[j]! != (a[j]!)[i]! then return false
+  for i in [:p] do
+    let pivot := (a[i]!)[i]!
+    if pivot < 0 then return false
+    if pivot == 0 then
+      if (a[i]!.extract (i+1) p).any (· != 0) then return false
+    else
+      for j in [i+1:p] do
+        a := a.modify j fun row => row.mapIdx fun k q =>
+          if i < k then q - row[i]! * (a[i]!)[k]! / pivot else q
+  return true
 
 /-! ## Matrices -/
 
@@ -163,5 +214,32 @@ def invSqrt? (a : FloatMatrix) : Option FloatMatrix := spectralMap? a (1 / ·.sq
 
 
 def vecNorm (a : Array Float) : Float := (vecDot a a).sqrt
+
+/-! ## Coordinate descent -/
+
+def softThreshold (z t : Float) : Float :=
+  if z > t then z - t else if z < -t then z + t else 0
+
+/-- Search (untrusted): cyclic coordinate descent for
+    `½ bᵀGb − cᵀb + Σⱼ l1ⱼ|bⱼ| + (l2/2)‖b‖²` from `start`. A coordinate
+    whose curvature `Gⱼⱼ + l2` is not positive is left as it is. Stops when
+    a sweep moves no coordinate by more than `tol`, or after `iterations`
+    sweeps. -/
+def coordinateDescent (G : FloatMatrix) (c l1 : Array Float) (l2 : Float) (start : Array Float)
+    (iterations : Nat) (tol : Float) : Array Float := Id.run do
+  let p := start.size
+  let mut b := start
+  for _ in [:iterations] do
+    let mut change : Float := 0
+    for j in [:p] do
+      let row := G[j]!
+      let curvature := row[j]! + l2
+      if curvature > 0 then
+        let rest := (List.range p).foldl (fun s k => if k == j then s else s + row[k]! * b[k]!) 0
+        let next := softThreshold (c[j]! - rest) l1[j]! / curvature
+        change := max change (next - b[j]!).abs
+        b := b.set! j next
+    if change ≤ tol then break
+  return b
 
 end OpenDP

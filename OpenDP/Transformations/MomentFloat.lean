@@ -23,7 +23,7 @@ The numerical base of the moment stack. Released coordinates are binary64; proof
 as rationals through `decodeFloat`, with the rounding allowances defined here.
 -/
 
-/-! ## Pairwise float folds -/
+/-! ## L2 error budgets -/
 
 namespace OpenDP
 
@@ -33,12 +33,6 @@ open FloatLib.Floats.Formats.BinaryInterchange
 open FloatLib.Numerics (ReductionTree)
 open TorchLean.Tensor (ReduceOrder)
 open scoped BigOperators
-
-theorem momentPairwiseFold_congr {a b : Nat} (h : a = b) (u : Fin a → Float) (v : Fin b → Float)
-    (hv : ∀ i, u i = v (i.cast h)) :
-    ReduceOrder.pairwise.fold a (· + ·) 0 u = ReduceOrder.pairwise.fold b (· + ·) 0 v := by
-  subst b
-  exact congrArg _ (funext hv)
 
 /-- Combine coordinate error budgets in L2 without an extra factor of
     dimension. The caller supplies a public upper bound on their norm. -/
@@ -125,16 +119,6 @@ set_option warningAsError true
 open FloatLib.Floats.Formats.BinaryInterchange
 open scoped BigOperators
 
-private theorem decodedFloat_not_nan (x : Float) (q : Rat)
-    (h : decodeFloat x = some q) : x.isNaN = false := by
-  have hf := (nativeFloat_decode_real x q h).1
-  have hn := Model.isNaN_eq_false_of_isFinite_eq_true _ hf
-  have hmodel : Numerics.ofFloat x = Model.ofFloatModel x.toModel := by
-    change Model.ofNatBits (Model.toNatBits (Model.ofFloatModel x.toModel)) = _
-    exact Model.ofNatBits_toNatBits _
-  rw [hmodel, ← Model.isNaN_toModel (by decide), Model.toModel_ofFloatModel] at hn
-  exact hn
-
 /-- A public upper bound on the number of rows, independent of whether
     the exact row count is public. This restricts the existing vector
     domain and retains its multiset adjacency. -/
@@ -159,164 +143,6 @@ theorem momentOutput_toList (v : MomentOutput k) :
   · simp [v.property]
   · intro i hi hj
     simp [momentOutputAt]
-
-end OpenDP
-
-/-! ## Native float products -/
-
-namespace OpenDP
-
-set_option warningAsError true
-
-open FloatLib.Floats.Formats.BinaryInterchange
-
-/-- Native multiplication follows the same nearest-even model as addition. -/
-theorem nativeFloatMul (x y : Float) :
-    Numerics.ofFloat (x * y) = Model.mul (Numerics.ofFloat x) (Numerics.ofFloat y) := by
-  have encode (z : Float) : Numerics.ofFloat z = Model.ofFloatModel z.toModel := by
-    change Model.ofNatBits (Model.toNatBits (Model.ofFloatModel z.toModel)) = _
-    exact Model.ofNatBits_toNatBits _
-  rw [encode (x * y), encode x, encode y]
-  change Model.ofFloatModel (Float.Model.mul x.toModel y.toModel) = _
-  rw [Float.Model.mul, Model.ofFloatModel_pack]
-  have h := Model.mul_eq_ofModel_mul (by decide)
-    (Model.isModelCanonical_ofFloatModel x.toModel)
-    (Model.isModelCanonical_ofFloatModel y.toModel)
-  rw [Model.toModel_ofFloatModel, Model.toModel_ofFloatModel] at h
-  exact h.symm
-
-/-- A product within the finite range has a finite decoded result.
-    Unlike addition, multiplication needs an absolute underflow term. -/
-theorem nativeFloatMul_error (x y : Float) (a b : Rat)
-    (ha : decodeFloat x = some a) (hb : decodeFloat y = some b)
-    (hlimit : |(a : ℝ) * (b : ℝ)| ≤
-      (Model.posMaxFinite FloatFormat.binary64).toReal) :
-    ∃ q : Rat, decodeFloat (x * y) = some q ∧
-      |(q : ℝ) - (a : ℝ) * (b : ℝ)| ≤
-        Model.unitRoundoffIn FloatFormat.binary64 .nearest * |(a : ℝ) * (b : ℝ)| +
-        Model.underflowErrorIn FloatFormat.binary64 .nearest := by
-  obtain ⟨hx,hxr⟩ := nativeFloat_decode_real x a ha
-  obtain ⟨hy,hyr⟩ := nativeFloat_decode_real y b hb
-  have hr : |(Numerics.ofFloat x).toReal * (Numerics.ofFloat y).toReal| ≤
-      (Model.posMaxFinite FloatFormat.binary64).toReal := by
-    rwa [hxr,hyr]
-  have hf : (Numerics.ofFloat (x * y)).isFinite = true := by
-    rw [nativeFloatMul]
-    exact (Model.mul_finite_roundAt (mode := .nearest) (by decide) hx hy hr).1
-  obtain ⟨q,hq,hqr⟩ := nativeFloat_decode_of_finite _ hf
-  refine ⟨q,hq,?_⟩
-  have he := Model.abs_toReal_mul_sub_le_mode (mode := .nearest) (by decide) hx hy hr
-  rwa [← nativeFloatMul,hqr,hxr,hyr] at he
-
-/-- An approximate product of two bounded inputs. These are public bounds
-    used both to certify the next multiplication and the final reduction. -/
-theorem nativeFloatMul_bounded (x y : Float) (a b : Rat) (A B : ℝ)
-    (ha : decodeFloat x = some a) (hb : decodeFloat y = some b)
-    (hA : |(a : ℝ)| ≤ A) (hB : |(b : ℝ)| ≤ B)
-    (hlimit : A * B ≤ (Model.posMaxFinite FloatFormat.binary64).toReal) :
-    ∃ q : Rat, decodeFloat (x * y) = some q ∧
-      |(q : ℝ) - (a : ℝ) * (b : ℝ)| ≤
-        Model.unitRoundoffIn FloatFormat.binary64 .nearest * (A * B) +
-        Model.underflowErrorIn FloatFormat.binary64 .nearest ∧
-      |(q : ℝ)| ≤
-        A * B + Model.unitRoundoffIn FloatFormat.binary64 .nearest * (A * B) +
-        Model.underflowErrorIn FloatFormat.binary64 .nearest := by
-  have hp : |(a : ℝ) * (b : ℝ)| ≤ A * B := by
-    rw [abs_mul]
-    exact mul_le_mul hA hB (abs_nonneg _) ((abs_nonneg _).trans hA)
-  obtain ⟨q,hq,he⟩ := nativeFloatMul_error x y a b ha hb (hp.trans hlimit)
-  have he' := he.trans (add_le_add
-    (mul_le_mul_of_nonneg_left hp
-      (Model.unitRoundoffIn_pos FloatFormat.binary64 .nearest).le) le_rfl)
-  refine ⟨q,hq,he',?_⟩
-  calc
-    |(q : ℝ)| ≤ |(q : ℝ) - (a : ℝ) * (b : ℝ)| + |(a : ℝ) * (b : ℝ)| := by
-      simpa only [sub_add_cancel] using abs_add_le
-        ((q : ℝ) - (a : ℝ) * (b : ℝ)) ((a : ℝ) * (b : ℝ))
-    _ ≤ _ := by linarith
-
-/-- The finite division used by normalization has the same native
-    binary64 semantics as the FloatLib quotient. -/
-theorem nativeFloatDiv (x y : Float) :
-    Numerics.ofFloat (x / y) = Model.div (Numerics.ofFloat x) (Numerics.ofFloat y) := by
-  have encode (z : Float) : Numerics.ofFloat z = Model.ofFloatModel z.toModel := by
-    change Model.ofNatBits (Model.toNatBits (Model.ofFloatModel z.toModel)) = _
-    exact Model.ofNatBits_toNatBits _
-  rw [encode (x / y), encode x, encode y]
-  change Model.ofFloatModel (Float.Model.div x.toModel y.toModel) = _
-  rw [Float.Model.div, Model.ofFloatModel_pack]
-  have h := Model.div_eq_ofModel_div (by decide)
-    (Model.isModelCanonical_ofFloatModel x.toModel)
-    (Model.isModelCanonical_ofFloatModel y.toModel)
-  rw [Model.toModel_ofFloatModel, Model.toModel_ofFloatModel] at h
-  exact h.symm
-
-theorem nativeFloatSub (x y : Float) (hy : (Numerics.ofFloat y).isFinite = true) :
-    Numerics.ofFloat (x - y) = Model.sub (Numerics.ofFloat x) (Numerics.ofFloat y) := by
-  have encode (z : Float) : Numerics.ofFloat z = Model.ofFloatModel z.toModel := by
-    change Model.ofNatBits (Model.toNatBits (Model.ofFloatModel z.toModel)) = _
-    exact Model.ofNatBits_toNatBits _
-  rw [encode (x - y), encode x, encode y]
-  change Model.ofFloatModel (Float.Model.sub x.toModel y.toModel) = _
-  rw [Float.Model.sub, Model.ofFloatModel_pack]
-  have hyn : (Model.ofFloatModel y.toModel).isNaN = false := by
-    rw [← encode y]
-    exact Model.isNaN_eq_false_of_isFinite_eq_true _ hy
-  have h := Model.sub_eq_ofModel_sub_of_not_isNaN_right (by decide)
-    (Model.isModelCanonical_ofFloatModel x.toModel) hyn
-  rw [Model.toModel_ofFloatModel, Model.toModel_ofFloatModel] at h
-  exact h.symm
-
-theorem nativeFloatDiv_error (x y : Float) (a b : Rat)
-    (ha : decodeFloat x = some a) (hb : decodeFloat y = some b)
-    (hb0 : b ≠ 0)
-    (hlimit : |(a : ℝ) / (b : ℝ)| ≤
-      (Model.posMaxFinite FloatFormat.binary64).toReal) :
-    ∃ q : Rat, decodeFloat (x / y) = some q ∧
-      |(q : ℝ) - (a : ℝ) / (b : ℝ)| ≤
-        Model.unitRoundoffIn FloatFormat.binary64 .nearest * |(a : ℝ) / (b : ℝ)| +
-        Model.underflowErrorIn FloatFormat.binary64 .nearest := by
-  obtain ⟨hx,hxr⟩ := nativeFloat_decode_real x a ha
-  obtain ⟨hy,hyr⟩ := nativeFloat_decode_real y b hb
-  have hy0 : (Numerics.ofFloat y).isZero = false := by
-    cases hzero : (Numerics.ofFloat y).isZero with
-    | false => rfl
-    | true =>
-      have hz := Model.toReal_eq_zero_of_isZero _ hzero
-      rw [hyr] at hz
-      exact False.elim (hb0 (by exact_mod_cast hz))
-  have hr : |(Numerics.ofFloat x).toReal / (Numerics.ofFloat y).toReal| ≤
-      (Model.posMaxFinite FloatFormat.binary64).toReal := by
-    rwa [hxr,hyr]
-  have hf := Model.isFinite_div_of_abs_div_le_posMaxFinite
-    (Numerics.ofFloat x) (Numerics.ofFloat y) (by decide) hx hy hy0 hr
-  obtain ⟨q,hq,hqr⟩ := nativeFloat_decode_of_finite (x / y)
-    (by rw [nativeFloatDiv]; exact hf)
-  have he := Model.abs_roundAt_sub_le_mode FloatFormat.binary64
-    ((Numerics.ofFloat x).toReal / (Numerics.ofFloat y).toReal) .nearest
-  rw [← Model.toReal_div_eq_roundAt _ _ (by decide) hy hf,
-    ← nativeFloatDiv,hqr,hxr,hyr] at he
-  exact ⟨q,hq,he⟩
-
-theorem nativeFloatSub_error (x y : Float) (a b : Rat)
-    (ha : decodeFloat x = some a) (hb : decodeFloat y = some b)
-    (hlimit : |(a : ℝ) - (b : ℝ)| ≤
-      (Model.posMaxFinite FloatFormat.binary64).toReal) :
-    ∃ q : Rat, decodeFloat (x - y) = some q ∧
-      |(q : ℝ) - ((a : ℝ) - (b : ℝ))| ≤
-        Model.unitRoundoffIn FloatFormat.binary64 .nearest * |(a : ℝ) - (b : ℝ)| := by
-  obtain ⟨hx,hxr⟩ := nativeFloat_decode_real x a ha
-  obtain ⟨hy,hyr⟩ := nativeFloat_decode_real y b hb
-  have hr : |(Numerics.ofFloat x).toReal - (Numerics.ofFloat y).toReal| ≤
-      (Model.posMaxFinite FloatFormat.binary64).toReal := by
-    rwa [hxr,hyr]
-  have hf : (Numerics.ofFloat (x-y)).isFinite = true := by
-    rw [nativeFloatSub x y hy]
-    exact (Model.sub_finite_roundAt (mode := .nearest) (by decide) hx hy hr).1
-  obtain ⟨q,hq,hqr⟩ := nativeFloat_decode_of_finite _ hf
-  have he := Model.abs_toReal_sub_sub_le_mode (mode := .nearest) (by decide) hx hy hr
-  rw [← nativeFloatSub x y hy,hqr,hxr,hyr] at he
-  exact ⟨q,hq,he⟩
 
 end OpenDP
 
@@ -366,60 +192,6 @@ theorem momentMaxFinite_real :
     (exponent := 971) (by decide) (by decide)]
   set_option exponentiation.threshold 2048 in
     norm_num [momentMaxFinite]
-
-/-- Addition of finite native values has relative error, including
-    subnormal results, and needs no separate underflow term. -/
-theorem nativeMomentAdd_error (x y : Float) (a b : Rat)
-    (ha : decodeFloat x = some a) (hb : decodeFloat y = some b)
-    (hlimit : |a+b| ≤ momentMaxFinite) :
-    ∃ q : Rat, decodeFloat (x+y) = some q ∧
-      |q-(a+b)| ≤ momentRoundoff * |a+b| := by
-  obtain ⟨hx,hxr⟩ := nativeFloat_decode_real x a ha
-  obtain ⟨hy,hyr⟩ := nativeFloat_decode_real y b hb
-  have hr : |(Numerics.ofFloat x).toReal + (Numerics.ofFloat y).toReal| ≤
-      (Model.posMaxFinite FloatFormat.binary64).toReal := by
-    rw [hxr,hyr,← momentMaxFinite_real]
-    exact_mod_cast hlimit
-  have hf : (Numerics.ofFloat (x+y)).isFinite = true := by
-    rw [nativeFloatAdd]
-    exact (Model.add_finite_roundAt (mode := .nearest) (by decide) hx hy hr).1
-  obtain ⟨q,hq,hqr⟩ := nativeFloat_decode_of_finite _ hf
-  have he := Model.abs_toReal_add_sub_le_mode (mode := .nearest) (by decide) hx hy hr
-  rw [← nativeFloatAdd,hqr,hxr,hyr,← momentRoundoff_real] at he
-  exact ⟨q,hq,by exact_mod_cast he⟩
-
-/-- An occupancy count is converted with a native integer cast, not a
-    rational conversion or a rounded sum of arbitrary weights. -/
-theorem nativeCount_decode (n : UInt64) (hn : n.toNat ≤ 2^53) :
-    decodeFloat n.toFloat = some (n.toNat : Rat) := by
-  have hmodel : Numerics.ofFloat n.toFloat = Model.ofRat FloatFormat.binary64 (n.toNat : Rat) := by
-    have h : Numerics.ofFloat n.toFloat = Model.ofFloatModel n.toFloat.toModel := by
-      change Model.ofNatBits (Model.toNatBits (Model.ofFloatModel n.toFloat.toModel)) = _
-      exact Model.ofNatBits_toNatBits _
-    rw [h]
-    change Model.ofFloatModel (Float.Model.pack
-      (Float.Model.UnpackedFloat.ofInt Float.Model.Format.binary64 (n.toNat : Int))) = _
-    rw [Model.ofFloatModel_pack]
-    change Model.ofModel FloatFormat.binary64
-      (Float.Model.UnpackedFloat.ofInt FloatFormat.binary64.toModel (n.toNat : Int)) = _
-    rw [Model.ofModel_ofInt_eq_roundRat FloatFormat.binary64 (by decide)]
-    have hcast : ((n.toNat : Int) : Rat) = (n.toNat : Rat) := by norm_cast
-    rw [hcast,FloatLib.Numerics.SignedRat.negative_ofRat]
-    have hnonneg : ¬ (n.toNat : Rat) < 0 := not_lt.mpr (Nat.cast_nonneg _)
-    simp only [hnonneg,decide_false,Rat.num_natCast,Int.natAbs_natCast,Rat.den_natCast]
-    simpa using Model.roundRat_eq_ofRat FloatFormat.binary64 false n.toNat 1
-      (by decide) (fun _ => rfl)
-  change (Numerics.ofFloat n.toFloat).toRat? = _
-  rw [hmodel]
-  apply Model.toRat?_ofRat_natCast (by decide)
-  · change (n.toNat : ℝ) ≤ 2^53
-    exact_mod_cast hn
-  · rw [← momentMaxFinite_real]
-    have hmax : (2^53 : Rat) ≤ momentMaxFinite := by
-      set_option exponentiation.threshold 2048 in
-        norm_num [momentMaxFinite]
-    exact_mod_cast (show (n.toNat : Rat) ≤ momentMaxFinite from
-      (by exact_mod_cast hn : (n.toNat : Rat) ≤ 2^53).trans hmax)
 
 end OpenDP
 
@@ -501,14 +273,6 @@ private theorem getElem?_of_mapM {read : Nat → Option α} {indices : List Nat}
     cases i with
     | zero => simp [hj]
     | succ i => simpa using ih hs i
-
-private theorem mapM_option_map (indices : List Nat) (read : Nat → Option α) (f : α → β) :
-    indices.mapM (fun i => (read i).map f) = (indices.mapM read).map (List.map f) := by
-  induction indices with
-  | nil => rfl
-  | cons i rest ih =>
-    simp only [List.mapM_cons,ih]
-    cases read i <;> cases rest.mapM read <;> rfl
 
 set_option maxHeartbeats 1000000 in
 /-- A vector of exact coordinates needs only one rounding allowance per

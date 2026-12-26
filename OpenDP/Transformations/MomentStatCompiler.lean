@@ -22,7 +22,7 @@ MOMENT_MODEL_DESIGN.md, "One compiler with bound certificates", stage 3 step 2.
   inverse-scale the decoder (`MomentTermAllocation`).
 * **Bound.** The squared radius of the physical vector between tables close
   under a bounds set is the sum of squared request radii, each the
-  coefficient-weighted sum of the per-term radii of `MomentStatTerm.close_le`.
+  coefficient-weighted sum of the per-term radii of `MomentStatTerm.close_le_on` (keyed terms: `MomentStatTerm.close_le_keyed`; row moments: `MomentStatTerm.close_le_rowSum`).
   The map is a function of the bounds set. Every set is completed by the row
   cap (`momentCapped`), so a total always exists.
 
@@ -113,30 +113,18 @@ theorem momentRowProduct_le (B : Nat → Rat) (hB : ∀ j, 0 ≤ B j) (v : Nat �
     · simpa using hB f.field
 
 
-/-- The radius of a raw-row term with total `T` and coordinate bounds `B`. A
-    weighted term pays the weight's bound once, and its monomials without the
-    weight. -/
+/-- The radius of a raw-row term with total `T` and coordinate bounds `B`: the
+    insertion factor and reach times the weight's bound (1 when the mass counts
+    rows) and the monomials without the weight. -/
 def MomentStatTerm.rowsRadius (t : MomentStatTerm) (bs : List MomentBound) (T : Nat) (B : Nat → Rat) : Rat :=
-  match t.mass.weight with
-  | some wf => t.weightFactor bs*T*B wf*momentFactorMagnitude B (t.left.erase ⟨wf,0⟩)*
-      momentFactorMagnitude B (t.right.erase ⟨wf,0⟩)
-  | none => t.factor bs*t.reach bs T*momentFactorMagnitude B t.left*momentFactorMagnitude B t.right
-
-theorem MomentStatTerm.weightFactor_nonneg (t : MomentStatTerm) (bs : List MomentBound) :
-    0 ≤ t.weightFactor bs := by
-  unfold MomentStatTerm.weightFactor
-  split
-  · split <;> norm_num
-  · norm_num
+  t.factor bs*t.reach bs T*t.mass.weight.elim 1 B*momentFactorMagnitude B (momentWeightOff t.mass.weight t.left)*
+    momentFactorMagnitude B (momentWeightOff t.mass.weight t.right)
 
 theorem MomentStatTerm.rowsRadius_nonneg (t : MomentStatTerm) (bs : List MomentBound) (T : Nat)
     (B : Nat → Rat) (hB : ∀ j, 0 ≤ B j) : 0 ≤ t.rowsRadius bs T B := by
-  unfold MomentStatTerm.rowsRadius
-  split
-  · exact mul_nonneg (mul_nonneg (mul_nonneg (mul_nonneg (t.weightFactor_nonneg bs) (Nat.cast_nonneg _))
-      (hB _)) (momentFactorMagnitude_nonneg B hB _)) (momentFactorMagnitude_nonneg B hB _)
-  · exact mul_nonneg (mul_nonneg (mul_nonneg (t.factor_nonneg bs) (t.reach_nonneg bs T))
-      (momentFactorMagnitude_nonneg B hB _)) (momentFactorMagnitude_nonneg B hB _)
+  have hw : 0 ≤ t.mass.weight.elim 1 B := by cases t.mass.weight <;> simp [hB]
+  exact mul_nonneg (mul_nonneg (mul_nonneg (mul_nonneg (t.factor_nonneg bs) (t.reach_nonneg bs T)) hw)
+    (momentFactorMagnitude_nonneg B hB _)) (momentFactorMagnitude_nonneg B hB _)
 
 /-- A bound on the total alone. -/
 def momentTotalBound (n : Nat) : List MomentBound := [{lanes := [], perGroup := some n}]
@@ -192,7 +180,7 @@ theorem MomentStatTerm.value_flagged (t : MomentStatTerm) (hl : (⟨0,0⟩ : Mom
     subst h1 h2 ho
     simp only [MomentStatTerm.value]
     rw [momentTermValue_rows_row,momentTermValue_rows_row]
-    have hz := momentFilter_sum_zero (fun r : List Nat × (Nat → Rat) => decide (r.2 0 ≠ 0)) (fun _ => true)
+    have hz := listSum_filter_filter (fun r : List Nat × (Nat → Rat) => decide (r.2 0 ≠ 0)) (fun _ => true)
       (fun row => momentRowProduct row.2 (l++r)) (fun x hx => by
         rw [momentRowProduct_weight x.2 (List.mem_append_left _ hl)]
         simp only [decide_eq_false_iff_not,not_not] at hx
@@ -208,7 +196,9 @@ theorem MomentStatTerm.value_flagged (t : MomentStatTerm) (hl : (⟨0,0⟩ : Mom
     | singleton => simp at ho
     | keys g =>
       simp only [MomentStatTerm.value]
-      rw [momentTermValue_weighted g h 0 l r hl' hr',momentTermValue_weighted g h 0 l r hl' hr',
+      have hω : ∀ wf, some 0 = some wf → (⟨wf,0⟩ : MomentFactor) ∈ l ∧ ⟨wf,0⟩ ∈ r :=
+        fun wf h => by cases h; exact ⟨hl',hr'⟩
+      rw [momentTermValue_wrows g h (some 0) l r hω,momentTermValue_wrows g h (some 0) l r hω,
         ← momentWStat_filter (R.map _),List.filter_map]
       rfl
 
@@ -260,22 +250,39 @@ theorem MomentStatTerm.close_le_base (t : MomentStatTerm) (bs : List MomentBound
     (hc : t.supported = true ∨ ∃ wf, t.weightedBy wf = true ∧ ∀ row ∈ X++Y, 0 ≤ row.2 wf)
     {T : Nat} (hT : momentTotal? bs = some T) :
     |t.rowsValue X - t.rowsValue Y| ≤ t.rowsRadius bs T B := by
-  rcases hc with hc | ⟨wf,hby,hnn⟩
-  · have ht := (t.supported_iff).mp hc
-    have hr : t.radius? bs (momentFactorMagnitude B t.left) (momentFactorMagnitude B t.right) =
-        some (t.rowsRadius bs T B) := by
-      simp [MomentStatTerm.radius?,ht,hT,MomentStatTerm.rowsRadius]
-    exact t.close_le_rows bs hxy _ _ (momentFactorMagnitude_nonneg B hB _)
-      (momentFactorMagnitude_nonneg B hB _)
-      (fun row h => ⟨momentRowProduct_le B hB _ (hv row h) _,momentRowProduct_le B hB _ (hv row h) _⟩) hr
-  · have hwf := MomentStatTerm.weightedBy_mass hby
-    have hr : t.weightedRadius? bs (B wf) (momentFactorMagnitude B (t.left.erase ⟨wf,0⟩))
-        (momentFactorMagnitude B (t.right.erase ⟨wf,0⟩)) = some (t.rowsRadius bs T B) := by
-      simp [MomentStatTerm.weightedRadius?,hwf,hby,hT,MomentStatTerm.rowsRadius]
-    exact t.close_le_weighted_rows bs hxy (B wf) _ _ (hB wf) (momentFactorMagnitude_nonneg B hB _)
-      (momentFactorMagnitude_nonneg B hB _) hwf
-      (fun row h => ⟨hnn row h,(le_abs_self _).trans (hv row h wf)⟩)
-      (fun row h => ⟨momentRowProduct_le B hB _ (hv row h) _,momentRowProduct_le B hB _ (hv row h) _⟩) hr
+  have hprod (m : List MomentFactor) (row) (h : row ∈ X++Y) :
+      |momentRowProduct row.2 m| ≤ momentFactorMagnitude B m := momentRowProduct_le B hB _ (hv row h) _
+  have hmag (m : List MomentFactor) := momentFactorMagnitude_nonneg B hB m
+  -- the outer grouping and mass weight of a covered raw-row term
+  obtain ⟨ω,hs,hm,hω,hw⟩ : ∃ ω : Option Nat, t.sample = .rows ∧ t.mass = ⟨.rows,ω⟩ ∧
+      (∀ wf, ω = some wf → ⟨wf,0⟩ ∈ t.left ∧ ⟨wf,0⟩ ∈ t.right ∧ t.outer ≠ .singleton) ∧
+      ∀ row ∈ X++Y, 0 ≤ ω.elim 1 row.2 ∧ ω.elim 1 row.2 ≤ ω.elim 1 B := by
+    rcases hc with hc | ⟨wf,hby,hnn⟩
+    · obtain ⟨h1,h2⟩ := t.supported_iff.mp hc
+      refine ⟨none,h1,h2,?_,?_⟩
+      · intro _ h; exact nomatch h
+      · intro _ _; exact ⟨zero_le_one,le_rfl⟩
+    · have hwf := MomentStatTerm.weightedBy_mass hby
+      have hk := MomentStatTerm.weightedBy_keys hby
+      simp only [MomentStatTerm.weightedBy,Bool.and_eq_true,beq_iff_eq,List.contains_iff_mem] at hby
+      obtain ⟨⟨⟨⟨hs',hm⟩,hl⟩,hr⟩,_⟩ := hby
+      exact ⟨some wf,hs',hm,fun _ h => by cases h; exact ⟨hl,hr,hk⟩,
+        fun row h => ⟨hnn row h,(le_abs_self _).trans (hv row h wf)⟩⟩
+  unfold MomentStatTerm.rowsRadius
+  rw [hm]
+  cases ho : t.outer with
+  | keys g =>
+    exact t.close_le_keyed bs hxy hs hm ho (fun wf h => ⟨(hω wf h).1,(hω wf h).2.1⟩) _ _ _
+      (by cases ω <;> simp [hB]) (hmag _) (hmag _) hw (fun row h => ⟨hprod _ row h,hprod _ row h⟩) hT
+  | singleton =>
+    cases ω with
+    | some wf => exact absurd ho (hω wf rfl).2.2
+    | none =>
+      have h := t.close_le_rowSum bs hxy _ _ (hmag _) (hmag _)
+        (fun row h => ⟨hprod _ row h,hprod _ row h⟩) hs hm ho hT
+      have hf : t.factor bs = 1 := by unfold MomentStatTerm.factor; rw [ho]
+      have hr : t.reach bs T = T := by unfold MomentStatTerm.reach; rw [ho]
+      simpa [hf,hr,momentWeightOff,mul_assoc] using h
 
 /-- A covered term moves by at most its radius between close decoded tables. -/
 theorem MomentStatTerm.close_le_on (t : MomentStatTerm) (bs : List MomentBound)
@@ -445,14 +452,9 @@ The executor reads the occupied-key Grams the bounds are proved on, not the
 reference double sum. -/
 
 def MomentStatTerm.runRows (t : MomentStatTerm) (rs : MomentTermRows) : Rat :=
-  match t.mass.weight, t.outer with
-  | some wf, .keys g => momentWStat (rs.map (momentWRowOf g t.inner wf t.left t.right))
-  | _, _ =>
-  match t.outer, t.inner with
-  | .singleton, _ => (rs.map fun row => momentRowProduct row.2 (t.left++t.right)).sum
-  | .keys g, .singleton =>
-    momentSharedGram (momentTag 0 (momentDiagonalRows g t.left t.right rs)) (finProdFinEquiv (0,1))
-  | .keys g, .keys h => momentSharedGram (momentCrossRows g h t.left t.right rs) (finProdFinEquiv (0,1))
+  match t.outer with
+  | .singleton => (rs.map fun row => momentRowProduct row.2 (t.left++t.right)).sum
+  | .keys g => momentWRun (rs.map (momentWRowOf g t.inner t.mass.weight t.left t.right))
 
 theorem MomentStatTerm.runRows_eq (t : MomentStatTerm) (hs : t.supported = true ∨ ∃ wf, t.weightedBy wf = true)
     (rs : MomentTermRows) : t.runRows rs = t.value (MomentTermData.ofRows rs) := by
@@ -465,8 +467,8 @@ theorem MomentStatTerm.runRows_eq (t : MomentStatTerm) (hs : t.supported = true 
     cases g with
     | singleton => simp at ho
     | keys g =>
-      simp only [MomentStatTerm.runRows,MomentStatTerm.value]
-      exact (momentTermValue_weighted g h wf l r hl hr rs).symm
+      simp only [MomentStatTerm.runRows,MomentStatTerm.value,momentWRun_eq]
+      exact (momentTermValue_wrows g h (some wf) l r (fun _ e => by cases e; exact ⟨hl,hr⟩) rs).symm
   obtain ⟨h1,h2⟩ := t.supported_iff.mp hs
   rcases t with ⟨s,g,h,l,r,m,c⟩
   simp only at h1 h2
@@ -475,11 +477,8 @@ theorem MomentStatTerm.runRows_eq (t : MomentStatTerm) (hs : t.supported = true 
   cases g with
   | singleton => rw [momentTermValue_rows_row]; rfl
   | keys g =>
-    cases h with
-    | singleton =>
-      rw [momentTermValue_rows_diagonal,← momentTag_singles 0,← momentSharedGram_unique _ (momentTag_nodup 0 _)]
-      rfl
-    | keys h => rw [momentTermValue_rows_cross]; rfl
+    simp only [MomentStatTerm.runRows,momentWRun_eq]
+    exact (momentTermValue_wrows g h none l r (fun _ e => by cases e) rs).symm
 
 /-- Execute a term: a window term runs its derived term on the derived table. -/
 def MomentStatTerm.run (t : MomentStatTerm) (rs : MomentTermRows) : Rat :=
@@ -749,7 +748,7 @@ theorem momentStatRows_cert (d : MomentTableDomain) {f : MomentFieldDomain} (m :
         List.map_map]
       rfl
     simp only [Δ,hval,(hpx.map (φ i)).sum_eq,(hpy.map (φ i)).sum_eq,List.map_append,List.sum_append,L,
-      List.map_map,Function.comp_def,one_mul,neg_one_mul,momentList_sum_neg]
+      List.map_map,Function.comp_def,one_mul,neg_one_mul,listSum_neg]
     ring
   have hL : (L.length : Rat) ≤ T := by
     have : L.length = a.length + b.length := by simp [L]
@@ -764,7 +763,7 @@ theorem momentStatRows_cert (d : MomentTableDomain) {f : MomentFieldDomain} (m :
   have hsq (i : Fin physical.size) (ho : physical[i].rowOnly = true) :
       Δ i ^ 2 ≤ L.length * (L.map fun p => (φ i p.1)^2).sum := by
     rw [hΔ i ho]
-    refine (momentList_sq_le L (fun p => p.2 * φ i p.1)).trans (le_of_eq ?_)
+    refine (listSum_sq_le L (fun p => p.2 * φ i p.1)).trans (le_of_eq ?_)
     congr 2
     apply List.map_congr_left
     intro p hp
@@ -783,7 +782,7 @@ theorem momentStatRows_cert (d : MomentTableDomain) {f : MomentFieldDomain} (m :
         · have ho' : physical[i.val].rowOnly = false := by simpa using ho
           simp [ho']
     _ = (L.length : Rat) * (L.map fun p => momentRowEnergy physical (m.decode p.1)).sum := by
-        rw [← Finset.mul_sum,momentFinset_list_comm]
+        rw [← Finset.mul_sum,finSum_listSum_comm]
         rfl
     _ ≤ (L.length : Rat) * (L.length * c.bound) := by
         refine mul_le_mul_of_nonneg_left ?_ (Nat.cast_nonneg _)
@@ -798,16 +797,6 @@ theorem momentStatRows_cert (d : MomentTableDomain) {f : MomentFieldDomain} (m :
         have hb := c.nonneg
         have : (L.length : Rat) * L.length ≤ T * T := mul_le_mul hL hL h0 (h0.trans hL)
         nlinarith
-
-theorem momentList_sum_sub_zip {α : Type} (f : α → Rat) :
-    ∀ (a b : List α), a.length = b.length →
-      (a.map f).sum - (b.map f).sum = ((a.zip b).map fun p => f p.1 - f p.2).sum
-  | [], [], _ => by simp
-  | x :: a, y :: b, h => by
-    simp only [List.length_cons,Nat.add_right_cancel_iff] at h
-    simp only [List.map_cons,List.sum_cons,List.zip_cons_cons]
-    rw [← momentList_sum_sub_zip f a b h]
-    ring
 
 /-- The replacement bound: with equal row counts, the changed rows pair up,
     each pair moves the row-only coordinates by at most the spread, and at
@@ -846,7 +835,7 @@ theorem momentStatRows_spread (d : MomentTableDomain) {f : MomentFieldDomain} (m
         List.map_map]
       rfl
     simp only [Δ,hval,(hpx.map (φ i)).sum_eq,(hpy.map (φ i)).sum_eq,List.map_append,List.sum_append]
-    rw [← momentList_sum_sub_zip (φ i) a b hab]
+    rw [← listSum_sub_zip (φ i) a b hab]
     ring
   have hmZ : ∀ p ∈ Z, Domain.member d.row p.1.2 ∧ Domain.member d.row p.2.2 := by
     intro p hp
@@ -864,11 +853,11 @@ theorem momentStatRows_spread (d : MomentTableDomain) {f : MomentFieldDomain} (m
         by_cases ho : physical[i].rowOnly = true
         · simp only [ho,ite_true]
           rw [hΔ i ho]
-          exact momentList_sq_le Z (fun p => φ i p.1 - φ i p.2)
+          exact listSum_sq_le Z (fun p => φ i p.1 - φ i p.2)
         · have ho' : physical[i.val].rowOnly = false := by simpa using ho
           simp [ho']
     _ = (Z.length : Rat) * (Z.map fun p => momentRowSpread physical (m.decode p.1) (m.decode p.2)).sum := by
-        rw [← Finset.mul_sum,momentFinset_list_comm]
+        rw [← Finset.mul_sum,finSum_listSum_comm]
         rfl
     _ ≤ (Z.length : Rat) * (Z.length * c.spread) := by
         refine mul_le_mul_of_nonneg_left ?_ (Nat.cast_nonneg _)
@@ -902,7 +891,7 @@ theorem momentStatRows_close (d : MomentTableDomain) {f : MomentFieldDomain} (m 
   have hT := momentTotal_capped (n) bs
   set T := momentCappedTotal (n) bs with hTdef
   have hv : ∀ row ∈ x ++ y, ∀ j, |m.decode row j| ≤ momentCoordinateBound f j :=
-    fun row hr j => momentCrossLift_bound _ _ ((),(m.keyed row).2) (m.keyed_member (hm row hr)) j
+    fun row hr j => momentFeatureValue_bound _ _ (m.keyed_member (hm row hr)) j
   let Δ (i : Fin physical.size) :=
     momentStatRowsExact d m physical x i - momentStatRowsExact d m physical y i
   let rad (i : Fin physical.size) :=

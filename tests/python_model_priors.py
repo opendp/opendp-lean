@@ -21,10 +21,6 @@ def fit(options, rows=ROWS, scale=0.):
     return model.fit(rows, bounds=ROW, scale=scale)["m"]
 
 
-def coef(f):
-    return np.array([f.intercept, *f.coefficients.values()])
-
-
 def conjugate(m, sd, s2):
     """The textbook posterior with a flat intercept: precision X'X/σ² + diag(0, 1/sd²)."""
     D = np.diag([0., *(1 / np.square(sd))])
@@ -101,3 +97,49 @@ def section_prior_clips_and_errors():
         check(f"refused: {needle}", needle in got, got)
     f = fit({"prior": {"mean": [0., 0., 0.], "sd": 1.}})
     check("a prior mean of the wrong length fails the fit", not f.ok, f.raw)
+
+
+def section_standardized_penalties():
+    """`standardize` puts any penalty or prior on the coefficients of the terms scaled by their
+    standard deviations: the same as fitting the scaled terms and mapping back to raw units."""
+    raw = np.array([[r["x"], r["z"]] for r in ROWS])
+    mu, sd = raw.mean(axis=0), raw.std(axis=0)
+    scaled = [dict(x=(r["x"] - mu[0]) / sd[0], z=(r["z"] - mu[1]) / sd[1], y=r["y"]) for r in ROWS]
+    T = np.eye(3)
+    T[0, 1:] = -mu / sd
+    T[1:, 1:] = np.diag(1 / sd)
+    for options in ({"penalty": {"ridge": 3.}}, {"penalty": {"lasso": .3}},
+                    {"penalty": {"elastic_net": [.4, .5]}},
+                    {"penalty": {"adaptive": [.2, [1., 2.]]}},
+                    {"penalty": {"matrix": [[2., .5], [.5, 1.]]}},
+                    {"prior": {"mean": [1., -.5], "sd": [.5, 2.], "sigma": 1.}}):
+        f = fit({**options, "standardize": True})
+        g = fit(options, rows=scaled)
+        check(f"standardize with {options}: the scaled fit in raw units",
+              f.ok and g.ok and close(coef(f), T @ coef(g), 1e-7), (f.raw, g.raw))
+        if "prior" in options:
+            check("standardized prior: the scaled posterior in raw units",
+                  close(f.posterior["covariance"], T @ np.array(g.posterior["covariance"]) @ T.T, 1e-9))
+
+
+def section_standardized_blocks():
+    """The standardize scales are the terms' pooled standard deviations, whatever the fixed
+    effects read: an absorbed or between block, sigma ~ g and a random intercept all fit, and
+    a standardized ridge matches the unstandardized one with the penalty α·sⱼ² written out."""
+    rows = [dict(id=i % 3, g="AB"[i % 2], x=float((i * 7) % 5 - 2), z=float((i * 3) % 4 - 1.5))
+            for i in range(12)]
+    for r in rows:
+        r["y"] = 1 + 2 * r["x"] - r["z"] + r["id"] + (.5 if r["g"] == "B" else -.3)
+    var = np.array([[r["x"], r["z"]] for r in rows]).var(axis=0)
+    cols = {"x": 3., "z": 3., "y": 20., "g": None}
+    for formula, options in [("y ~ x+z+absorb(id)", {}), ("y ~ x+z+between(id)", {}),
+                             ("y ~ x+z", {"sigma": "g"}), ("y ~ x+z+(1 | id)", {})]:
+        def one(**penalty):
+            m = Model({"m": (formula, {**penalty, **options})}, columns=cols, factors={"g": {"levels": ["A", "B"]}},
+                      keys={"id": "equality"}, max_rows=12)
+            return exact(m, rows)["m"]
+        f = one(penalty={"ridge": 1.}, standardize=True)
+        g = one(penalty={"matrix": np.diag(var).tolist()})
+        check(f"standardize with {formula} {options}: fits, = ridge α·var written out",
+              f.ok and g.ok and close(f.states[0]["coefficients"], g.states[0]["coefficients"], 1e-9),
+              (f.raw, g.raw))

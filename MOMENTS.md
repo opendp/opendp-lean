@@ -16,15 +16,17 @@ obligation, so a refit or a different estimator on the same release costs no pri
 | Table | The input is one packed row batch: numeric fields with declared bounds, and Int64 key columns. A person, if there is one, is an ordinary key column. Membership checks only the declared bounds and public key facts. | `Transformations/MomentBatch`, `MomentTable`, `Dynamic/MomentTable` |
 | Distance | Contribution bounds, as in OpenDP's Polars frame distance: each names a grouping (a list of key columns) with an optional number of groups (L0) and of rows per group (L∞). Two tables are close when their symmetric difference satisfies every bound. | `MomentTable` |
 | Row map | Clipping, factor indicators and derived fields act on each row and keep the table's bounds. | `MomentTableMap`, `MomentOneHot`, `Measurements/DesignRows` |
-| Terms | Every statistic is a rational combination of one term type, `MomentStatTerm`: two monomials summed over rows that share an outer and an inner group, divided by a mass (row count, window count or a weight sum). Lags read complete windows of a series. | `MomentTerm`, `MomentWindowSample`, `MomentWeightedMass` |
-| Compile | Normalize terms to atoms, choose a physical basis by exact elimination, certify each requested statistic against it, optionally scale coordinates by public gains, and bound the squared L2 change of the vector between close tables. | `MomentStatCompiler`, `MomentRowBound`, `MomentTermStability`, `MomentGrouped` |
+| Terms | Every statistic is a rational combination of one term type, `MomentStatTerm`: two monomials summed over rows that share an outer and an inner group, divided by a mass (row count, window count or a weight sum). Lags read complete windows of a series. | `MomentTerm`, `MomentWindowSample` |
+| Compile | Normalize terms to atoms, choose a physical basis by exact elimination, certify each requested statistic against it, optionally scale coordinates by public gains, and bound the squared L2 change of the vector between close tables. | `MomentStatCompiler`, `MomentRowBound`, `MomentTermStability`, `MomentWeightedMass`, `MomentKeyBuckets` |
 | Measure | One Gaussian measurement on the vector, with its zCDP guarantee from the certified radius. | `Dynamic/MomentModel` (`ffiMakeModelMeasurement_privacy`) |
 | Read | A requested combination is solved over the visible released columns by exact elimination, choosing the combination of least noise variance (untrusted search), then checked for every interpretation of the atoms. Only the columns a read uses are decoded, so one overflow fails only the reads that use it. | `MomentReader` |
-| Fit | Each equation reads what it needs and fails alone when a statistic is missing. | `Measurements/MomentModel`, `MomentModelFit`, `MomentEstimators`, `Dynamic/MomentModelOutput` |
+| Fit | Each equation reads what it needs and fails alone when a statistic is missing. | `Measurements/MomentModel`, `LinearFit`, `MomentModelFit`, `MomentEstimators`, `Dynamic/MomentModelOutput` |
 
 The privacy proof covers the table through the measurement. Reads and fits are binary64
-postprocessing (`Measurements/FloatMatrix` holds the shared matrix code: Jacobi
-eigensolver, spectral solve, pseudo-inverse).
+postprocessing. `Measurements/LinearAlgebra` holds the shared matrix code: the Jacobi
+eigensolver, the spectral solves and their rank cutoff, the exact PSD check, the pseudo-inverse
+and coordinate descent. `Measurements/LinearFit` holds the solvers on a fit summary: least
+squares and penalties, elastic net, instruments, priors, the scaler and diagnostics.
 
 ## Specification
 
@@ -97,8 +99,7 @@ basis:
   first coefficient fixed at 0;
 - λ is public and given, not selected from the data;
 - the penalty is the equation's `smoothing` matrix, which is added to the quadratic part of any
-  penalty or prior (ridge, matrix, prior, the elastic net's Gram, the standardized ridge in raw
-  units) and rescaled under a design clip;
+  penalty or prior (ridge, matrix, prior, the elastic net's Gram, any of them standardized) and rescaled under a design clip;
 - only the main `s()` terms carry it, so `s(x):z` is not penalized;
 - a smoothed fit has no sampling covariance.
 

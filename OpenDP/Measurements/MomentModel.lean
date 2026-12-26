@@ -166,8 +166,9 @@ structure MomentEquation where
       residual variance is one per level, and the coefficients are the
       feasible GLS under those variances. -/
   sigmaBy : List Nat := []
-  /-- Penalize the coefficients of the standardized terms (centered and
-      scaled by the released scaler). -/
+  /-- Put the penalty (ridge, matrix, lasso, elastic net or prior) on the
+      coefficients of the standardized terms, each scaled by its standard
+      deviation from the release; the fit stays in raw units. -/
   standardize : Bool := false
   /-- Gain on the equation's fixed-effect statistics. -/
   priority : Option Rat := none

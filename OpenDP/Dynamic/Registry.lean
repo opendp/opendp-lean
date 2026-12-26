@@ -3,7 +3,7 @@ module
 public import OpenDP.Metrics
 public import OpenDP.Accounting
 public import OpenDP.Transformations.MomentBlocks
-public import OpenDP.Transformations.MomentGrouped
+public import OpenDP.Transformations.MomentKeyBuckets
 public import OpenDP.Transformations.MomentBatch
 public import OpenDP.Transformations.MomentTable
 

@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Transformations.MomentBatch
+public import OpenDP.Math.ListSum
 public import Mathlib.Algebra.BigOperators.Ring.List
 public import Mathlib.Algebra.BigOperators.Group.Multiset.Basic
 public import Mathlib.Algebra.BigOperators.Group.Finset.Sigma
@@ -98,57 +99,6 @@ theorem momentCollectMonomials_exact {I : Type} [DecidableEq I]
     rw [List.foldr_cons,momentInsertMonomial_exact,ih]
     rfl
 
-/-- One sparse row, including repeated indices, evaluates as a linear
-    form on the physical coordinates. -/
-theorem momentSparseRow_eval {n : Nat} (ws : List (Fin n × Rat)) (z : Fin n → Rat) :
-    (ws.map (fun w => w.2*z w.1)).sum =
-      ∑ j, (ws.map (fun w => if w.1 = j then w.2 else 0)).sum*z j := by
-  induction ws with
-  | nil => simp
-  | cons w ws ih =>
-    simp only [List.map_cons,List.sum_cons,add_mul,Finset.sum_add_distrib,← ih]
-    congr 1
-    rw [Finset.sum_eq_single w.1]
-    · simp
-    · intro j _ hj
-      simp [Ne.symm hj]
-    · simp
-
-/-- The adjoint of the sparse linear view is a scatter-add, not an
-    independently privatized contrast vector. -/
-theorem momentSparse_adjoint {m n : Nat} (ws : Fin m → List (Fin n × Rat))
-    (u : Fin m → Rat) (z : Fin n → Rat) :
-    (∑ i, u i*( (ws i).map (fun w => w.2*z w.1)).sum) =
-      ∑ j, (∑ i, u i*((ws i).map (fun w => if w.1 = j then w.2 else 0)).sum)*z j := by
-  calc
-    _ = ∑ i, ∑ j, u i*((ws i).map (fun w => if w.1 = j then w.2 else 0)).sum*z j := by
-      apply Finset.sum_congr rfl
-      intro i _
-      rw [momentSparseRow_eval,Finset.mul_sum]
-      apply Finset.sum_congr rfl
-      intro j _
-      ring
-    _ = ∑ j, ∑ i, u i*((ws i).map (fun w => if w.1 = j then w.2 else 0)).sum*z j :=
-      Finset.sum_comm
-    _ = _ := by simp_rw [Finset.sum_mul]
-
-/-- Sparse single-coordinate views have the scatter-add adjoint used for
-    rational contrasts. Repeated indices add to the same noise coordinate. -/
-theorem momentAlias_adjoint {m n : Nat} (ix : Fin m → Fin n) (r u : Fin m → Rat)
-    (z : Fin n → Rat) :
-    (∑ i, u i * (r i * z (ix i))) =
-      ∑ j, (∑ i, if ix i = j then r i * u i else 0) * z j := by
-  simp_rw [Finset.sum_mul]
-  rw [Finset.sum_comm]
-  apply Finset.sum_congr rfl
-  intro i _
-  simp only [ite_mul,zero_mul]
-  rw [Finset.sum_eq_single (ix i)]
-  · simp [mul_comm,mul_left_comm]
-  · intro j _ hj
-    simp [Ne.symm hj]
-  · simp
-
 theorem MomentMonomial.exact_sq {I : Type} (t : MomentMonomial I) (x : I → Rat) :
     (t.exact x)^2 =
       ((decodeFloat t.scale).getD 0)^2 * (t.factors.map (fun i => (x i)^2)).prod := by
@@ -174,22 +124,6 @@ def MomentProductBlock.terms (b : MomentProductBlock d) :
     List (MomentMonomial (MomentFieldIndex d)) :=
   (momentProductIndices (b.fields.map (momentFieldChoices d))).map
     (fun is => ⟨b.scale,is⟩)
-
-theorem momentProductIndices_append_one (fields : List (List I)) (right : List I) :
-    momentProductIndices (fields ++ [right]) =
-      (momentProductIndices fields).flatMap (fun is => right.map (fun j => is ++ [j])) := by
-  induction fields with
-  | nil =>
-    simp only [List.nil_append,momentProductIndices,List.flatMap_cons,List.flatMap_nil,List.append_nil]
-    induction right with
-    | nil => rfl
-    | cons j js ih =>
-      change [[j]] ++ List.flatMap (fun i => List.map (fun zs => i :: zs) [[]]) js =
-        [[j]] ++ (List.map (fun k => [k]) js)
-      exact congrArg (List.append [ [j] ]) ih
-  | cons is rest ih =>
-    simp [momentProductIndices,ih,List.flatMap_assoc,List.flatMap_map,List.map_flatMap,
-      List.map_map,Function.comp_def]
 
 def MomentProductBlock.sqBound (b : MomentProductBlock d) : Rat :=
   ((decodeFloat b.scale).getD 0)^2 *
@@ -374,67 +308,5 @@ theorem MomentProductBlock.replacement_energy_le (b : MomentProductBlock d)
     split
     next hp => exact hnonneg hp
     next _ => exact hgeneral
-
-theorem blockSum_le {B T : Type} (bs : List B) (terms : B → List T)
-    (energy : T → Rat) (bound : B → Rat)
-    (hb : ∀ b ∈ bs, ((terms b).map energy).sum ≤ bound b) :
-    ((bs.flatMap terms).map energy).sum ≤ (bs.map bound).sum := by
-  induction bs with
-  | nil => simp
-  | cons b bs ih =>
-    simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons]
-    exact add_le_add (hb b (by simp)) (ih (fun a ha => hb a (by simp [ha])))
-
-/-- Triangle inequality for a sum of aligned rational moment vectors.
-    Bounds are on complete vectors, not on individual coordinates. -/
-theorem momentSumEnergy_le {A : Type} {k : Nat} (bs : List A)
-    (f : A → Fin k → Rat) (r : A → Rat)
-    (hr : ∀ b ∈ bs, 0 ≤ r b)
-    (hf : ∀ b ∈ bs, (List.ofFn (fun i => (f b i)^2)).sum ≤ (r b)^2) :
-    (List.ofFn (fun i : Fin k => ((bs.map (fun b => f b i)).sum)^2)).sum ≤
-      ((bs.map r).sum)^2 := by
-  let v (ls : List A) : EuclideanSpace ℝ (Fin k) :=
-    WithLp.toLp 2 (fun i => (((ls.map (fun b => f b i)).sum : Rat) : ℝ))
-  let w (b : A) : EuclideanSpace ℝ (Fin k) :=
-    WithLp.toLp 2 (fun i => (f b i : ℝ))
-  have hnorm (ls : List A) (hr' : ∀ b ∈ ls, 0 ≤ r b)
-      (hf' : ∀ b ∈ ls, (List.ofFn (fun i => (f b i)^2)).sum ≤ (r b)^2) :
-      ‖v ls‖ ≤ (((ls.map r).sum : Rat) : ℝ) := by
-    induction ls with
-    | nil =>
-      have hz : v [] = 0 := by
-        ext i
-        change ((0 : Rat) : ℝ) = 0
-        simp
-      simp [hz]
-    | cons b ls ih =>
-      have hb : ‖w b‖ ≤ (r b : ℝ) := by
-        apply (sq_le_sq₀ (norm_nonneg _) (by exact_mod_cast hr' b (by simp))).mp
-        rw [EuclideanSpace.real_norm_sq_eq]
-        have h := hf' b (by simp)
-        rw [List.sum_ofFn] at h
-        change (∑ i, (f b i : ℝ)^2) ≤ (r b : ℝ)^2
-        exact_mod_cast h
-      have he : v (b::ls) = w b + v ls := by
-        ext i
-        change ((f b i + (ls.map (fun a => f a i)).sum : Rat) : ℝ) =
-          (f b i : ℝ) + ((ls.map (fun a => f a i)).sum : Rat)
-        exact Rat.cast_add _ _
-      rw [he]
-      simp only [List.map_cons,List.sum_cons,Rat.cast_add]
-      exact (norm_add_le _ _).trans (add_le_add hb
-        (ih (fun a ha => hr' a (by simp [ha])) (fun a ha => hf' a (by simp [ha]))))
-  have hR : 0 ≤ (bs.map r).sum := by
-    apply List.sum_nonneg
-    intro q hq
-    obtain ⟨b,hb,rfl⟩ := List.mem_map.mp hq
-    exact hr b hb
-  have h := (sq_le_sq₀ (norm_nonneg (v bs)) (by exact_mod_cast hR)).mpr
-    (hnorm bs hr hf)
-  rw [EuclideanSpace.real_norm_sq_eq] at h
-  change (∑ i : Fin k, (((bs.map (fun b => f b i)).sum : Rat) : ℝ)^2) ≤
-    (((bs.map r).sum : Rat) : ℝ)^2 at h
-  rw [List.sum_ofFn]
-  exact_mod_cast h
 
 end OpenDP

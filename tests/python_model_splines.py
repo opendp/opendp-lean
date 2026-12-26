@@ -33,10 +33,6 @@ def ols(B, y):
     return np.linalg.lstsq(X, y, rcond=None)[0]
 
 
-def coef(f):
-    return np.array([f.intercept, *f.coefficients.values()])
-
-
 Y = np.array([r["y"] for r in ROWS])
 
 

@@ -9,7 +9,8 @@ A normalized pair term with weighted mass, outer group `g` and inner group
   Σ_g ( Σ_h (Σ_{rows in (g,h)} w·a) (Σ_{rows in (g,h)} w·b) ) / (Σ_{rows in g} w)
 
 with the weight entering each endpoint once and the convention x/0 = 0.
-With w ≡ 1 this is `momentSharedGram` and the existing count-mass term.
+With w ≡ 1 this is the count-mass term; the library now proves every keyed
+term on this statistic (`MomentWeightedMass`).
 
 Assumptions: weights are nonnegative and at most a public `W`; the
 unweighted endpoints are bounded, |a| ≤ A and |b| ≤ B. No lower bound on
@@ -18,13 +19,12 @@ weights is assumed: groups of zero mass are allowed.
 Results, all without `sorry`:
 
 * `weightedInsert_core`: the algebraic step. Inserting one row of weight w
-  moves its group's term by at most 3·w·A·B. With w = 1 this is the 3·A·B of
-  `momentGroupedGram_insert_cross`.
+  moves its group's term by at most 3·w·A·B. With w = 1 this is the 3·A·B of a
+  count-mass pair.
 * `weightedGram_insert_row`: the same bound for the whole statistic on keyed
   rows (shared outer and inner keys).
 * `weightedGram_insert_unit`: inserting a protected person's rows (shared
-  keys) moves it by at most 3·(Σ w)·A·B ≤ 3·b·W·A·B for at most b rows —
-  the analog of `momentSharedGram_append_cross`.
+  keys) moves it by at most 3·(Σ w)·A·B ≤ 3·b·W·A·B for at most b rows.
 * `weightedGram_insert_fresh`: when the person's outer group is new (outer =
   privacy unit, a structural key), the bound is (Σ w)·A·B ≤ b·W·A·B — the
   factor-1 analog.

@@ -84,7 +84,7 @@ These files call delete targets as oracles (scan of identifiers defined in the t
 - `_backend.py`: `compile_moment_views` window requests (which called `make_temporal_moment_views`) refuse and
   point to `dp.Model`.
 
-Removed tests, each covered where shown (maps in `experiments/hosts.md` and `experiments/host_maps/`):
+Removed tests, each covered where shown (maps in `experiments/hosts.md`; the per-suite maps are in git at commit 7d8756e):
 
 | Removed | Covered by |
 | --- | --- |
@@ -203,7 +203,7 @@ Lean suites (frozen before deletion):
   maps through `mapRows`, instead of the `toRows` bridge.
 - Retired host experiments, which compared against the deleted path: `experiments/moment_table.py`,
   `experiments/moment_table.R` and `experiments/moment_batch_transport.py`. Their recorded results
-  stay in `carrier.md` and `moment_batch_transport.md`, each with a note.
+  stay in `carrier.md` (and `moment_batch_transport.md`, removed later; in git at commit 7d8756e).
 
 Modules deleted (13 in this pass):
 - `Dynamic/PersonMoments` and `Dynamic/RowMoments`, the old moment release API.

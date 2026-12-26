@@ -32,20 +32,13 @@ Run by `scripts/regression.sh` and compared with `baselines/` (timings masked):
 | `term_stability.md`, `compiler.md`, `certificates.md`, `family_parity.md` | stage 3: stability, the compiler, certificates, parity with every old family |
 | `reader.md` | stage 4: the reader |
 | `model.md` | stage 5: the model layer |
-| `hosts.md`, `host_maps/` | stage 6: the hosts, and where each old host test went |
+| `hosts.md` | stage 6: the hosts, and where each old host test went |
 | `delete.md` | stage 7: deletion of the old stack |
-| `improvements.md` | the two approved improvement lists after the rebuild, batch by batch |
+| `improvements.md` | the approved improvement and cleanup lists after the rebuild, batch by batch |
 
 ## Records of the old stack
 
-Results of experiments on the code before the rebuild. Their scripts were removed with it;
-each record says so.
-
-| Record | Contents |
-| --- | --- |
-| `composable_moment_acceptance.md` | the previous acceptance audit |
-| `moment_batch_transport.md` | packed batch transport |
-| `mixed_product_sensitivity.md` | direct sensitivity of grouped products |
-| `mixed_panel_composition.md`, `mixed_precision_simulation.md`, `mixed_regression_simulation.md` | composed covariance fits and precision allocation |
-| `regression_contrast_simulation.md`, `temporal_regression_simulation.md` | contrasts and temporal regression at equal privacy loss |
-| `acceptance_feature.diff` | the adaptive-lasso change used as the acceptance model's new feature |
+Results of experiments on the code before the rebuild (acceptance audit, batch transport,
+grouped-product sensitivity, composed covariance and temporal simulations) and the per-suite
+maps of the host port were removed with that code; they are in git at commit 7d8756e.
+`acceptance_feature.diff` is the adaptive-lasso change used as the acceptance model's new feature.

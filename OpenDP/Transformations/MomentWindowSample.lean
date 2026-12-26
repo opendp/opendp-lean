@@ -216,14 +216,6 @@ theorem momentDerived_close_capped (series : List Nat) (time : Nat) (lags : List
 
 /-! ## The derived term -/
 
-theorem momentFilter_fin {α : Type} (X : List α) (p : α → Bool) :
-    ((List.finRange X.length).filter (fun j => p X[j])).map (fun j => X[j]) = X.filter p := by
-  have h := momentFinRange_map X id
-  simp only [id,List.map_id] at h
-  conv_rhs => rw [← h]
-  rw [List.filter_map]
-  rfl
-
 section correspondence
 
 variable (S : List Nat) (τ : Nat) (Λ : List Nat) (Ag : List Nat) (X : MomentTermRows)
@@ -234,7 +226,7 @@ theorem momentOnly_map (i : Fin X.length) (t : Nat) :
       (MomentTermData.ofRows X).series S j == (MomentTermData.ofRows X).series S i &&
         (MomentTermData.ofRows X).keys τ j == t).map (fun j => X[j]) := by
     unfold momentAtTime
-    rw [← momentFilter_fin X]
+    rw [← finRange_filter_getElem X]
     rfl
   unfold MomentTermData.only? momentOnlyRow?
   rw [hL]
@@ -261,7 +253,7 @@ theorem momentUnit_eq (i : Fin X.length) :
   have hL : momentAtTime S τ X X[i] (momentRowTime τ X[i]) = ((List.finRange X.length).filter fun j =>
       d.series S j == d.series S i && d.keys τ j == d.keys τ i).map (fun j => X[j]) := by
     unfold momentAtTime
-    rw [← momentFilter_fin X]
+    rw [← finRange_filter_getElem X]
     rfl
   have hmem : i ∈ (List.finRange X.length).filter fun j => d.series S j == d.series S i && d.keys τ j == d.keys τ i := by
     simp
@@ -961,15 +953,6 @@ theorem momentWindows_close (S : List Nat) (τ : Nat) (Λ : List Nat) (Ag : List
       unfold MomentTermRows.keyed at this ⊢
       rw [List.map_append]; exact List.mem_append_right _ this
 
-theorem momentFilter_sum_zero {α : Type} (q p : α → Bool) (f : α → Rat) (hf : ∀ x, q x = false → f x = 0)
-    (L : List α) : (((L.filter q).filter p).map f).sum = ((L.filter p).map f).sum := by
-  induction L with
-  | nil => rfl
-  | cons x xs ih =>
-    cases hq : q x <;> cases hp : p x <;>
-      simp only [List.filter_cons,hq,hp,Bool.false_eq_true,↓reduceIte,List.map_cons,List.sum_cons,ih]
-    rw [hf x hq,zero_add]
-
 /-- Rows of zero weight do not move the weighted statistic. -/
 theorem momentWStat_filter (rows : List MomentWRow) :
     momentWStat (rows.filter fun r => r.w ≠ 0) = momentWStat rows := by
@@ -979,7 +962,7 @@ theorem momentWStat_filter (rows : List MomentWRow) :
   unfold momentWStat momentWGram momentWNum momentWBucket momentWMass momentWSelf
   have z (f : MomentWRow → Rat) (hf : ∀ r : MomentWRow, r.w = 0 → f r = 0) (p : MomentWRow → Bool) :
       (((rows.filter fun r => r.w ≠ 0).filter p).map f).sum = ((rows.filter p).map f).sum :=
-    momentFilter_sum_zero _ p f (fun x hx => hf x (by simpa using hx)) rows
+    listSum_filter_filter _ p f (fun x hx => hf x (by simpa using hx)) rows
   apply Finset.sum_congr rfl
   intro g _
   rw [z (·.w) (fun r h => h),z (fun r => r.w^2*(r.a*r.b)) (fun r h => by simp [h])]
@@ -1033,40 +1016,6 @@ theorem momentDerivedRow_local (S : List Nat) (τ : Nat) (Λ : List Nat) (Ag : L
       · next hh => rw [hlag _ hh]
       · rfl
   · rfl
-
-/-- `Σ_i` over a list of counts at most 1 is at most its length. -/
-theorem momentSum_le_length {β : Type} (I : List β) (f : β → Nat) (hf : ∀ i ∈ I, f i ≤ 1) :
-    (I.map f).sum ≤ I.length := by
-  induction I with
-  | nil => simp
-  | cons i is ih =>
-    simp only [List.map_cons,List.sum_cons,List.length_cons]
-    have := hf i (by simp)
-    have := ih (fun j hj => hf j (by simp [hj]))
-    omega
-
-theorem momentCountP_cover {α β : Type} (p : α → Bool) (q : β → α → Bool) (I : List β) (l : List α)
-    (h : ∀ x ∈ l, p x = true → ∃ i ∈ I, q i x = true) :
-    l.countP p ≤ (I.map fun i => l.countP (q i)).sum := by
-  induction l with
-  | nil => simp
-  | cons x xs ih =>
-    have ih' := ih (fun y hy => h y (by simp [hy]))
-    simp only [List.countP_cons]
-    have hsplit : (I.map fun i => xs.countP (q i) + (if q i x = true then 1 else 0)).sum =
-        (I.map fun i => xs.countP (q i)).sum + (I.map fun i => if q i x = true then 1 else 0).sum := by
-      rw [← List.sum_map_add]
-    rw [hsplit]
-    have hx : (if p x = true then 1 else 0) ≤ (I.map fun i => if q i x = true then 1 else 0).sum := by
-      split
-      · next hp =>
-        obtain ⟨i,hi,hq⟩ := h x (by simp) hp
-        have := List.single_le_sum (l := I.map fun i => if q i x = true then 1 else 0)
-          (fun _ _ => Nat.zero_le _) _ (List.mem_map.mpr ⟨i,hi,rfl⟩)
-        simp only [hq,↓reduceIte] at this
-        exact this
-      · exact Nat.zero_le _
-    omega
 
 /-- Without an exclusive grouping in the series, derived tables of close
     tables are close under the total `(1 + 2·k)·T`. -/
@@ -1149,12 +1098,12 @@ theorem momentDerived_close_spread (S : List Nat) (τ : Nat) (Λ : List Nat) (Ag
   have hI : I.length = A.length * H.length := by
     simp only [I,List.length_flatMap,List.length_map,List.map_const',List.sum_replicate,smul_eq_mul]
   have hchg : c.countP chg ≤ A.length * H.length := by
-    have hcov := momentCountP_cover chg (fun (i : (List Nat × (Nat → Rat)) × Nat) r => P i.1 i.2 r && uniq r) I c
+    have hcov := countP_le_sum_cover chg (fun (i : (List Nat × (Nat → Rat)) × Nat) r => P i.1 i.2 r && uniq r) I c
       (fun r _ hr => by
         simp only [chg,near,Bool.and_eq_true,List.any_eq_true] at hr
         obtain ⟨⟨u,hu,h,hh,hp⟩,hq⟩ := hr
         exact ⟨(u,h),List.mem_flatMap.mpr ⟨u,hu,List.mem_map.mpr ⟨h,hh,rfl⟩⟩,by simp [hp,hq]⟩)
-    have := momentSum_le_length I _ (fun i _ => hone i.1 i.2)
+    have := listSum_le_length I _ (fun i _ => hone i.1 i.2)
     omega
   have hpc : c.Perm (c.filter (fun r => !chg r) ++ c.filter chg) :=
     (List.filter_append_perm chg c).symm.trans List.perm_append_comm

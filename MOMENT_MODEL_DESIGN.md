@@ -161,7 +161,7 @@ The last three exist only on paths this design deletes. They must be restated ov
 
 **One glue.** Independent groups of coordinates combine by adding squared radii, as `MomentDatasetProgram.append` does (`MomentDatasetProgram.lean:78`). `appendMomentWorkload?` (`MomentWorkload.lean:89`) and `MomentWorkloadBlock` are deleted.
 
-**Allocation policy.** Gains are public and cost no privacy, and the recorded panel experiment (`experiments/mixed_panel_composition.md`) shows a severalfold spread in slope error across gain choices. The compiler takes an explicit gain vector, and the model layer supplies a default from each estimator’s declared priorities. An optimizer over gains is a later addition behind the same interface.
+**Allocation policy.** Gains are public and cost no privacy, and the recorded panel experiment (`experiments/mixed_panel_composition.md`, removed with the old stack; in git at commit 7d8756e) shows a severalfold spread in slope error across gain choices. The compiler takes an explicit gain vector, and the model layer supplies a default from each estimator’s declared priorities. An optimizer over gains is a later addition behind the same interface.
 
 ## One release and one reader
 
@@ -313,7 +313,7 @@ The first task is an experiment, not construction: show whether the pair compile
 
 **Second check, same experiment.** Confirm that a windowed term with mass counted over raw rows reproduces the existing lag-one statistic on the existing fixtures. This validates the mass extension before `MomentLagAtom` is removed.
 
-The experiment touches no production code. It belongs in `experiments/` with a recorded result, like `experiments/mixed_panel_composition.md`.
+The experiment touches no production code. It belongs in `experiments/` with a recorded result, like the old panel composition record.
 
 ## Build order and acceptance criteria
 
@@ -406,7 +406,7 @@ Python tests run with `PYTHONPATH=python`; the main suites are `tests/python_api
 2. `OpenDP/Transformations/MomentPairStability.lean`: the insertion bounds and the structural-versus-shared key factor.
 3. `OpenDP/Dynamic/PersonFit.lean`: how grouped, mixed and temporal families reach the pair compiler today.
 4. `OpenDP/Transformations/RowMomentPlan.lean` and `MomentBlocks.lean`: the row bounds that must not be lost.
-5. `experiments/composable_moment_acceptance.md`: the previous audit, including the cap-one identity and the native export inventory.
+5. `experiments/composable_moment_acceptance.md` (removed; in git at commit 7d8756e): the previous audit, including the cap-one identity and the native export inventory.
 
 **Start with stage 0.** Do not begin construction until the parity result is recorded. It is cheap, it touches no production code, and it determines the size of stage 3.
 

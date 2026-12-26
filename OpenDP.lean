@@ -3,7 +3,7 @@ module
 public import OpenDP.PrivacyDefinitions
 public import OpenDP.Transformations
 public import OpenDP.Transformations.MomentFloat
-public import OpenDP.Measurements.FloatMatrix
+public import OpenDP.Measurements.LinearAlgebra
 public import OpenDP.Transformations.MomentTableMap
 public import OpenDP.Transformations.MomentBlocks
 public import OpenDP.Transformations.MomentRowBound
@@ -60,4 +60,3 @@ public import OpenDP.Dynamic.MomentModelOutput
 public import OpenDP.Dynamic.MomentModel
 public import OpenDP.Dynamic.Noise
 public import OpenDP.Dynamic.FitMeasurement
-public import OpenDP.Measurements.FitDiagnostics

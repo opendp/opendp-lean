@@ -73,7 +73,7 @@ dropped with a reason, or is listed as a gap.
 
 ### Other sections
 
-The remaining maps are in `experiments/host_maps/`, one per suite:
+The remaining maps were in `experiments/host_maps/`, one per suite (removed once the port was done; in git at commit 7d8756e):
 
 | Map | Suite |
 | --- | --- |

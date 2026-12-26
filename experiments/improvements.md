@@ -540,3 +540,107 @@ with the tests and experiments that kept it alive.
 - Result: `scripts/regression.sh` passes (25 steps exit 0, 0 diff lines), so the faster row
   evaluation leaves every output unchanged. Python model suites 1138, R model 406 plus the R
   guide and help-page examples.
+
+## Consolidation batch (items 1–4 of the second cleanup list)
+
+- **Linear algebra** (`Measurements/LinearAlgebra.lean`, was `FloatMatrix.lean`): one Rat rank cutoff
+  `spectralCutoff` (spectral solve, positive solve, condition number), `positiveSolve?`,
+  `quadraticSolve?`, the exact PSD check `exactPsd` (was `validQuadraticPenalty`), and one
+  `coordinateDescent` with start, per-coefficient l1, l2, sweep count and tolerance as parameters
+  (elastic net: 0 start, 100000 sweeps, 1e-15·scale; graphical lasso: warm start, 1000, 1e-12).
+  The multi-task group descent, the Float pseudo-inverse cutoff, the mixed-covariance rank cutoff
+  and the reader's exact Gauss-Jordan keep their own rules.
+- **One statistics type.** `MomentFitStatistics`, `MomentFitModel`, `fitMomentStates` and the
+  ridge state are gone. Scaler, PCA and the estimators' `MomentMoments` read
+  `momentFeatureSummary?` (a `FitSummary` with count, sums, squares and Gram); standardized ridge
+  is `FitSummary.standardRidge?` on the same summary, with the same exact arithmetic.
+- **Leftover layout types gone.** `LinearFitLayout` (its domain was always a dummy),
+  `LinearFitDesign`, `LinearFitFamily`, `LinearCenteringMass`, `validIVDesigns`, the dead
+  `translatedFitFactors`, and the penalty list of `fitSummaries?` (always one) are replaced by
+  `LinearFitShape` (terms, responses, intercept, weighted) and `LinearFitShape.fit?`.
+  `fitIV?` and `ivProject?` share `ivSystem?`; unpenalized 2SLS is `ivFit?`.
+- **Files.** `FitDiagnostics.lean` is merged into `LinearFit.lean`, which now holds every solver on
+  a summary (least squares and penalties, standardized ridge, elastic net, instruments, priors,
+  diagnostics); `MomentModelFit.lean` holds the reads, the equation layer, scaler, PCA and the
+  mixed fit (`MixedFitResult` moved there).
+- Fit stack 1849 → 1685 lines. Full regression: 25 steps exit 0, 0 diff lines (bit-identical
+  fits). Python model suites 1137 or 1138 (the check "finite intercept and three predictions" in
+  `tests/python_model_estimators.py` runs only when a noisy three-row fit succeeds), R model 406
+  plus the R guide. The IV role tests (under-identified, duplicate instrument, control as
+  instrument) still give no state without `validIVDesigns`.
+
+## Remaining cleanups (2026-12-25)
+
+- `momentNoiseVariances?` is the diagonal of `momentNoiseCovariance?` (one loop, not two).
+- `interceptGram` builds the Gram with the intercept's row and column for the residual cross
+  products, the IV system and the prior posterior.
+- `MomentEquation.readAt?` is the one latent read, optionally within a level key; `read?`,
+  `fitSigma?` and `levelRead?` use it.
+- **standardize** has one path, and it now applies to every penalty. Before, it changed only a
+  ridge: lasso, elastic net, adaptive lasso, a penalty matrix or a prior with `standardize` was
+  fitted with no penalty at all. Now the penalty is on the coefficients of the terms scaled by
+  their released standard deviations sⱼ, in raw units: ridge α·sⱼ², matrix Mᵢⱼ·sᵢ·sⱼ, l1
+  weights αρ·fⱼ·sⱼ with the l2 part α(1−ρ)sⱼ² in the quadratic penalty, prior means and sds
+  divided by sⱼ (the posterior too). The separate standardized-ridge solver
+  (`FitSummary.standardize?`, `standardRidge?`) is gone; diagnostics are no longer withheld
+  under `standardize`. Tests: `python_model_priors.section_standardized_penalties` checks
+  each penalty against the same penalty fitted on pre-standardized data, mapped back.
+- Not done: one generic lemma for the grouped Grams. `momentGroupedGram` (lists of buckets of
+  vectors, L2 energy bounds) and `momentWGram` (weighted rows over Finset rosters, scalar
+  absolute bounds) share lemma names, not structure, and `MomentTermStability` proves cross
+  bounds on `momentGroupedGram` itself; a shared lemma would be a rewrite, not a deduplication.
+- `experiments/`: removed the records of the old stack's experiments and `host_maps/` (in git
+  at 7d8756e); references point there. Tests: the repeated `coef` helper moved to
+  `tests/python_model.py`.
+- The standardize scales are the terms' pooled standard deviations (`pooled` reader), not the
+  fixed-effects reads: with an absorbed block those zero the intercept row, which failed the
+  fit. `section_standardized_blocks` covers absorbed, between, `sigma ~ g` and a random intercept.
+  The old standardized-ridge path also always fitted an intercept, ignored the offset and the
+  endogenous IV columns, and refused several responses; the one path handles all of them.
+- Full regression: 25 steps exit 0, 0 diff lines. Python model suites 1148/1149 (11 new
+  checks), R model 406 plus the R guide.
+
+## Proof cleanup (2026-12-25)
+
+- Generic list sums: 25 lemmas spread over 7 moment files (linearity, absolute bounds,
+  Cauchy–Schwarz, regrouping by key, `Fin`-indexed sums) now live in `OpenDP/Math/ListSum.lean`,
+  imported through `MomentBlocks`. The duplicate `momentList_sum_map_sub` is gone, and the private
+  `jointSum_sub`/`_mul`/`_abs` helpers are one-liners over the shared lemmas and
+  `List.sum_map_mul_left`.
+- Unreferenced theorems were deleted repeatedly until none were left: about 75 theorems, a few dead
+  definitions and one empty section. Among them: the grouped-Gram insertion/energy chain in
+  `MomentGrouped`; the native mul/div/sub/add/count float bridges in `MomentFloat`; the sparse and
+  alias adjoint identities; the roster grouping lemmas; and the cross-statistic-as-term embedding
+  in `MomentTerm`. Kept: `MomentBatch.designAt_factor` and `MomentStatTerm.representative_value`,
+  which state correctness of executed functions, and `symmetricClose_of_length`, which
+  `experiments/carrier.md` cites.
+- Moment proof files 11,566 → 10,355 lines (including `ListSum`), 450 → 373 theorems.
+- Full regression: 25 steps exit 0, 0 diff lines.
+
+## One keyed Gram (2026-12-26)
+
+- The unweighted grouped Gram (`MomentGrouped`: `momentGroupedGram`, its own executor and
+  stability proof) and the weighted one (`momentWGram`) are now one model: every keyed term on raw
+  rows is `momentWStat` over `MomentWRow ⟨g, h?, w, a, b⟩`, with `w = 1` when the mass counts rows
+  and the weight field otherwise (taken once out of each monomial by `momentWeightOff`). Row
+  moments (an outer singleton) stay plain row sums (`close_le_rowSum`).
+- One bound, `MomentStatTerm.close_le_keyed`: factor·reach·W·|l'|·|r'|. The exclusive-outer-group
+  refinement `reach = min(T, c·G)` (formerly `close_le_groups`) now applies to weighted terms too;
+  `weightFactor`, `weightedRadius?`, `close_le_weighted*` are gone.
+- One executor, `momentWRun` (TreeMap buckets on the encoded outer key, then inner key), proven
+  equal to `momentWStat`. The old weighted executor scanned every row per group key:
+  4000 rows / 2000 groups went 1.14 s → 0.21 s (unweighted 0.12 s); timing is now flat in the
+  number of groups.
+- `MomentGrouped.lean` → `MomentKeyBuckets.lean` (bucketing and its sum lemma only).
+  `MomentCrossObservation`/`momentCrossLift` collapsed to `momentFeatureValue` and its bound.
+- The six affected files 6,192 → 4,931 lines; moment Lean plus `ListSum` 9,084 lines,
+  317 theorems. No sorry. `#print axioms` on `close_le_keyed`, `close_le_rowSum`, `close_le_base`,
+  `momentWRun_eq` and `compileMomentTable?`: propext, Classical.choice, Quot.sound. A dead-code
+  sweep after the merge found nothing new to delete.
+- `tests/mechanisms.lean`: the grouped-Gram check now asserts `momentWStat` and `momentWRun`
+  agree on the person/bucket example.
+- Full regression: 25 steps exit 0, 0 diff lines: bit-identical on the existing fixtures. A
+  weighted diagonal on exclusive outer groups now gets the tighter `min(T, c·G)` reach, so its
+  noise is smaller; a new `tests/mechanisms.lean` check pins its radius (3·W·A·B for 3 exclusive
+  groups and T = 10, against 10·W·A·B on shared groups). Python model suites 1148 checks, R model
+  406 plus the R guide.

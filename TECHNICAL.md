@@ -171,7 +171,8 @@ corrected to the latent column's). Equation options are
 (Gaussian coefficients `mean`, `sd`, optional `sigma`; outputs the conjugate `posterior`),
 `sigma` (a factor: one residual variance per level, feasible GLS coefficients),
 `series`, `rows` (raw rows instead of complete windows), `residual_lag`,
-`response_gram`, `standardize`, `priority`, `levels`, `estimator` (least
+`response_gram`, `standardize` (the penalty or prior is on the coefficients of the terms
+scaled by their released standard deviations), `priority`, `levels`, `estimator` (least
 squares by default; `scaler`, `pca`, `covariance`, `graphical_lasso`,
 `factor_analysis`, `lda`, `qda`, `naive_bayes`, `centroid`, `cca`, `pls`,
 `reduced_rank`, `multitask`), `variances` (noise covariance of the

@@ -219,7 +219,7 @@ theorem momentDecodeRow_position (f : MomentFieldDomain) (r : MomentKeyedRow) {i
   have hi : ((momentCoordinates f)[j]'hlt).1.val = i := by
     simpa [Array.getElem?_eq_getElem hlt] using he
   refine ⟨hlt,hi,?_⟩
-  simp [momentDecodeRow,momentCrossLift,hlt,momentFieldCoordinate,hi]
+  simp [momentDecodeRow,momentFeatureValue,hlt,momentFieldCoordinate,hi]
 
 /-- On a member row, the positions of an indicator field are one-hot. -/
 theorem MomentIndicators.oneHot {s : MomentInputSchema} {src f : MomentFieldDomain}
@@ -258,16 +258,6 @@ theorem MomentIndicators.oneHot {s : MomentInputSchema} {src f : MomentFieldDoma
       simp [hb]
     · simp [ha]
 
-theorem momentList_sum_ite_count {α : Type} [DecidableEq α] [BEq α] [LawfulBEq α] (L : List α) (a : α) :
-    (L.map fun c => if c = a then (1 : Rat) else 0).sum = L.count a := by
-  induction L with
-  | nil => simp
-  | cons c L ih =>
-    simp only [List.map_cons,List.sum_cons,ih,List.count_cons]
-    by_cases h : c = a
-    · simp [h]; ring
-    · simp [h]
-
 /-- On a member row, the positions of an indicator field sum to 1: exactly one
     level is hot. -/
 theorem MomentIndicators.partition {s : MomentInputSchema} {src f : MomentFieldDomain}
@@ -293,7 +283,7 @@ theorem MomentIndicators.partition {s : MomentInputSchema} {src f : MomentFieldD
   have he : ((momentFieldPositions f i.val).map fun j => if col j = some level then (1 : Rat) else 0) =
       ((momentFieldPositions f i.val).map col).map fun c => if c = some level then (1 : Rat) else 0 := by
     rw [List.map_map]; rfl
-  rw [he,momentList_sum_ite_count,← hcols]
+  rw [he,listSum_ite_count,← hcols]
   -- the hot level's coordinate is listed
   have hmem : (⟨i,⟨level,hlt⟩⟩ : MomentFieldIndex f) ∈ momentCoordinates f := by
     unfold momentCoordinates
@@ -544,15 +534,6 @@ def MomentStatRequest.slice (C : List Nat) (sel : MomentStatTerm → Bool) (r : 
     MomentStatRequest :=
   r.flatMap fun t => if t.sliceable && sel t then t.sliceBy C else [t]
 
-theorem momentList_sum_swap_mul {α β : Type} (C : List α) (rs : List β) (g : β → Rat) (h : β → α → Rat) :
-    (C.map fun c => (rs.map fun row => g row * h row c).sum).sum =
-      (rs.map fun row => g row * (C.map (h row)).sum).sum := by
-  induction C with
-  | nil => simp
-  | cons c C ih =>
-    simp only [List.map_cons,List.sum_cons,ih,mul_add]
-    rw [List.sum_map_add]
-
 theorem momentSlice_term_value (C : List Nat) (g : MomentTermGroup) (l r' : List MomentFactor)
     (coef : Rat) (rs : MomentTermRows) (hp : ∀ row ∈ rs, (C.map row.2).sum = 1) :
     ((C.map fun c => (⟨.rows,.singleton,g,l,r' ++ [⟨c,0⟩],⟨.rows,none⟩,coef⟩ : MomentStatTerm)).map
@@ -577,7 +558,7 @@ theorem momentSlice_term_value (C : List Nat) (g : MomentTermGroup) (l r' : List
         intro c _
         simp only [Function.comp_apply,MomentStatTerm.value]
         rw [hv c]
-    _ = coef * (rs.map fun row => P row * (C.map row.2).sum).sum := by rw [momentList_sum_swap_mul]
+    _ = coef * (rs.map fun row => P row * (C.map row.2).sum).sum := by rw [listSum_swap_mul]
     _ = coef * (rs.map P).sum := by
         congr 1
         congr 1

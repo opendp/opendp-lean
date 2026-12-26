@@ -12,8 +12,8 @@ run_cmd do
   let env ← getEnv
   let momentChecks := [
       ``OpenDP.FitFactor.row_identities, ``OpenDP.MomentBatchRowMap.appendWith_row,
-      ``OpenDP.LinearFitDesign.eligible, ``OpenDP.LinearCenteringMass.denominator?,
-      ``OpenDP.linearCenteredGram, ``OpenDP.LinearFitLayout.diagnostics, ``OpenDP.Dynamic.ffiMomentBatch, ``OpenDP.Dynamic.ffiDomainMomentTable,
+      ``OpenDP.LinearFitShape.centeringMass?, ``OpenDP.LinearFitShape.fit?, ``OpenDP.exactPsd, ``OpenDP.coordinateDescent,
+      ``OpenDP.linearCenteredGram, ``OpenDP.LinearFitShape.diagnostics, ``OpenDP.Dynamic.ffiMomentBatch, ``OpenDP.Dynamic.ffiDomainMomentTable,
       ``OpenDP.MomentTableDomain.mapRows, ``OpenDP.MomentBoundsClose.map,
       ``OpenDP.Dynamic.ffiMakeModelInference, ``OpenDP.Dynamic.momentPredictionRow_member,
       ``OpenDP.Dynamic.ffiDomainMember, ``OpenDP.Dynamic.ffiSpaceMember,
