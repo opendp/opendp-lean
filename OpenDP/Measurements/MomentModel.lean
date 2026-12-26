@@ -7,7 +7,7 @@ public import OpenDP.Transformations.MomentTerm
 /-!
 # Models and their requirements
 
-MOMENT_MODEL_DESIGN.md, "Model layer and staged solvers", stage 5 step 1.
+Design: MOMENT_MODEL_DESIGN.md, "Model layer and staged solvers".
 
 A model is a list of named equations on one table. Every feature is a field
 of the equation; there is no kind switch. Each feature contributes terms:

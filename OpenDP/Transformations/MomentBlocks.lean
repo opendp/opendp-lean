@@ -8,6 +8,14 @@ public import Mathlib.Algebra.BigOperators.Group.Finset.Sigma
 
 @[expose] public section
 
+/-!
+# Monomials and product blocks
+
+Exact monomial arithmetic (Cartesian product indices, collecting like
+monomials) and product blocks: all products of one coordinate per field, with
+their energy bound on a member row and under replacement of a row.
+-/
+
 namespace OpenDP
 
 set_option warningAsError true

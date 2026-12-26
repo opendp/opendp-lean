@@ -27,7 +27,7 @@ def check (label : String) (ok : Bool) (detail : String := "") : IO Unit :=
 
 def release? (fields : MomentFieldDomain) (rows : List (List Rat)) (M : MomentModel) (scale : Rat := 1)
     (noise : Float := 0) : Option MomentRelease := do
-  let t := MomentTableDomain.ofRows ⟨fields.fields.toList.map (·.width),[],[]⟩ (momentDatasetDomain fields rows.length false)
+  let t := MomentTableDomain.ofRows ⟨fields.fields.toList.map (·.width),[],[]⟩ fields rows.length false
   let p ← compileMomentTable? t (MomentBatchRowMap.identity t.schema t.row) (MomentIndicators.empty _) M.requests.toArray
   let b ← MomentBatch.decode? t.schema rows.length ⟨(rows.flatMap fun r => r.map toF).toArray⟩ ByteArray.empty
   let draw := p.transformation.eval b

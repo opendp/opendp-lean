@@ -27,7 +27,7 @@ For each row workload at n = 8, free and fixed size: whether the old row fit
 space) accepted each membership case, in the order n rows, n-1 rows, n+1 rows,
 empty, field out of bound; and the old fit's map at row distance k = 1, 2, 3.
 `fields` is the old layout's `inputDomain` field domain (its input domain is
-`momentDatasetDomain fields n fixed`). The workloads' fit designs were:
+`MomentTableDomain.ofRows`). The workloads' fit designs were:
 scalar Gram of 4 features with intercept; vector Gram of 4 coordinates with
 intercept and y²; scalar Gram of 3 features, no intercept; weighted Gram of 3
 features with intercept, weight field 4; clipped (radius 2, center 0, scale 1)
@@ -126,17 +126,18 @@ structure Outcome where
   maps : List (Nat × Option Rat)  -- k, old map (frozen)
 
 /-- The table domain of a row domain through the native constructor. -/
-def tableDomain? (rows : MomentDatasetDomain MomentFieldDomain) (roles invariants : Value) : Option PackedDomain :=
-  let fs := rows.vector.elementDomain.fields.toList
+def tableDomain? (rows : MomentFieldDomain × Nat × Bool) (roles invariants : Value) : Option PackedDomain :=
+  let (fields,n,fixed) := rows
+  let fs := fields.fields.toList
   ffiDomainMomentTable (.mk .natList (fs.map (·.width)))
     (.mk .f64Array ⟨(fs.map fun f => momentDecodeRat f.radius).toArray⟩)
     (.mk .natList (fs.map fun f => if f.nonnegative then 1 else 0))
-    rows.maxRows.toUInt64 (if rows.vector.size.isSome then 1 else 0) roles invariants
+    n.toUInt64 (if fixed then 1 else 0) roles invariants
 
 /-- One workload at `n` rows: the frozen old batch fit and the table. -/
 def run (w : Workload) (n : Nat) (fixed : Bool) : Except String Outcome := do
   let old := if fixed then w.fixed else w.free
-  let rows := momentDatasetDomain w.fields n fixed
+  let rows := (w.fields, n, fixed)
   let some ⟨.momentTable,td⟩ := tableDomain? rows (.mk .natList w.roles) (.mk .natList [0])
     | throw "table domain"
   let fields := w.fields
@@ -212,7 +213,7 @@ def boundWords (bs : List MomentBound) : List Nat :=
 
 /-- A table space with two key columns (an id and a period). -/
 def boundSpace : Option PackedSpace := do
-  let rows := momentDatasetDomain (⟨#[scalar 1]⟩ : MomentFieldDomain) 6 false
+  let rows := ((⟨#[scalar 1]⟩ : MomentFieldDomain), 6, false)
   let ⟨.momentTable,td⟩ ← tableDomain? rows (.mk .natList [0,1]) (.mk .natList [0]) | none
   makeSpace .momentTable td 81
 
@@ -347,7 +348,7 @@ open MomentTableExperiment in
     unless ok == some true do failures := failures + 1
   IO.println ""
   IO.println "## Invariants"
-  let rows := momentDatasetDomain (⟨#[scalar 1]⟩ : MomentFieldDomain) 6 false
+  let rows := ((⟨#[scalar 1]⟩ : MomentFieldDomain), 6, false)
   let roles := Value.mk .natList [0,1]
   -- id length table: id -3 has 2 rows, id 4 has 1 row.
   let lengthWords := [1, 1,0, 0, 1, 2, neg 3,2, 4,1, 0]

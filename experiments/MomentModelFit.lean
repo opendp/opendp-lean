@@ -74,11 +74,8 @@ def rowsFor (f : MomentFieldDomain) (count : Nat) : List (Array FloatArray) :=
 
 /-- The table of an unkeyed row domain (one field per column group, a fixed row
     count as an invariant). -/
-def tableOf (rows : MomentDatasetDomain MomentFieldDomain) : MomentTableDomain :=
-  ⟨⟨rows.vector.elementDomain.fields.toList.map (·.width),[],[]⟩, rows.vector.elementDomain, rows.maxRows,
-    match rows.vector.size with
-    | some n => [{lanes := [], lengths := some [([], n)]}]
-    | none => []⟩
+def tableOf (fields : MomentFieldDomain) (n : Nat) (fixed : Bool) : MomentTableDomain :=
+  MomentTableDomain.ofRows ⟨fields.fields.toList.map (·.width),[],[]⟩ fields n fixed
 
 /-- Exact pooled moments of an equation on the raw rows. -/
 def exactRead (e : MomentEquation) (raw : List (Array FloatArray)) (m : MomentModelTerm) : Option Rat := do
@@ -88,9 +85,8 @@ def exactRead (e : MomentEquation) (raw : List (Array FloatArray)) (m : MomentMo
   return MomentStatRequest.value [e.pooled m] (MomentTermData.ofRows rows)
 
 /-- The release of a model on raw rows, noiseless. -/
-def newRelease? (dom : MomentDatasetDomain MomentFieldDomain) (M : MomentModel) (raw : List (Array FloatArray)) :
+def newRelease? (t : MomentTableDomain) (M : MomentModel) (raw : List (Array FloatArray)) :
     Option MomentRelease := do
-  let t := tableOf dom
   let p ← compileMomentTable? t (MomentBatchRowMap.identity t.schema t.row) (MomentIndicators.empty _) M.requests.toArray
   let b ← MomentBatch.decode? t.schema raw.length ⟨(raw.flatMap fun r => r.toList.flatMap (·.data.toList)).toArray⟩
     ByteArray.empty
@@ -123,7 +119,7 @@ structure Case where
   exact : Option (List LinearFitState) := frozenExact label
 
 def runCase (c : Case) (n : Nat := 16) : IO Unit := do
-  let dom := momentDatasetDomain c.fields n false
+  let dom := tableOf c.fields n false
   let raw := rowsFor c.fields n
   let old := c.old
   let M : MomentModel := ⟨[("e",c.equation)]⟩
@@ -167,7 +163,7 @@ def roleCases : List Case :=
 /-- Scaler and PCA on a vector field: old vector statistics vs reads. -/
 def vectorPart : IO Unit := do
   let f : MomentFieldDomain := ⟨#[⟨4,2,false⟩]⟩
-  let dom := momentDatasetDomain f 16 false
+  let dom := tableOf f 16 false
   let raw := rowsFor f 16
   let e : MomentEquation := {responses := [], terms := (List.range 4).map v}
   let some R := newRelease? dom ⟨[("e",e)]⟩ raw | throw (IO.userError "release")
@@ -177,8 +173,8 @@ def vectorPart : IO Unit := do
   let sameScaler := match oldScaler, newScaler with
     | some a, some b => s!"mean {maxUlp a.mean b.mean} ulp, variance {maxUlp a.variance b.variance} ulp, scale {maxUlp a.scale b.scale} ulp"
     | _, _ => "UNAVAILABLE"
-  let pcaOf (st : Option MomentFitState) : Option (Array Float × Array (Array Float) × Array Float) :=
-    match st with | some (.pca m c v) => some (m,c,v) | _ => none
+  let pcaOf (st : Option MomentPca) : Option (Array Float × Array (Array Float) × Array Float) :=
+    st.map fun p => (p.mean,p.components,p.variances)
   let oldPca := some frozenPca
   let newPca := pcaOf (e.fitPca? (R.reads S) 2)
   let samePca := match oldPca, newPca with
@@ -193,7 +189,7 @@ def vectorPart : IO Unit := do
 /-- A model's release on literal rows (each row: its coordinates in order). -/
 def pyRelease? (fields : MomentFieldDomain) (n : Nat) (fixed : Bool) (M : MomentModel) (rows : List (List Rat)) :
     Option MomentRelease := do
-  let t := tableOf (momentDatasetDomain fields n fixed)
+  let t := tableOf fields n fixed
   let p ← compileMomentTable? t (MomentBatchRowMap.identity t.schema t.row) (MomentIndicators.empty _) M.requests.toArray
   let b ← MomentBatch.decode? t.schema rows.length ⟨(rows.flatMap fun r => r.map toF).toArray⟩ ByteArray.empty
   return MomentRelease.ofProgram p (p.transformation.eval b) 1
@@ -279,7 +275,7 @@ def pyNative : IO Unit := do
     let sOk := near ss.intercept[0]! iraw 5e-12 && allNear ss.coefficients[0]! braw 5e-12
     let some st := scaler.fitScaler? (R.reads S) | throw (IO.userError "scaler")
     let scOk := allNear st.mean (mu.map toF) 5e-12 && allNear st.variance (var.map toF) 5e-12 && allNear st.scale sc 5e-12
-    let pcaVar := match pca.fitPca? (R.reads S) 1 with | some (.pca _ _ vs) => vs[0]? | _ => none
+    let pcaVar := match pca.fitPca? (R.reads S) 1 with | some p => p.variances[0]? | none => none
     let lam := topEigen (scat.map (·.map toF))
     let pOk := pcaVar.any (near · (lam/3) 5e-12)
     let label := if fixed then "fixed rows, p = 2" else "free rows, p = 3"
@@ -414,7 +410,7 @@ def pyFactor : IO Unit := do
   let e1 : MomentEquation := {e0 with penalty := .ridge 1}
   let M : MomentModel := ⟨[("a",e0),("b",e1)]⟩
   for fixed in [false,true] do
-    let t := tableOf (momentDatasetDomain raw (if fixed then 6 else 8) fixed)
+    let t := tableOf raw (if fixed then 6 else 8) fixed
     let ident := MomentBatchRowMap.identity t.schema t.row
     let some ⟨m,ind⟩ := fac.appendIndicators? ident (MomentIndicators.empty _) | throw (IO.userError "factor")
     let some p := compileMomentTable? t m ind M.requests.toArray | throw (IO.userError "compile")

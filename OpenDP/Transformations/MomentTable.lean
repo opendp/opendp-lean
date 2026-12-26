@@ -346,9 +346,13 @@ def MomentTableDomain.check? (d : MomentTableDomain) : Option MomentTableDomain 
     t.all (·.1.length == v.lanes.length) && (t.map Prod.fst).eraseDups.length == t.length
   if d.invariants.all (fun v => lanesOk v && rangeOk v && lengthsOk v) then some d else none
 
-/-! ## Row domains
+/-! ## The row count -/
 
-The row count of a table and the table of a row domain (stage 1 parity). -/
+/-- A table of rows of `row`, at most `maxRows` of them; when `fixed`, exactly
+    `maxRows`. -/
+def MomentTableDomain.ofRows (s : MomentInputSchema) (row : MomentFieldDomain) (maxRows : Nat)
+    (fixed : Bool) : MomentTableDomain :=
+  ⟨s, row, maxRows, if fixed then [{lanes := [], lengths := some [([], maxRows)]}] else []⟩
 
 def MomentInvariant.rowCount (v : MomentInvariant) : Option Nat :=
   match v.lanes, v.lengths with
@@ -357,14 +361,6 @@ def MomentInvariant.rowCount (v : MomentInvariant) : Option Nat :=
 
 def MomentTableDomain.rowCount (d : MomentTableDomain) : Option Nat :=
   d.invariants.findSome? (·.rowCount)
-
-/-- The table of an old row domain. -/
-def MomentTableDomain.ofRows (s : MomentInputSchema) (rows : MomentDatasetDomain MomentFieldDomain) :
-    MomentTableDomain :=
-  ⟨s, rows.vector.elementDomain, rows.maxRows,
-    match rows.vector.size with
-    | some n => [{lanes := [], lengths := some [([], n)]}]
-    | none => []⟩
 
 theorem MomentTableDomain.rowCount_eq (d : MomentTableDomain) {b : MomentBatch}
     (hv : ∀ v ∈ d.invariants, v.Holds b) {n : Nat} (hn : d.rowCount = some n) : b.n = n := by

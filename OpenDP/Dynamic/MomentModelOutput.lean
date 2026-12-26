@@ -130,10 +130,10 @@ def momentFitVector (Q : MomentReads) (q : MomentEquationSpec) : MomentFitFields
     let s ← momentNeed (e.fitScaler? Q) "a statistic of the scaler is not in the release"
     return [("mean",momentJsonFloats s.mean),("variance",momentJsonFloats s.variance),
       ("scale",momentJsonFloats s.scale)]
-  | .pca k => match e.fitPca? Q k with
-    | some (.pca mean components variances) => return [("mean",momentJsonFloats mean),
-        ("components",momentJsonMatrix components),("variances",momentJsonFloats variances)]
-    | _ => throw "PCA failed or a statistic is not in the release"
+  | .pca k =>
+    let p ← momentNeed (e.fitPca? Q k) "PCA failed or a statistic is not in the release"
+    return [("mean",momentJsonFloats p.mean),("components",momentJsonMatrix p.components),
+      ("variances",momentJsonFloats p.variances)]
   | .covariance shrinkage =>
     let msg := "a statistic of the covariance is not in the release"
     let m ← momentNeed (momentEquationMoments? e Q) msg

@@ -7,7 +7,7 @@ public import OpenDP.Measurements.MomentModel
 /-!
 # The formula parser
 
-MOMENT_MODEL_DESIGN.md, "Formula grammar", stage 5 step 4. One grammar,
+Design: MOMENT_MODEL_DESIGN.md, "Formula grammar". One grammar,
 parsed in Lean, from a formula and a schema of names to a `MomentEquation`:
 
 ```

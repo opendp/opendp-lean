@@ -5,6 +5,14 @@ public import OpenDP.Transformations.MomentTerm
 
 @[expose] public section
 
+/-!
+# Variance components from released moments
+
+Postprocessing that estimates covariance parameters of random effects from released
+products: an exact two-column solve for a person intercept, and a projected least-squares
+fit of the covariance blocks with a noise check on its weakest direction.
+-/
+
 namespace OpenDP
 
 set_option warningAsError true
@@ -13,6 +21,23 @@ set_option warningAsError true
     covariances, not doubled covariances. -/
 def mixedTriangle (n : Nat) : Array (Nat × Nat) :=
   ((List.range n).flatMap fun i => ((List.range n).drop i).map (i, ·)).toArray
+
+/-- Combine coefficients that refer to the same physical coordinate before
+    computing any norm. Decoder aliases are not independent noise sources. -/
+def momentSparseAdjoint (rows : Array (List (Nat × Rat))) (weights : Array Rat)
+    (start : Nat := 0) : Std.HashMap Nat Rat := Id.run do
+  let mut m : Std.HashMap Nat Rat := {}
+  for j in [:min weights.size (rows.size-start)] do
+    let g := weights[j]!
+    for (i,q) in rows[start+j]! do
+      m := m.insert i (m[i]?.getD 0 + q*g)
+  return m
+
+/-- Squared norm of the induced physical coefficients, without sorting or
+    materializing a dense vector. A contiguous row span needs no copy. -/
+def momentSparseAdjointEnergy (rows : Array (List (Nat × Rat))) (weights : Array Rat)
+    (start : Nat := 0) : Rat :=
+  (momentSparseAdjoint rows weights start).fold (fun s _ q => s+q*q) 0
 
 structure MixedCovarianceResult where
   rank : Nat

@@ -14,7 +14,6 @@ solvers here take a summary and its shape (how many terms and responses,
 whether there is an intercept and a weight):
 
 * least squares, ridge and a quadratic penalty matrix (`LinearFitShape.fit?`),
-* the features' scaler,
 * lasso and elastic net, checked by their optimality conditions,
 * instrumental variables, by projecting on the instruments,
 * a Gaussian prior, as a shifted penalty matrix,
@@ -147,25 +146,6 @@ def LinearFitShape.fit? (l : LinearFitShape) (summary : FitSummary) (penalty : R
     (matrix : Option (Array (Array Rat)) := none) (exactMass : Bool := false) : Option LinearFitState := do
   let (rank,intercept,slopes) ← l.solve? summary penalty matrix exactMass
   return ⟨rank,← intercept.mapM ratToFloat?,← slopes.mapM (·.mapM ratToFloat?)⟩
-
-/-! ## Scaler -/
-
-/-- The scaler of the features: means, variances and scales (the standard
-    deviation, or 1 where it is 0), over the mass floored at one. -/
-structure MomentScalerState where
-  mean : Array Float
-  variance : Array Float
-  scale : Array Float
-
-def FitSummary.scaler? (s : FitSummary) : Option MomentScalerState := do
-  let m := max 1 (← s.mass)
-  let sums ← s.featureSums
-  let squares ← s.featureSquares
-  let mu := sums.map (· / m)
-  let mean ← mu.mapM ratToFloat?
-  let variance ← (squares.zipWith (fun q μ => max 0 (q/m-μ^2)) mu).mapM ratToFloat?
-  let scale := variance.map fun v => if v == 0 then 1 else v.sqrt
-  if scale.all (fun x => x.isFinite && x > 0) then some ⟨mean,variance,scale⟩ else none
 
 /-! ## Lasso and elastic net -/
 

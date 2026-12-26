@@ -7,7 +7,7 @@ public import OpenDP.Transformations.MomentStatCompiler
 /-!
 # One reader for moment releases
 
-MOMENT_MODEL_DESIGN.md, "One release and one reader", stage 4.
+Design: MOMENT_MODEL_DESIGN.md, "One release and one reader".
 
 A release is one record: blocks of physical coordinates (their symbolic
 requests, gains folded in), each with its draw and Gaussian scale; the

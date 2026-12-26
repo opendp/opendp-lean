@@ -10,8 +10,6 @@ public import Mathlib.Data.Nat.Pairing
 /-!
 # One-hot rewrite
 
-MOMENT_MODEL_DESIGN.md, stage 3 step 3, certificate P3 (the rewrite part).
-
 A row map can carry indicator fields (`MomentIndicators`): on every member
 row, such a field's coordinates decode to 0 or 1 with exactly one 1. A factor
 expansion appends one (`FitFactor.appendIndicators?`).
@@ -519,8 +517,8 @@ theorem MomentStatRequest.hot_value (Cs : List (List Nat)) (r : MomentStatReques
 
 When the coordinates `C` of a row sum to 1, a row term equals the sum over
 `c ∈ C` of the term times `c`. Releasing those products and decoding the
-original as their sum is the old factor-set basis: a statistic paired with a
-factor pays the factor's radius once instead of once with and once without. -/
+original as their sum lets a statistic paired with a factor pay the factor's
+radius once instead of once with and once without. -/
 
 /-- Row terms over raw rows with unweighted raw-row mass. -/
 def MomentStatTerm.sliceable (t : MomentStatTerm) : Bool :=

@@ -7,7 +7,7 @@ public import OpenDP.Measurements.MomentModelFit
 /-!
 # Estimators from released moments
 
-experiments/improvements.md, item 7. Each estimator reads sums of products of
+Each estimator reads sums of products of
 one equation from a release (`MomentEquation.read?`) and computes its state in
 floating point. It is postprocessing of the release: no estimator adds a
 statistic, a bound or a proof obligation. The equation's terms are the
@@ -48,6 +48,58 @@ def momentMomentsOf? (rd : MomentModelTerm → MomentModelTerm → Option Rat) (
     sums.mapIdx fun j sj => if i == j then q else sums[i]! * sj / n)
   let cov := second.mapIdx fun i row => row.mapIdx fun j s => momentDecodeRat ((s - sums[i]! * sums[j]! / n) / n)
   return ⟨momentDecodeRat n,sums.map fun s => momentDecodeRat (s / n),cov⟩
+
+/-! ## Scaler and principal components
+
+These read the summary exactly and floor the mass at one. -/
+
+/-- The scaler of the features: means, variances and scales (the standard
+    deviation, or 1 where it is 0), over the mass floored at one. -/
+structure MomentScalerState where
+  mean : Array Float
+  variance : Array Float
+  scale : Array Float
+
+def FitSummary.scaler? (s : FitSummary) : Option MomentScalerState := do
+  let m := max 1 (← s.mass)
+  let sums ← s.featureSums
+  let squares ← s.featureSquares
+  let mu := sums.map (· / m)
+  let mean ← mu.mapM ratToFloat?
+  let variance ← (squares.zipWith (fun q μ => max 0 (q/m-μ^2)) mu).mapM ratToFloat?
+  let scale := variance.map fun v => if v == 0 then 1 else v.sqrt
+  if scale.all (fun x => x.isFinite && x > 0) then some ⟨mean,variance,scale⟩ else none
+
+/-- Principal components: the mean, the directions and their variances. -/
+structure MomentPca where
+  mean : Array Float
+  components : Array (Array Float)
+  variances : Array Float
+
+/-- The top `k` principal components of the features: the mean, the
+    directions and their variances, over the mass floored at one. -/
+def FitSummary.pca? (s : FitSummary) (k : Nat) : Option MomentPca := do
+  let m := max 1 (← s.mass)
+  let sums ← s.featureSums
+  let q ← s.featureGram
+  let scatter := linearCenteredGram (q.mapIdx fun i row => row.mapIdx fun j qij => (qij+(q[j]!)[i]!)/2) sums m
+  let spectrum ← symmetricSpectrum? scatter
+  let chosen := spectrum.extract 0 k
+  let mean ← (sums.map (· / m)).mapM ratToFloat?
+  let variances ← chosen.mapM (fun pair => ratToFloat? (max 0 pair.value / max 1 (m-1)))
+  return ⟨mean,chosen.map Eigenpair.direction,variances⟩
+
+namespace MomentEquation
+
+variable (e : MomentEquation)
+
+def fitScaler? (Q : MomentReads) : Option MomentScalerState := do
+  (← e.features? Q).scaler?
+
+def fitPca? (Q : MomentReads) (k : Nat) : Option MomentPca := do
+  (← e.features? Q).pca? k
+
+end MomentEquation
 
 /-! ## Covariance -/
 

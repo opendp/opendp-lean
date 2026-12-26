@@ -644,3 +644,21 @@ with the tests and experiments that kept it alive.
   noise is smaller; a new `tests/mechanisms.lean` check pins its radius (3·W·A·B for 3 exclusive
   groups and T = 10, against 10·W·A·B on shared groups). Python model suites 1148 checks, R model
   406 plus the R guide.
+
+## Organization pass (2026-12-26)
+
+- `MomentDatasetDomain` (a leftover row domain, only unpacked into a table) is gone;
+  `MomentTableDomain.ofRows schema row maxRows fixed` builds the table directly, for the native
+  surface and the experiments.
+- `MomentRowBound`'s general rational math (the angular relaxation's maximum, quadratic minima on
+  an interval and on [−1,1]², the joint-pair replacement bound) moved to
+  `OpenDP/Math/RationalBounds.lean`, without the `moment` prefix; `MomentRowBound` 1,655 → 1,176
+  lines.
+- The sparse adjoint moved from `MomentFloat` to its only user, `MixedCovariance`; an unused
+  TorchLean import is gone.
+- Scaler and PCA live with the other vector estimators in `MomentEstimators`; the `MomentFitState`
+  inductive (its `scaler` case was never built) is the plain `MomentPca` structure.
+- Module docs describe the code instead of the build history (no "stage n step m", "the old …");
+  `MomentBlocks` and `MixedCovariance` have module docs.
+- Full regression: 25 steps exit 0, 0 diff lines. Python model suites 1148 checks, R model 406
+  plus the R guide. No unused theorems.

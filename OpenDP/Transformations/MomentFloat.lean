@@ -2,7 +2,6 @@ module
 
 public import OpenDP.Transformations.NativeReduction
 public import OpenDP.Transformations.BoundedVectorSum
-public import TorchLean.Tensor.Reduce.ReduceOrder
 import FloatLib.Floats.Formats.IEEE754.Native.Model
 import FloatLib.Floats.Formats.BinaryInterchange.Arithmetic.LeanModel.Compare
 import all Init.Data.FloatArray.Basic
@@ -17,10 +16,11 @@ public import FloatLib.Floats.Formats.BinaryInterchange.Analysis.Rational
 @[expose] public section
 
 /-!
-# Float moments: the dataset domain, rounding and decoding
+# Float moments: the release vector, rounding and decoding
 
 The numerical base of the moment stack. Released coordinates are binary64; proofs read them
-as rationals through `decodeFloat`, with the rounding allowances defined here.
+as rationals through `decodeFloat`, with the rounding allowances defined here: one rounding
+per exact coordinate, combined in L2.
 -/
 
 /-! ## L2 error budgets -/
@@ -30,8 +30,6 @@ namespace OpenDP
 set_option warningAsError true
 
 open FloatLib.Floats.Formats.BinaryInterchange
-open FloatLib.Numerics (ReductionTree)
-open TorchLean.Tensor (ReduceOrder)
 open scoped BigOperators
 
 /-- Combine coordinate error budgets in L2 without an extra factor of
@@ -110,7 +108,7 @@ theorem finiteMomentVector_close {n : Nat} (x y : Fin n → Float)
 
 end OpenDP
 
-/-! ## The moment dataset domain -/
+/-! ## The release vector -/
 
 namespace OpenDP
 
@@ -118,17 +116,6 @@ set_option warningAsError true
 
 open FloatLib.Floats.Formats.BinaryInterchange
 open scoped BigOperators
-
-/-- A public upper bound on the number of rows, independent of whether
-    the exact row count is public. This restricts the existing vector
-    domain and retains its multiset adjacency. -/
-structure MomentDatasetDomain (D : Type) where
-  vector : VectorDomain D
-  maxRows : Nat
-  deriving DecidableEq
-
-def momentDatasetDomain (domain : D) (n : Nat) (fixed : Bool) : MomentDatasetDomain D :=
-  ⟨⟨domain, if fixed then some n else none⟩,n⟩
 
 /-- One backend invocation returns a fixed-width array, not a function
     which may rerun the backend once per coordinate. -/
@@ -245,23 +232,6 @@ def momentDecodeWithError? (q : Rat) : Option
       |v-q| ≤ momentRoundoff*|q|+momentUnderflow } :=
   if h : |q| ≤ momentMaxFinite then some ⟨momentDecodeRat q,momentDecodeRat_error q h⟩
   else none
-
-/-- Combine coefficients that refer to the same physical coordinate before
-    computing any norm. Decoder aliases are not independent noise sources. -/
-def momentSparseAdjoint (rows : Array (List (Nat × Rat))) (weights : Array Rat)
-    (start : Nat := 0) : Std.HashMap Nat Rat := Id.run do
-  let mut m : Std.HashMap Nat Rat := {}
-  for j in [:min weights.size (rows.size-start)] do
-    let g := weights[j]!
-    for (i,q) in rows[start+j]! do
-      m := m.insert i (m[i]?.getD 0 + q*g)
-  return m
-
-/-- Squared norm of the induced physical coefficients, without sorting or
-    materializing a dense vector. A contiguous row span needs no copy. -/
-def momentSparseAdjointEnergy (rows : Array (List (Nat × Rat))) (weights : Array Rat)
-    (start : Nat := 0) : Rat :=
-  (momentSparseAdjoint rows weights start).fold (fun s _ q => s+q*q) 0
 
 private theorem getElem?_of_mapM {read : Nat → Option α} {indices : List Nat} {slots : List α}
     (h : indices.mapM read = some slots) (i : Nat) : slots[i]? = indices[i]?.bind read := by

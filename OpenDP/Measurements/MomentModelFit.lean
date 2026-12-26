@@ -12,14 +12,14 @@ public import Std.Data.HashMap
 /-!
 # Fitting moment models
 
-MOMENT_MODEL_DESIGN.md, "Solve is a pipeline of stages", stage 5 step 2:
+The fit is a pipeline of stages:
 read, center, absorb, project instruments, estimate variance components,
 penalized solve, report.
 
 Every statistic is read by term from the release (`MomentRelease.read?`):
 there is no index layout. An equation's reads become a `FitSummary`, and
-the solvers of `LinearFit` fit it; the scaler and PCA read the features'
-summary.
+the solvers of `LinearFit` fit it. The vector and class estimators, which
+read the features' summary (`features?`), are in `MomentEstimators`.
 -/
 
 namespace OpenDP
@@ -98,24 +98,6 @@ def momentFeatureSummary? (rd : MomentModelTerm → MomentModelTerm → Option R
   let gram ← if diagonal then some none else some (some (← xs.mapM fun a => xs.mapM fun b => rd a b))
   return { mass := ← rd [] [], featureSums := ← xs.mapM (rd []), featureSquares := ← xs.mapM fun a => rd a a
            featureGram := gram }
-
-/-- The states of the vector estimators. -/
-inductive MomentFitState
-  | scaler (state : MomentScalerState)
-  | pca (mean : Array Float) (components : Array (Array Float)) (variances : Array Float)
-
-/-- The top `k` principal components of the features: the mean, the
-    directions and their variances, over the mass floored at one. -/
-def FitSummary.pca? (s : FitSummary) (k : Nat) : Option MomentFitState := do
-  let m := max 1 (← s.mass)
-  let sums ← s.featureSums
-  let q ← s.featureGram
-  let scatter := linearCenteredGram (q.mapIdx fun i row => row.mapIdx fun j qij => (qij+(q[j]!)[i]!)/2) sums m
-  let spectrum ← symmetricSpectrum? scatter
-  let chosen := spectrum.extract 0 k
-  let mean ← (sums.map (· / m)).mapM ratToFloat?
-  let variances ← chosen.mapM (fun pair => ratToFloat? (max 0 pair.value / max 1 (m-1)))
-  return .pca mean (chosen.map Eigenpair.direction) variances
 
 /-- The result of a random-effects fit. -/
 structure MixedFitResult where
@@ -382,12 +364,6 @@ def linearDiagnostics? (Q : MomentReads) (state : LinearFitState) : Option Linea
 def features? (Q : MomentReads) : Option FitSummary :=
   momentFeatureSummary? (fun a b => e.read? Q (a ++ b)) e.terms e.diagonal
 
-def fitScaler? (Q : MomentReads) : Option MomentScalerState := do
-  (← e.features? Q).scaler?
-
-def fitPca? (Q : MomentReads) (k : Nat) : Option MomentFitState := do
-  (← e.features? Q).pca? k
-
 /-! ## Variance components -/
 
 /-- The residual's coefficients on the endpoints, by position: −a on the
@@ -411,8 +387,8 @@ def residualCoefficients? (fit : LinearFitState) : Option (Array Rat) := do
 
     The fixed effects are fitted exactly as by `fitLinear?` (offset,
     instruments, penalty and absorbed blocks included). The variance stages
-    are those of the stage 3 mixed layout fit, unchanged: the residual quadratic
-    form of each component, then `fitMixedCovariance?`. One random intercept
+    are the residual quadratic form of each component, then
+    `fitMixedCovariance?`. One random intercept
     without a lag uses the exact two-column solve, on any grouping key. -/
 def fitMixedWith? (rd : MomentModelTerm → MomentModelTerm → Option Rat)
     (t : Nat → Nat → Nat → Option Rat) (d : Nat → Nat → Option Rat)

@@ -10,7 +10,7 @@ import all Init.Data.FloatArray.Basic
 /-!
 # One compiler for statistic terms on the moment table
 
-MOMENT_MODEL_DESIGN.md, "One compiler with bound certificates", stage 3 step 2.
+Design: MOMENT_MODEL_DESIGN.md, "One compiler with bound certificates".
 
 * **Normalize.** Each requested term is replaced by the representative term
   of its normalized atom (`MomentStatTerm.representative`): a row moment has an

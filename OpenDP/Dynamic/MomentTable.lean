@@ -107,7 +107,7 @@ def ffiDomainMomentTable (widths radii nonnegative : Value) (maxRows : UInt64) (
   let schema ← MomentInputSchema.ofCodes? (row.fields.toList.map (·.width)) kinds factors
   let extra ← (← momentReadAll? MomentWordReader.invariant (← invariants.as .natList)).mapM
     (momentInvariantDecodeKeys? schema)
-  let base := MomentTableDomain.ofRows schema (momentDatasetDomain row maxRows.toNat (fixed == 1))
+  let base := MomentTableDomain.ofRows schema row maxRows.toNat (fixed == 1)
   let t ← ({base with invariants := base.invariants ++ extra} : MomentTableDomain).check?
   return ⟨.momentTable,t⟩
 
